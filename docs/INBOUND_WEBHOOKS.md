@@ -1,6 +1,7 @@
 # Not Another Social CRM — Incoming webhooks (experimental)
 
-Let another system run CRM automations by POSTing to a URL. The opposite
+Let another system run CRM automations, or send one contact a message, by
+POSTing to a URL. The opposite
 direction to [outgoing webhooks](WEBHOOKS.md).
 
 ## How it works
@@ -23,6 +24,8 @@ Settings → Data → **Incoming webhooks**:
 
 1. Switch it **On** (off by default; while off nothing is checked).
 2. Tick the automations a webhook may run. Nothing is allowed by default.
+   To send messages with `message.send`, also tick **Let a webhook send its
+   own message to one contact** (also off by default).
 3. **Create token**. The screen then shows everything to paste into Zapier
    ("Webhooks by Zapier" → POST), Make, or your own code — the URL, the
    `Authorization` header value and an example body — each with a Copy button,
@@ -48,7 +51,7 @@ Content-Type: application/json
 
 | Field | Notes |
 | --- | --- |
-| `command` | `ping` or `automation.run`. |
+| `command` | `ping`, `automation.run` or `message.send`. |
 | `payload` | Depends on the command. |
 | `idempotencyKey` | Optional. Same key twice → same command, not a second run. |
 | `expiresInMinutes` | Optional, 1–1440 (default 1440). Don't run it if it can't run by then. |
@@ -95,6 +98,51 @@ Result (when `status` is `done`): the run record — e.g.
 `messaged` means **queued**: messages go out at the normal sending pace
 afterwards, and the regular outgoing `message.sent` webhooks report them.
 
+### `message.send`
+
+Send your own text to **one** contact. No automation is involved. Use it for
+one-off messages such as "your order shipped" or a reply your system wrote.
+
+```json
+{
+  "command": "message.send",
+  "payload": {
+    "contact": { "profileUrl": "https://www.facebook.com/jane.doe" },
+    "message": "Hi {{firstName}}, your order shipped today.",
+    "dryRun": true
+  },
+  "idempotencyKey": "order-1234-shipped"
+}
+```
+
+| Field | Notes |
+| --- | --- |
+| `contact` | Required. One contact: `id`, `profileUrl` or `chatUrl`, matched the same way as `automation.run`'s `contacts`. Must already be in the CRM. A `contacts` list is refused; send one request per person. |
+| `message` | Required, up to 5000 characters. `{{firstName}}` and `{{name}}` are filled in, and message variations work the same as in campaigns. |
+| `dryRun` | Optional. `true` types the message but doesn't send it. |
+
+Result (when `status` is `done`):
+
+```json
+{
+  "queued": true,
+  "messageId": "camp_m3x9k2ab1",
+  "contact": { "id": "6123456789", "name": "Jane Doe" },
+  "message": "Hi Jane, your order shipped today.",
+  "dryRun": false
+}
+```
+
+`done` means **queued**, not sent. The message joins the normal send queue
+(Campaigns → Active, named after the token's label), so it goes out at the
+usual pace. That can take a few minutes, or longer during a pause between
+batches. When it's sent, the outgoing `message.sent` webhook fires with
+`campaign.id` equal to `messageId`, so you can match the two up.
+
+Sending two different messages to the same person queues both, one after the
+other. Retrying the **same** request is safe only with an `idempotencyKey`:
+without one, a retry sends the message a second time.
+
 ## Reading the result
 
 ```
@@ -113,4 +161,5 @@ webhooks", "Another automation is already running.").
 - An unread-scan automation can't start while another scan is running — that
   command fails rather than waiting.
 - The token is a real credential: anyone with it can run your ticked
-  automations. Revoke it in Settings if it leaks.
+  automations, and, if `message.send` is on, message any of your contacts.
+  Revoke it in Settings if it leaks.

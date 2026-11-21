@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   readInboundSettings, writeInboundSettings, parseInboundCommand, findInboundAutomation,
   resolveContactRefs, applyVars, withInboundOverrides, executeInboundCommand, pollInbound,
-  MAX_INBOUND_CONTACTS, type InboundCommandRow, type InboundDeps,
+  MAX_INBOUND_CONTACTS, MAX_INBOUND_MESSAGE, type InboundCommandRow, type InboundDeps,
 } from './inbound';
 import { newSearchAutomation, writeAutomations, type Automation, type AutomationRun } from './automations';
 import { EMPTY_STORE, type Conversation, type Store } from './storage';
@@ -21,9 +21,9 @@ function automation(patch: Partial<Automation> = {}): Automation {
   };
 }
 
-function storeWith(opts: { convs?: Conversation[]; automations?: Automation[]; allowed?: string[]; enabled?: boolean } = {}): Store {
+function storeWith(opts: { convs?: Conversation[]; automations?: Automation[]; allowed?: string[]; enabled?: boolean; allowMessages?: boolean } = {}): Store {
   let settings = writeAutomations({}, opts.automations ?? [automation()], 1_000);
-  settings = writeInboundSettings(settings, { enabled: opts.enabled ?? true, automationIds: opts.allowed ?? ['a1'] });
+  settings = writeInboundSettings(settings, { enabled: opts.enabled ?? true, automationIds: opts.allowed ?? ['a1'], allowMessages: opts.allowMessages ?? false });
   return {
     ...EMPTY_STORE,
     conversations: Object.fromEntries((opts.convs ?? []).map((c) => [c.id, c])),
@@ -43,18 +43,18 @@ function row(command: string, payload: unknown = {}, id = 'cmd1'): InboundComman
 
 describe('inbound settings', () => {
   it('is OFF with nothing allowed when never configured', () => {
-    expect(readInboundSettings(EMPTY_STORE)).toEqual({ enabled: false, automationIds: [] });
+    expect(readInboundSettings(EMPTY_STORE)).toEqual({ enabled: false, automationIds: [], allowMessages: false });
   });
 
   it('round-trips through the settings bag without touching other keys', () => {
-    const bag = writeInboundSettings({ other: 1 }, { enabled: true, automationIds: ['a1', 'a1', 'a2'] });
+    const bag = writeInboundSettings({ other: 1 }, { enabled: true, automationIds: ['a1', 'a1', 'a2'], allowMessages: true });
     expect(bag.other).toBe(1);
-    expect(readInboundSettings({ ...EMPTY_STORE, settings: bag })).toEqual({ enabled: true, automationIds: ['a1', 'a2'] });
+    expect(readInboundSettings({ ...EMPTY_STORE, settings: bag })).toEqual({ enabled: true, automationIds: ['a1', 'a2'], allowMessages: true });
   });
 
   it('ignores a malformed stored value rather than enabling anything', () => {
-    const store = { ...EMPTY_STORE, settings: { inboundWebhooks: { enabled: 'yes', automationIds: 'a1' } } };
-    expect(readInboundSettings(store)).toEqual({ enabled: false, automationIds: [] });
+    const store = { ...EMPTY_STORE, settings: { inboundWebhooks: { enabled: 'yes', automationIds: 'a1', allowMessages: 'yes' } } };
+    expect(readInboundSettings(store)).toEqual({ enabled: false, automationIds: [], allowMessages: false });
   });
 });
 
@@ -268,6 +268,9 @@ function deps(store: Store, patch: Partial<InboundDeps> = {}): InboundDeps {
     runAutomation: vi.fn(async (a: Automation): Promise<AutomationRun> => ({
       automationId: a.id, running: false, trigger: 'webhook', startedAt: 1, finishedAt: 2, rowsSeen: 0, matched: 2, tagged: 2,
     })),
+    sendMessage: vi.fn(async (i: { contactId: string; message: string }) => ({
+      messageId: 'camp_1', contact: { id: i.contactId, name: `Person ${i.contactId}` }, message: i.message,
+    })),
     saveStatus: vi.fn(async () => {}),
     now: () => 123,
     ...patch,
@@ -401,5 +404,86 @@ describe('pollInbound', () => {
     });
     await pollInbound(d);
     expect(complete).toHaveBeenCalledTimes(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// message.send
+// ---------------------------------------------------------------------------
+
+describe('message.send parsing', () => {
+  it('accepts one contact and a message, trimmed', () => {
+    expect(parseInboundCommand(row('message.send', { contact: { profileUrl: 'https://www.facebook.com/jane' }, message: '  Hi {{firstName}}  ' })))
+      .toEqual({ ok: true, command: 'message.send', contact: { profileUrl: 'https://www.facebook.com/jane' }, message: 'Hi {{firstName}}', dryRun: false });
+  });
+
+  it('needs a contact it can match on', () => {
+    for (const payload of [{ message: 'hi' }, { contact: {}, message: 'hi' }, { contact: ['1'], message: 'hi' }]) {
+      const r = parseInboundCommand(row('message.send', payload));
+      expect(r.ok).toBe(false);
+      if ('error' in r) expect(r.error).toMatch(/payload.contact/);
+    }
+  });
+
+  it('refuses a contacts list instead of messaging only the first', () => {
+    const r = parseInboundCommand(row('message.send', { contacts: [{ id: '1' }], message: 'hi' }));
+    expect(r.ok).toBe(false);
+    if ('error' in r) expect(r.error).toMatch(/one payload.contact/);
+  });
+
+  it('needs non-empty text, and caps its length', () => {
+    for (const message of [undefined, '', '   ', 42]) {
+      expect(parseInboundCommand(row('message.send', { contact: { id: '1' }, message })).ok).toBe(false);
+    }
+    expect(parseInboundCommand(row('message.send', { contact: { id: '1' }, message: 'x'.repeat(MAX_INBOUND_MESSAGE) })).ok).toBe(true);
+    expect(parseInboundCommand(row('message.send', { contact: { id: '1' }, message: 'x'.repeat(MAX_INBOUND_MESSAGE + 1) })).ok).toBe(false);
+  });
+
+  it('treats dryRun as true only when it is literally true', () => {
+    const r = parseInboundCommand(row('message.send', { contact: { id: '1' }, message: 'hi', dryRun: 'true' }));
+    expect(r).toMatchObject({ ok: true, dryRun: false });
+  });
+});
+
+describe('message.send execution', () => {
+  const convs = [conv('100', { profileUrl: 'https://www.facebook.com/jane.doe' })];
+
+  it('is refused while its switch is off, even with automations allowed', async () => {
+    const d = deps(storeWith({ convs }));
+    const out = await executeInboundCommand(row('message.send', { contact: { id: '100' }, message: 'hi' }), d);
+    expect(out.status).toBe('failed');
+    expect(out.error).toMatch(/off/i);
+    expect(d.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('queues the text to the matched contact and reports where it waits', async () => {
+    const d = deps(storeWith({ convs, allowMessages: true }), { tokenLabel: async () => 'Zapier' });
+    const out = await executeInboundCommand(
+      { ...row('message.send', { contact: { profileUrl: 'https://www.facebook.com/jane.doe/' }, message: 'Your order shipped' }), token_id: 't1' }, d);
+    expect(d.sendMessage).toHaveBeenCalledWith({ contactId: '100', message: 'Your order shipped', dryRun: false, source: 'Zapier' });
+    expect(out).toEqual({
+      status: 'done',
+      result: { queued: true, messageId: 'camp_1', contact: { id: '100', name: 'Person 100' }, message: 'Your order shipped', dryRun: false },
+    });
+    expect(d.runAutomation).not.toHaveBeenCalled();
+  });
+
+  it('passes dryRun through', async () => {
+    const d = deps(storeWith({ convs, allowMessages: true }));
+    await executeInboundCommand(row('message.send', { contact: { id: '100' }, message: 'hi', dryRun: true }), d);
+    expect(d.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ dryRun: true, source: 'Incoming webhook' }));
+  });
+
+  it('fails without sending when the contact is not in the CRM', async () => {
+    const d = deps(storeWith({ convs, allowMessages: true }));
+    const out = await executeInboundCommand(row('message.send', { contact: { id: '999' }, message: 'hi' }), d);
+    expect(out).toMatchObject({ status: 'failed', result: { notFound: [{ id: '999' }] } });
+    expect(d.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('turns a queueing error into a failed result', async () => {
+    const d = deps(storeWith({ convs, allowMessages: true }), { sendMessage: vi.fn(async () => { throw new Error('queue full'); }) });
+    const out = await executeInboundCommand(row('message.send', { contact: { id: '100' }, message: 'hi' }), d);
+    expect(out).toEqual({ status: 'failed', error: 'queue full' });
   });
 });

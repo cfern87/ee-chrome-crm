@@ -219,3 +219,40 @@ describe('InboundWebhookSettings — after creating a token', () => {
     expect(container!.querySelector('[data-testid="inbound-setup"]')).toBeNull();
   });
 });
+
+describe('Incoming webhooks: message.send switch', () => {
+  it('is off by default, and ticking it saves allowMessages: true', async () => {
+    fakeBackground({ INBOUND_INFO: INFO, INBOUND_TOKENS: { ok: true, tokens: [] }, INBOUND_RECENT: { ok: true, commands: [] } });
+    const update = await render(baseStore(true));
+    const box = container!.querySelector('[data-testid="inbound-allow-messages"]') as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(container!.querySelector('[data-testid="inbound-message-example"]')).toBeNull();
+    await act(async () => { box.click(); });
+    const saved = update.mock.calls[0][0] as Store;
+    expect(readInboundSettings(saved).allowMessages).toBe(true);
+    expect(readInboundSettings(saved).enabled).toBe(true);
+  });
+
+  it('shows a dry-run message.send example once allowed', async () => {
+    fakeBackground({ INBOUND_INFO: INFO, INBOUND_TOKENS: { ok: true, tokens: [] }, INBOUND_RECENT: { ok: true, commands: [] } });
+    const store = baseStore(true);
+    await render({ ...store, settings: writeInboundSettings(store.settings, { enabled: true, automationIds: [], allowMessages: true }) });
+    const ex = container!.querySelector('[data-testid="inbound-message-example"]') as HTMLElement;
+    expect(ex.textContent).toContain('"command":"message.send"');
+    expect(ex.textContent).toContain('"dryRun":true');
+  });
+
+  it('lists a message.send request by the contact it went to', async () => {
+    fakeBackground({
+      INBOUND_INFO: INFO,
+      INBOUND_TOKENS: { ok: true, tokens: [] },
+      INBOUND_RECENT: { ok: true, commands: [{
+        id: 'c1', command: 'message.send', status: 'done', created_at: new Date().toISOString(),
+        payload: { contact: { id: '100' }, message: 'hi' },
+        result: { queued: true, messageId: 'camp_1', contact: { id: '100', name: 'Jane Doe' }, message: 'hi', dryRun: false },
+      }] },
+    });
+    await render(baseStore(true));
+    expect(container!.textContent).toContain('Message to Jane Doe');
+  });
+});

@@ -19,6 +19,8 @@
 //     dry-run automation send for real.
 //   * The automation's own message limits (once per contact, max per run)
 //     still apply.
+//   * `message.send` (the caller's own text to ONE contact, no automation)
+//     has its own switch, off by default, separate from the automation list.
 //
 // Pure apart from the injected deps, so the whole flow is testable without
 // chrome or the network.
@@ -40,24 +42,34 @@ export interface InboundSettings {
   enabled: boolean;
   /** Automations a webhook may run. Empty = none. */
   automationIds: string[];
+  /** `message.send`: a webhook may send its own text to one contact. Off by default. */
+  allowMessages: boolean;
 }
 
 export function readInboundSettings(store: Pick<Store, 'settings'>): InboundSettings {
   const raw = (store.settings as SettingsBag | undefined)?.[INBOUND_SETTINGS_KEY];
-  if (!raw || typeof raw !== 'object') return { enabled: false, automationIds: [] };
+  if (!raw || typeof raw !== 'object') return { enabled: false, automationIds: [], allowMessages: false };
   const o = raw as Record<string, unknown>;
   return {
     enabled: o.enabled === true,
     automationIds: Array.isArray(o.automationIds)
       ? Array.from(new Set(o.automationIds.filter((x): x is string => typeof x === 'string')))
       : [],
+    allowMessages: o.allowMessages === true,
   };
 }
 
-export function writeInboundSettings(settings: SettingsBag | undefined, next: InboundSettings): SettingsBag {
+export function writeInboundSettings(
+  settings: SettingsBag | undefined,
+  next: Omit<InboundSettings, 'allowMessages'> & { allowMessages?: boolean },
+): SettingsBag {
   return {
     ...(settings || {}),
-    [INBOUND_SETTINGS_KEY]: { enabled: !!next.enabled, automationIds: Array.from(new Set(next.automationIds)) },
+    [INBOUND_SETTINGS_KEY]: {
+      enabled: !!next.enabled,
+      automationIds: Array.from(new Set(next.automationIds)),
+      allowMessages: next.allowMessages === true,
+    },
   };
 }
 
@@ -82,8 +94,10 @@ export interface ContactRef {
   chatUrl?: string;
 }
 
-export const INBOUND_COMMANDS = ['ping', 'automation.run'] as const;
+export const INBOUND_COMMANDS = ['ping', 'automation.run', 'message.send'] as const;
 export const MAX_INBOUND_CONTACTS = 250;
+/** Longest `message.send` text. Far under Messenger's own limit and the 16 KB body cap. */
+export const MAX_INBOUND_MESSAGE = 5000;
 export const MAX_VARS = 20;
 export const MAX_VAR_LENGTH = 500;
 const VAR_KEY_RE = /^[A-Za-z0-9_]{1,40}$/;
@@ -100,14 +114,49 @@ export type ParsedCommand =
       vars: Record<string, string>;
       dryRun: boolean;
     }
+  | {
+      ok: true;
+      command: 'message.send';
+      contact: ContactRef;
+      /** As received; {{firstName}}/{{name}} and {a|b} are filled when it's queued. */
+      message: string;
+      dryRun: boolean;
+    }
   | { ok: false; error: string };
 
 function str(v: unknown): string | undefined {
   return typeof v === 'string' && v.trim() ? v.trim() : undefined;
 }
 
+function parseContactRef(c: unknown): ContactRef | null {
+  const e = c && typeof c === 'object' && !Array.isArray(c) ? (c as Record<string, unknown>) : {};
+  const ref: ContactRef = {};
+  const id = str(e.id); const profileUrl = str(e.profileUrl); const chatUrl = str(e.chatUrl);
+  if (id) ref.id = id;
+  if (profileUrl) ref.profileUrl = profileUrl;
+  if (chatUrl) ref.chatUrl = chatUrl;
+  return id || profileUrl || chatUrl ? ref : null;
+}
+
+function parseMessageSend(p: unknown): ParsedCommand {
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return { ok: false, error: 'payload must be a JSON object.' };
+  const o = p as Record<string, unknown>;
+  if (o.contacts !== undefined) {
+    return { ok: false, error: 'message.send takes one payload.contact, not a contacts list. Send one request per person.' };
+  }
+  const contact = parseContactRef(o.contact);
+  if (!contact) return { ok: false, error: 'payload.contact needs an id, profileUrl or chatUrl.' };
+  if (typeof o.message !== 'string' || !o.message.trim()) return { ok: false, error: 'payload.message (the text to send) is required.' };
+  const message = o.message.trim();
+  if (message.length > MAX_INBOUND_MESSAGE) {
+    return { ok: false, error: `payload.message is ${message.length} characters; the most is ${MAX_INBOUND_MESSAGE}.` };
+  }
+  return { ok: true, command: 'message.send', contact, message, dryRun: o.dryRun === true };
+}
+
 export function parseInboundCommand(row: InboundCommandRow): ParsedCommand {
   if (row.command === 'ping') return { ok: true, command: 'ping' };
+  if (row.command === 'message.send') return parseMessageSend(row.payload);
   if (row.command !== 'automation.run') {
     return { ok: false, error: `Unknown command "${row.command}". Supported: ${INBOUND_COMMANDS.join(', ')}.` };
   }
@@ -128,15 +177,8 @@ export function parseInboundCommand(row: InboundCommandRow): ParsedCommand {
     }
     contacts = [];
     for (const [i, c] of o.contacts.entries()) {
-      const e = c && typeof c === 'object' ? (c as Record<string, unknown>) : {};
-      const ref: ContactRef = {};
-      const id = str(e.id); const profileUrl = str(e.profileUrl); const chatUrl = str(e.chatUrl);
-      if (id) ref.id = id;
-      if (profileUrl) ref.profileUrl = profileUrl;
-      if (chatUrl) ref.chatUrl = chatUrl;
-      if (!id && !profileUrl && !chatUrl) {
-        return { ok: false, error: `payload.contacts[${i}] needs an id, profileUrl or chatUrl.` };
-      }
+      const ref = parseContactRef(c);
+      if (!ref) return { ok: false, error: `payload.contacts[${i}] needs an id, profileUrl or chatUrl.` };
       contacts.push(ref);
     }
   }
@@ -258,6 +300,15 @@ export function withInboundOverrides(a: Automation, o: { vars: Record<string, st
 // Execution
 // ---------------------------------------------------------------------------
 
+/** What `sendMessage` reports: where the message waits, and its final text. */
+export interface SendMessageQueued {
+  /** The send-queue entry. Outgoing `message.sent` webhooks carry it as `campaign.id`. */
+  messageId: string;
+  contact: { id: string; name: string };
+  /** The exact text that will go out, {{firstName}} etc. filled in. */
+  message: string;
+}
+
 export type CompleteOutcome = { status: 'done' | 'failed'; result?: Record<string, unknown>; error?: string };
 export type ClaimResult = { ok: true; rows: InboundCommandRow[] } | { ok: false; error: string; status?: number };
 
@@ -285,6 +336,11 @@ export interface InboundDeps {
    * the contacts' history. May throw.
    */
   runAutomation(automation: Automation, ids: string[] | undefined, source?: string): Promise<AutomationRun>;
+  /**
+   * `message.send`: queue `message` to one contact (a store id) on the normal
+   * send queue. Resolves once it is QUEUED, not sent. May throw.
+   */
+  sendMessage(input: { contactId: string; message: string; dryRun: boolean; source: string }): Promise<SendMessageQueued>;
   /** The label of the token a request came in with, for contact history. Optional; never throws. */
   tokenLabel?(tokenId: string): Promise<string | undefined>;
   saveStatus(s: InboundStatus): Promise<void>;
@@ -300,6 +356,26 @@ export async function executeInboundCommand(row: InboundCommandRow, deps: Inboun
     }
 
     const store = await deps.loadStore();
+
+    // The token's label names the webhook in contact history and the queue.
+    const tokenSource = async () => {
+      let label: string | undefined;
+      if (row.token_id && deps.tokenLabel) {
+        try { label = await deps.tokenLabel(row.token_id); } catch { /* cosmetic */ }
+      }
+      return label || 'Incoming webhook';
+    };
+
+    if (parsed.command === 'message.send') {
+      if (!readInboundSettings(store).allowMessages) {
+        return { status: 'failed', error: 'Sending messages from webhooks is off. Turn it on in Settings → Incoming webhooks.' };
+      }
+      const r = resolveContactRefs(store, [parsed.contact]);
+      if (!r.ids.length) return { status: 'failed', error: 'That contact is not in the CRM.', result: { notFound: r.notFound } };
+      const queued = await deps.sendMessage({ contactId: r.ids[0], message: parsed.message, dryRun: parsed.dryRun, source: await tokenSource() });
+      return { status: 'done', result: { queued: true, ...queued, dryRun: parsed.dryRun } };
+    }
+
     const found = findInboundAutomation(store, parsed.automation);
     if ('error' in found) return { status: 'failed', error: found.error };
 
@@ -312,11 +388,7 @@ export async function executeInboundCommand(row: InboundCommandRow, deps: Inboun
       notFound = r.notFound;
     }
 
-    let label: string | undefined;
-    if (row.token_id && deps.tokenLabel) {
-      try { label = await deps.tokenLabel(row.token_id); } catch { /* cosmetic */ }
-    }
-    const run = await deps.runAutomation(withInboundOverrides(found.automation, parsed), ids, label || 'Incoming webhook');
+    const run = await deps.runAutomation(withInboundOverrides(found.automation, parsed), ids, await tokenSource());
     const { running: _r, phase: _p, ...summary } = run;
     const result: Record<string, unknown> = { ...summary, automationName: found.automation.name, dryRun: parsed.dryRun };
     if (parsed.contacts) result.notFound = notFound;

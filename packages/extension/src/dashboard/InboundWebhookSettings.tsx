@@ -34,6 +34,25 @@ export function inboundSetup(endpoint: string, token: string, automationName?: s
   return { url: endpoint, header, body: bodyJson, curl };
 }
 
+/** A curl for `message.send`, as a dry run so trying it out sends nothing. */
+export function messageSendExample(endpoint: string, token: string): string {
+  const body = JSON.stringify({
+    command: 'message.send',
+    payload: { contact: { profileUrl: 'https://www.facebook.com/jane.doe' }, message: 'Hi {{firstName}}, your order shipped today.', dryRun: true },
+    idempotencyKey: 'order-1234-shipped',
+  });
+  return `curl -X POST '${endpoint}' \\
+  -H 'Authorization: Bearer ${token}' \\
+  -H 'Content-Type: application/json' \\
+  -d '${body.replace(/'/g, "'\\''")}'`;
+}
+
+function contactLabel(v: unknown): string {
+  const c = v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
+  for (const k of ['id', 'profileUrl', 'chatUrl']) if (typeof c[k] === 'string') return c[k] as string;
+  return '?';
+}
+
 function SetupRow({ label, value, copyTitle }: { label: string; value: string; copyTitle: string }) {
   return (
     <Stack direction="row" gap="sm" align="center" style={{ marginTop: space.xs }}>
@@ -63,6 +82,11 @@ function describeRequest(c: InboundCommandDetail): string {
     : typeof p.automationId === 'string' ? p.automationId : '';
   const contacts = Array.isArray(p.contacts) ? ` · ${p.contacts.length} contact${p.contacts.length === 1 ? '' : 's'} named` : '';
   const dry = p.dryRun === true ? ' · dry run' : '';
+  if (c.command === 'message.send') {
+    const r = c.result?.contact && typeof c.result.contact === 'object' ? (c.result.contact as Record<string, unknown>) : null;
+    const who = typeof r?.name === 'string' && r.name ? r.name : contactLabel(p.contact);
+    return `Message to ${who}${dry}`;
+  }
   return c.command === 'automation.run' ? `Run “${name}”${contacts}${dry}` : c.command;
 }
 
@@ -76,6 +100,9 @@ function describeOutcome(c: InboundCommandDetail): string {
     const text = describeRun({ ...(r as unknown as AutomationRun), running: false, error: undefined });
     const missing = Array.isArray(r.notFound) && r.notFound.length ? ` · ${r.notFound.length} not in CRM` : '';
     return `${c.status === 'failed' ? `Failed: ${c.error || 'unknown error'} — ` : ''}${text}${missing}`;
+  }
+  if (r && typeof r.messageId === 'string') {
+    return `Queued${r.dryRun ? ' (dry run — typed, not sent)' : ''}. It goes out at the normal sending pace; see Campaigns → Active.`;
   }
   if (r && r.pong) return 'Pong';
   return c.status === 'failed' ? `Failed: ${c.error || 'unknown error'}` : 'Done';
@@ -216,7 +243,7 @@ export function InboundWebhookSettings({ store, updateStore }: {
         <Toggle label="On" labelFirst={false} checked={settings.enabled} onChange={(e) => persist({ ...settings, enabled: e.target.checked })} />
       </Stack>
       <Text as="p" size="small" tone="muted" leading="relaxed" style={{ margin: `${space.xs}px 0 ${space.md}px` }}>
-        Let another system (Zapier, your website, a script) run automations by POSTing to a URL. Requests wait
+        Let another system (Zapier, your website, a script) run automations, or send one contact a message, by POSTing to a URL. Requests wait
         on the server until the browser running your sending machine picks them up — checked about once a minute.
         Only automations you tick below can be run.{' '}
         <a href={helpUrl('incoming-webhooks')} target="_blank" rel="noreferrer">Open the incoming webhook guide</a>.
@@ -298,6 +325,23 @@ export function InboundWebhookSettings({ store, updateStore }: {
           </div>
 
           <div style={box}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: space.xs, cursor: 'pointer', fontSize: 12 }}>
+              <input
+                type="checkbox"
+                data-testid="inbound-allow-messages"
+                checked={settings.allowMessages}
+                onChange={(e) => persist({ ...settings, allowMessages: e.target.checked })}
+              />
+              <Text size="small" weight="semibold">Let a webhook send its own message to one contact</Text>
+            </label>
+            <Text as="p" size="micro" tone="muted" leading="relaxed" style={{ margin: `${space.xs}px 0 0` }}>
+              The <code>message.send</code> command: any text, to one contact already in the CRM, with no automation.
+              It joins the normal send queue and goes out at the usual pace. Anyone holding a token can then message
+              any of your contacts, so only turn this on for systems you trust.
+            </Text>
+          </div>
+
+          <div style={box}>
             <Stack direction="row" gap="sm" align="center">
               <Text as="div" size="small" weight="semibold" style={{ flex: 1 }}>Recent requests</Text>
               <Button size="sm" variant="ghost" onClick={() => void refresh()}>Refresh</Button>
@@ -309,6 +353,14 @@ export function InboundWebhookSettings({ store, updateStore }: {
           <div style={box}>
             <Text as="div" size="small" weight="semibold" style={{ marginBottom: space.xs }}>Example</Text>
             <pre style={{ fontSize: 11, whiteSpace: 'pre-wrap', wordBreak: 'break-all', margin: 0 }}>{example}</pre>
+            {settings.allowMessages && (
+              <>
+                <Text as="div" size="micro" tone="muted" style={{ margin: `${space.sm}px 0 ${space.xs}px` }}>Send one message (a dry run until you drop <code>dryRun</code>):</Text>
+                <pre data-testid="inbound-message-example" style={{ fontSize: 11, whiteSpace: 'pre-wrap', wordBreak: 'break-all', margin: 0 }}>
+                  {messageSendExample(endpoint || '<endpoint>', '<your token>')}
+                </pre>
+              </>
+            )}
           </div>
 
           {error && <Banner tone="danger" live>{error}</Banner>}

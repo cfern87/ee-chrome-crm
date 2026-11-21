@@ -45,7 +45,7 @@ import {
   ENTITLEMENT_ALARM,
   ENTITLEMENT_PERIOD_MINUTES,
 } from './license';
-import { pollInbound, readInboundSettings, type InboundDeps, type InboundStatus } from './inbound';
+import { pollInbound, readInboundSettings, type InboundDeps, type InboundStatus, type SendMessageQueued } from './inbound';
 import {
   DAILY_REPORT_ALARM, REPORT_CHECK_MINUTES, appendReportLog, buildReportPayload, computeReportMetrics, isReportDue,
   localDay, readReportConfig, readReportLog, reportChannels, reportHook,
@@ -2147,6 +2147,35 @@ async function runInboundAutomation(overridden: Automation, ids: string[] | unde
   return run;
 }
 
+/**
+ * `message.send` from a webhook: the caller's own text to one contact. It goes
+ * on the same send queue as everything else (pacing, sender identity check,
+ * duplicate guard, `message.sent` webhooks), as a one-person entry with no
+ * automation. Deliberately NOT skipAlreadyQueued: two different messages to the
+ * same person both go out, one after the other. The server's idempotencyKey is
+ * what stops a retried request from sending twice.
+ */
+async function sendInboundMessage(input: { contactId: string; message: string; dryRun: boolean; source: string }): Promise<SendMessageQueued> {
+  const store = await loadStore();
+  const conv = store.conversations[input.contactId];
+  if (!conv) throw new Error('That contact is not in the CRM.');
+  const name = conv.participantName || 'contact';
+  const res = await startCampaign({
+    template: input.message,
+    recipients: [{
+      threadId: conv.id,
+      participantName: conv.participantName,
+      chatUrl: conv.chatUrl || `https://www.facebook.com/messages/t/${conv.id}/`,
+    }],
+    dryRun: input.dryRun,
+    name: `${input.source} → ${name}`,
+  });
+  if (!res.success || !res.campaignId) throw new Error(res.error || 'Could not queue the message.');
+  const camp = await getCampaign(res.campaignId);
+  const rendered = camp?.recipients[0]?.renderedMessage ?? input.message;
+  return { messageId: res.campaignId, contact: { id: conv.id, name: conv.participantName }, message: rendered };
+}
+
 /** Token labels, cached for a minute so a poll with several requests lists them once. */
 let tokenLabels: { at: number; byId: Map<string, string> } | null = null;
 
@@ -2160,6 +2189,7 @@ const inboundDeps: InboundDeps = {
   claim: (device) => inboundClient.claim(device),
   complete: (id, outcome) => inboundClient.complete(id, outcome),
   runAutomation: runInboundAutomation,
+  sendMessage: sendInboundMessage,
   tokenLabel: async (tokenId) => {
     // Up to CLAIM_LIMIT requests per poll, so one listing per poll at most.
     const now = Date.now();
