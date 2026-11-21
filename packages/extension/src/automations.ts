@@ -144,6 +144,12 @@ export interface Automation {
    */
   onMessageSent?: boolean;
   /**
+   * With onMessageSent: only messages you type and send in Messenger yourself
+   * count. Anything the send queue delivers — a campaign, an action's
+   * message, a button press — doesn't fire it.
+   */
+  onMessageSentManualOnly?: boolean;
+  /**
    * Run on a contact when your last message to them changes from unread to
    * read, as observed in Messenger on this computer (Conversation.readState).
    * Only a change counts: a thread first seen already read says nothing about
@@ -287,6 +293,7 @@ export function normalizeAutomation(raw: unknown): Automation | null {
     ...(button ? { button } : {}),
     tagTriggers,
     ...(o.onMessageSent === true ? { onMessageSent: true } : {}),
+    ...(o.onMessageSent === true && o.onMessageSentManualOnly === true ? { onMessageSentManualOnly: true } : {}),
     ...(o.onMessageRead === true ? { onMessageRead: true } : {}),
     ...(o.onReplied === true ? { onReplied: true } : {}),
     ...(when ? { when } : {}),
@@ -526,9 +533,13 @@ export function contactsPassingCondition(a: Pick<Automation, 'when'>, ids: strin
   });
 }
 
-/** The actions a confirmed send to a contact sets off. `queuedBy` = the action whose message it was, if any. */
-export function messageSentTargets(automations: Automation[], queuedBy?: string): Automation[] {
-  return automations.filter((a) => a.enabled && a.onMessageSent && a.id !== queuedBy);
+/**
+ * The actions a send to a contact sets off. `queuedBy` = the action whose
+ * message it was, if any; `manual` = you typed and sent it in Messenger
+ * yourself rather than the send queue delivering it.
+ */
+export function messageSentTargets(automations: Automation[], queuedBy?: string, manual = false): Automation[] {
+  return automations.filter((a) => a.enabled && a.onMessageSent && a.id !== queuedBy && (manual || !a.onMessageSentManualOnly));
 }
 
 /**
@@ -709,7 +720,7 @@ export function describeTriggers(a: Automation, store: Pick<Store, 'tags' | 'sav
     out.push(`${describeSchedule(a.everyMinutes, a.runAtHour)} on ${src}${a.enabled ? '' : ' (paused)'}`);
   }
   for (const t of a.tagTriggers) out.push(`${shortTagTrigger(t, store)}${a.enabled ? '' : ' (paused)'}`);
-  if (a.onMessageSent) out.push(`Message sent${a.enabled ? '' : ' (paused)'}`);
+  if (a.onMessageSent) out.push(`${a.onMessageSentManualOnly ? 'Manual message sent' : 'Message sent'}${a.enabled ? '' : ' (paused)'}`);
   if (a.onMessageRead) out.push(`Message read${a.enabled ? '' : ' (paused)'}`);
   if (a.onReplied) out.push(`They replied${a.enabled ? '' : ' (paused)'}`);
   return out;

@@ -937,16 +937,31 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
               label="When a message is sent to a contact"
               checked={!!draft.onMessageSent}
               onChange={(e) => {
-                const { onMessageSent: _m, ...rest } = draft;
+                const { onMessageSent: _m, onMessageSentManualOnly: _o, ...rest } = draft;
                 setDraft(e.target.checked ? { ...rest, onMessageSent: true, enabled: true } : rest);
               }}
             />
             {draft.onMessageSent && (
-              <Text size="small" tone="muted" style={{ paddingLeft: space.md, borderLeft: `2px solid ${color.border.subtle}` }}>
-                Runs on that contact each time a message goes to them: one you type and send in Messenger yourself, or
-                one the send queue confirms (any campaign, any action’s message, a button press). Dry runs don’t count,
-                and neither does this action’s own message. Fires on the computer that sent it.
-              </Text>
+              <Stack gap="xs" style={{ paddingLeft: space.md, borderLeft: `2px solid ${color.border.subtle}` }}>
+                <Toggle
+                  labelFirst={false}
+                  label="For manual messages only"
+                  checked={!!draft.onMessageSentManualOnly}
+                  onChange={(e) => {
+                    const { onMessageSentManualOnly: _o, ...rest } = draft;
+                    setDraft(e.target.checked ? { ...rest, onMessageSentManualOnly: true } : rest);
+                  }}
+                />
+                <Text size="small" tone="muted">
+                  {draft.onMessageSentManualOnly
+                    ? <>Runs on that contact each time you type and send a message to them in Messenger yourself.
+                      Messages the send queue delivers — campaigns, actions’ messages, button presses — don’t count.
+                      Fires on the computer you sent it from.</>
+                    : <>Runs on that contact each time a message goes to them: one you type and send in Messenger yourself, or
+                      one the send queue confirms (any campaign, any action’s message, a button press). Dry runs don’t count,
+                      and neither does this action’s own message. Fires on the computer that sent it.</>}
+                </Text>
+              </Stack>
             )}
 
             {/* Message read */}

@@ -436,12 +436,12 @@ function fireRunActionSteps(mutations: Mutation[], store: Store, depth: number):
  * trigger sets nothing else off, so two such actions that each send a message
  * can't message someone back and forth forever.
  */
-async function fireMessageSentTriggers(threadId: string, queuedBy: string | undefined): Promise<void> {
+async function fireMessageSentTriggers(threadId: string, queuedBy: string | undefined, manual = false): Promise<void> {
   try {
     const store = await loadStore();
     const actions = readActions(store);
     if (queuedBy && actions.find((a) => a.id === queuedBy)?.onMessageSent) return;
-    const targets = messageSentTargets(actions, queuedBy);
+    const targets = messageSentTargets(actions, queuedBy, manual);
     if (!targets.length) return;
     const id = store.conversations[threadId] ? threadId : buildThreadIndex(store).get(threadId.toLowerCase())?.id;
     if (!id) return;
@@ -463,7 +463,7 @@ function fireManualSendTriggers(mutations: Mutation[]): void {
     if (m.op !== 'markContacted' || !m.manual || m.dryRun) continue;
     if (now - (lastManualSendAt.get(m.conversationId) ?? 0) < MANUAL_SEND_DEDUPE_MS) continue;
     lastManualSendAt.set(m.conversationId, now);
-    void fireMessageSentTriggers(m.conversationId, undefined);
+    void fireMessageSentTriggers(m.conversationId, undefined, true);
   }
 }
 

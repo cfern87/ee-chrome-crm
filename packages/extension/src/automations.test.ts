@@ -244,6 +244,20 @@ describe('message-sent trigger, run-action step, action-wide condition', () => {
     expect(messageSentTargets([a, b, c, d], 'd').map((x) => x.id)).toEqual(['a']);
   });
 
+  it('a manual-only message-sent action fires on sends you type, not on queue sends', () => {
+    const any = automation({ id: 'any', onMessageSent: true });
+    const manualOnly = automation({ id: 'man', onMessageSent: true, onMessageSentManualOnly: true });
+    expect(messageSentTargets([any, manualOnly]).map((x) => x.id)).toEqual(['any']);
+    expect(messageSentTargets([any, manualOnly], 'other').map((x) => x.id)).toEqual(['any']);
+    expect(messageSentTargets([any, manualOnly], undefined, true).map((x) => x.id)).toEqual(['any', 'man']);
+    expect(describeTriggers(manualOnly, storeWith([]))).toContain('Manual message sent');
+  });
+
+  it('keeps onMessageSentManualOnly only alongside onMessageSent', () => {
+    expect(normalizeAutomation({ ...automation(), onMessageSent: true, onMessageSentManualOnly: true })!.onMessageSentManualOnly).toBe(true);
+    expect(normalizeAutomation({ ...automation(), onMessageSentManualOnly: true })!.onMessageSentManualOnly).toBeUndefined();
+  });
+
   it('a run-action step emits a no-op runAction mutation, never one that runs itself', () => {
     const store = storeWith([conv('1')]);
     const a = automation({ id: 'a', steps: [{ kind: 'runAction', actionId: 'b' }, { kind: 'runAction', actionId: 'a' }] });
