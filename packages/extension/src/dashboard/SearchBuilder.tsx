@@ -838,13 +838,9 @@ function PresetBar({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
-  // Per machine, like the other reading preferences. Collapsed still shows the
-  // active search, so you can tell which one is applied.
-  const [collapsed, setCollapsed] = useLocalPref<boolean>('search.savedCollapsed', false);
 
   const presets = sortSavedSearches(savedSearches);
   const active = activeId ? savedSearches[activeId] : undefined;
-  const shown = collapsed ? presets.filter((p) => p.id === activeId) : presets;
 
   const submitNew = () => {
     const name = draftName.trim();
@@ -866,49 +862,23 @@ function PresetBar({
 
   return (
     <div style={{ marginBottom: 10 }}>
+      {/* One line however many searches there are: the list lives in the
+          dropdown (and in Manage), not in a row of chips that wrapped onto
+          several lines and pushed the conditions down. */}
       <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-        {presets.length > 0 ? (
-          <button
-            onClick={() => { setCollapsed(!collapsed); setManaging(false); }}
-            aria-expanded={!collapsed}
-            title={collapsed ? 'Show saved searches' : 'Hide saved searches'}
-            style={{
-              display: 'inline-flex', alignItems: 'center', gap: 4, padding: 0, border: 'none', background: 'none',
-              fontSize: 11, fontWeight: 700, color: color.text.secondary, cursor: 'pointer',
-            }}
-          >
-            <span aria-hidden style={{ display: 'inline-block', width: 10 }}>{collapsed ? '▸' : '▾'}</span>
-            Saved searches{collapsed ? ` (${presets.length})` : ''}
-          </button>
-        ) : (
-          <span style={{ fontSize: 11, fontWeight: 700, color: color.text.secondary }}>Saved searches</span>
-        )}
-
-        {presets.length === 0 && (
+        <span style={{ fontSize: 11, fontWeight: 700, color: color.text.secondary }}>Saved search</span>
+        {presets.length === 0 ? (
           <span style={{ fontSize: 11, color: color.text.muted }}>none yet — build a query and save it</span>
+        ) : (
+          <SavedSearchPicker
+            savedSearches={savedSearches}
+            activeId={activeId}
+            dirty={dirty}
+            onApply={onApply}
+            ctx={ctx}
+            style={{ flex: '1 1 180px', maxWidth: 340 }}
+          />
         )}
-
-        {shown.map((p) => {
-          const isActive = p.id === activeId;
-          return (
-            <button
-              key={p.id}
-              onClick={() => onApply(p)}
-              title={searchTooltip(p, ctx)}
-              style={{
-                display: 'inline-flex', alignItems: 'center', gap: 4,
-                padding: '4px 10px', borderRadius: 12, fontSize: 11, fontWeight: 600, cursor: 'pointer',
-                border: `1px solid ${isActive ? color.accent.base : '#d8d8d8'}`,
-                background: isActive ? color.accent.base : color.surface.raised,
-                color: isActive ? color.surface.raised : color.text.secondary,
-              }}
-            >
-              {p.pinned && <span title="Pinned">★</span>}
-              {p.name}
-              {isActive && dirty && <span title="Unsaved changes to this preset">•</span>}
-            </button>
-          );
-        })}
 
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 5 }}>
           {active && dirty && (
@@ -923,7 +893,7 @@ function PresetBar({
           <button onClick={() => { setNaming(!naming); setManaging(false); }} style={addBtn}>
             {naming ? 'Cancel' : '+ Save current'}
           </button>
-          {presets.length > 0 && !collapsed && (
+          {presets.length > 0 && (
             <button onClick={() => { setManaging(!managing); setNaming(false); }} style={addBtn}>
               {managing ? 'Done' : 'Manage'}
             </button>
@@ -963,7 +933,7 @@ function PresetBar({
         </div>
       )}
 
-      {managing && !collapsed && (
+      {managing && (
         <div style={{ marginTop: 8, border: `1px solid ${color.border.subtle}`, borderRadius: 6, background: color.surface.sunken, padding: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
           {presets.map((p, i) => (
             <div key={p.id} style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -1093,6 +1063,63 @@ function DeleteTileWarning({ names }: { names: string[] }) {
 function searchTooltip(p: SavedSearch, ctx: QueryContext): string {
   const query = describeQuery(p.query, ctx);
   return p.description ? `${p.description}\n\n${query}` : query;
+}
+
+/**
+ * Every saved search in one compact dropdown. Used both outside the builder
+ * (pick a search without opening Advanced search) and as the header of the
+ * builder's saved-search bar, where a wrapping row of chips used to take
+ * several lines once there were more than a handful of searches.
+ *
+ * Choosing the blank row clears the active search when `onClear` is given.
+ */
+export function SavedSearchPicker({ savedSearches, activeId, dirty, onApply, onClear, ctx, style, label = 'Saved search' }: {
+  savedSearches: Record<string, SavedSearch>;
+  activeId: string | null;
+  dirty?: boolean;
+  onApply: (preset: SavedSearch) => void;
+  onClear?: () => void;
+  ctx: QueryContext;
+  style?: React.CSSProperties;
+  label?: string;
+}) {
+  const presets = sortSavedSearches(savedSearches);
+  const active = activeId ? savedSearches[activeId] : undefined;
+  const value = active ? active.id : '';
+  return (
+    <select
+      aria-label={label}
+      data-saved-search-picker
+      value={value}
+      title={active ? searchTooltip(active, ctx) : presets.length ? 'Apply a saved search' : 'No saved searches yet — build a query in Advanced search and save it'}
+      disabled={presets.length === 0}
+      onChange={(e) => {
+        const next = e.target.value ? savedSearches[e.target.value] : undefined;
+        if (next) onApply(next);
+        else onClear?.();
+      }}
+      style={{
+        ...selectStyle,
+        minWidth: 0, maxWidth: '100%', textOverflow: 'ellipsis',
+        fontWeight: active ? 700 : 400,
+        borderColor: active ? color.accent.base : color.border.control,
+        color: active ? color.accent.base : presets.length ? color.text.primary : color.text.muted,
+        cursor: presets.length ? 'pointer' : 'not-allowed',
+        ...style,
+      }}
+    >
+      {/* Without onClear there is nothing for the blank row to do while a
+          search is active, so it is only a placeholder. */}
+      <option value="" disabled={!!active && !onClear}>
+        {presets.length === 0 ? 'No saved searches yet' : active && onClear ? '— No saved search —' : `Choose a saved search (${presets.length})…`}
+      </option>
+      {presets.map((p) => (
+        <option key={p.id} value={p.id} title={searchTooltip(p, ctx)}>
+          {p.pinned ? '★ ' : ''}{p.name}{p.id === activeId && dirty ? ' (edited)' : ''}
+        </option>
+      ))}
+    </select>
+  );
 }
 
 /** The pinned presets, rendered as one-click chips outside the builder panel. */

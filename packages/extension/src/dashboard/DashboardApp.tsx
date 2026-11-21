@@ -6,7 +6,7 @@ import {
   QueryGroup, SavedSearch, ArchiveScope, QueryContext,
   emptyQuery, isQueryEmpty, filterByQuery, normalizeQuery, newSavedSearch, copySavedSearch, sortSavedSearches, applyPresetOrder, describeQuery,
 } from '../search';
-import AdvancedSearch, { PinnedSearchChips } from './SearchBuilder';
+import AdvancedSearch, { PinnedSearchChips, SavedSearchPicker } from './SearchBuilder';
 import {
   Campaign, CampaignRecipient, RecipientStatus, summarize, renderTemplate, DEFAULTS,
   FailedSend, collectUnseenFailures, failureKey,
@@ -1477,7 +1477,10 @@ export default function DashboardApp() {
   const currentSignature = viewSignature(query, sortBy, sortDir, archiveScope);
   const presetDirty = presetBaseline !== null && presetBaseline !== currentSignature;
 
-  const applyPreset = (preset: SavedSearch) => {
+  // `openBuilder: false` is for the quick picker beside the Advanced search
+  // button: its whole point is applying a search without the builder sheet
+  // covering the list.
+  const applyPreset = (preset: SavedSearch, { openBuilder = true }: { openBuilder?: boolean } = {}) => {
     // Re-parse rather than trusting the stored shape: a preset can arrive from
     // another machine, a restored backup, or a future version of the builder.
     const q = normalizeQuery(preset.query);
@@ -1490,7 +1493,7 @@ export default function DashboardApp() {
     setArchiveScope(nextScope);
     setActivePresetId(preset.id);
     setPresetBaseline(viewSignature(q, nextSort, nextDir, nextScope));
-    setShowBuilder(true);
+    if (openBuilder) setShowBuilder(true);
     // Switching presets always starts with nothing selected — even when the
     // new preset has the same filter and only sorts differently, which the
     // selectionResetKey effect deliberately lets through.
@@ -2167,32 +2170,31 @@ export default function DashboardApp() {
               {/* Advanced search moved out of the page flow. It needs more room
                   than this column, so it opens as a sheet over the workspace
                   instead of permanently displacing it. */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
+              {/* Saved searches are picked right here, without opening
+                  Advanced search; the dropdown also names the one in use. */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, minWidth: 0 }}>
                 <Button
                   size="sm"
                   variant={showBuilder || !isQueryEmpty(query) ? 'primary' : 'secondary'}
                   aria-expanded={showBuilder}
                   onClick={() => setShowBuilder(!showBuilder)}
+                  style={{ flexShrink: 0 }}
                 >
                   Advanced search{!isQueryEmpty(query) && ' · on'}
                 </Button>
+                <SavedSearchPicker
+                  savedSearches={store.savedSearches}
+                  activeId={activePresetId && store.savedSearches[activePresetId] ? activePresetId : null}
+                  dirty={presetDirty}
+                  onApply={(p) => applyPreset(p, { openBuilder: false })}
+                  onClear={clearPreset}
+                  ctx={queryCtx}
+                  style={{ flex: 1 }}
+                />
                 {!isQueryEmpty(query) && (
-                  <Button size="sm" variant="link" onClick={clearPreset}>Clear</Button>
+                  <Button size="sm" variant="link" onClick={clearPreset} style={{ flexShrink: 0 }}>Clear</Button>
                 )}
               </div>
-
-              {/* The saved search in use, by name, so it reads without opening
-                  Advanced search. */}
-              {activePresetId && store.savedSearches[activePresetId] && (
-                <Text
-                  size="micro"
-                  weight="bold"
-                  title={store.savedSearches[activePresetId].name}
-                  style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                >
-                  Saved search: {store.savedSearches[activePresetId].name}{presetDirty && ' (edited)'}
-                </Text>
-              )}
 
               {!isQueryEmpty(query) && !showBuilder && (
                 <Text size="micro" tone="muted" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
