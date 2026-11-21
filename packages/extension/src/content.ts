@@ -686,7 +686,28 @@ async function loadNameTrace(): Promise<NameTraceEntry[]> {
   return nameTrace;
 }
 
+// Contacts whose stored name changed by itself (not a rename typed in the
+// panel) since the trace was last copied, with the names it went through, so
+// a flip that has already flipped back ("Jane → Draft → Jane") still shows.
+// In memory only: it's a cue to copy the trace, which IS persisted.
+interface NameChangeAlert { id: string; names: string[]; changes: number; firstAt: number }
+const nameChangeAlerts = new Map<string, NameChangeAlert>();
+
+function noteNameChange(id: string, before: string, after: string): void {
+  const a = nameChangeAlerts.get(id) ?? { id, names: [before], changes: 0, firstAt: Date.now() };
+  a.names.push(after);
+  if (a.names.length > 6) a.names.splice(1, a.names.length - 6);
+  a.changes++;
+  nameChangeAlerts.set(id, a);
+  refreshNameChangeIndicator();
+}
+
 function recordNameTrace(entry: NameTraceEntry): void {
+  if ((entry.kind === 'write' || entry.kind === 'external') && entry.threadId
+      && typeof entry.before === 'string' && typeof entry.after === 'string'
+      && !(Array.isArray(entry.ops) && entry.ops.some((o) => String(o).startsWith('renameContact')))) {
+    noteNameChange(entry.threadId, entry.before, entry.after);
+  }
   void loadNameTrace().then((list) => {
     list.push(entry);
     if (list.length > NAME_TRACE_MAX) list.splice(0, list.length - NAME_TRACE_MAX);
@@ -2965,6 +2986,69 @@ function wirePanelTasks(conv: Conversation) {
   }
 }
 
+/** Copy the trace, flash ✓ on `btn`, and clear the name-change alerts (they've been reported). */
+function copyNameTraceFrom(btn: HTMLElement): void {
+  const label = btn.textContent;
+  void copyNameTrace().then((text) => {
+    const n = Math.max(0, text.split('\n').length - 5);
+    nameChangeAlerts.clear();
+    refreshNameChangeIndicator();
+    btn.textContent = btn.classList.contains('fb-crm-diag-btn') ? '✓' : '✓ Copied';
+    btn.title = `Copied ${n} entries — paste them into the bug report`;
+    setTimeout(() => { btn.textContent = label; }, 1500);
+  });
+}
+
+/**
+ * The 🩺 badge and the "name changed" banner, brought in line with
+ * nameChangeAlerts. Runs on every panel render (from wireClose) and straight
+ * after a change is recorded, so a flip shows up without waiting for a render.
+ */
+function refreshNameChangeIndicator(): void {
+  if (!panelEl) return;
+  const diag = panelEl.querySelector<HTMLElement>('.fb-crm-diag-btn');
+  const total = nameChangeAlerts.size;
+  if (diag) {
+    diag.classList.toggle('fb-crm-diag-alert', total > 0);
+    if (!diag.textContent?.startsWith('✓')) {
+      diag.title = total
+        ? `A contact's name changed by itself (${total} contact${total === 1 ? '' : 's'}) — click to copy name diagnostics`
+        : 'Copy name diagnostics (paste them into a bug report)';
+    }
+  }
+
+  // The banner is for the contact this panel is on.
+  const tid = currentPanelThreadId;
+  const convId = tid && storeCache ? findConversationForThread(storeCache, tid)?.id ?? tid : tid;
+  const alert = (convId && nameChangeAlerts.get(convId)) || (tid && nameChangeAlerts.get(tid)) || undefined;
+  let banner = panelEl.querySelector<HTMLElement>('.fb-crm-name-alert');
+  if (!alert) { banner?.remove(); return; }
+  const body = panelEl.querySelector<HTMLElement>('.fb-crm-body');
+  if (!body) return;
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.className = 'fb-crm-name-alert';
+    banner.setAttribute('role', 'status');
+    body.prepend(banner);
+  }
+  const mins = Math.floor((Date.now() - alert.firstAt) / 60000);
+  const ago = mins < 1 ? 'just now' : `${mins}m ago`;
+  banner.innerHTML = `
+    <div class="fb-crm-name-alert-text">
+      <b>⚠ Name changed${alert.changes > 1 ? ` ${alert.changes}×` : ''}</b> (${ago}):
+      ${alert.names.map((n) => `“${escapeHtml(n)}”`).join(' → ')}
+    </div>
+    <div class="fb-crm-name-alert-actions">
+      <button type="button" class="fb-crm-name-alert-copy">Copy diagnostics</button>
+      <button type="button" class="fb-crm-name-alert-dismiss" title="Dismiss (the trace is kept)">✕</button>
+    </div>`;
+  banner.querySelector<HTMLElement>('.fb-crm-name-alert-copy')?.addEventListener('click', (e) => copyNameTraceFrom(e.currentTarget as HTMLElement));
+  banner.querySelector('.fb-crm-name-alert-dismiss')?.addEventListener('click', () => {
+    nameChangeAlerts.delete(alert.id);
+    refreshNameChangeIndicator();
+  });
+}
+
 function wireClose() {
   // The name-trace diagnostic, on every panel view (all of them have this
   // header), so it's there whatever state the panel is in when the bug shows.
@@ -2976,16 +3060,10 @@ function wireClose() {
     diag.textContent = '🩺';
     diag.title = 'Copy name diagnostics (paste them into a bug report)';
     diag.setAttribute('aria-label', 'Copy name diagnostics');
-    diag.addEventListener('click', () => {
-      void copyNameTrace().then((text) => {
-        const n = text.split('\n').length - 5;
-        diag.textContent = '✓';
-        diag.title = `Copied ${Math.max(0, n)} entries`;
-        setTimeout(() => { diag.textContent = '🩺'; diag.title = 'Copy name diagnostics (paste them into a bug report)'; }, 1500);
-      });
-    });
+    diag.addEventListener('click', () => copyNameTraceFrom(diag));
     closeBtn.before(diag);
   }
+  refreshNameChangeIndicator();
   panelEl?.querySelector('.fb-crm-close:not(.fb-crm-diag-btn)')?.addEventListener('click', () => {
     deleteArmed = false; // never leave a delete armed behind a closed panel
     presetArmed = null; presetNotice = null;
