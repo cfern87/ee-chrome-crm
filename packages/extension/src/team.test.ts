@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   makeTeamClient, TEAM_SETUP_PENDING_MESSAGE, isNotMemberError, isTeamWorkspace, PERSONAL_WORKSPACE,
-  addSeatsBlockedReason, addSeatsUrl, isTeamFullError, seatBreakdown, type WorkspaceInfo,
+  addSeatsBlockedReason, addSeatsUrl, isTeamFullError, seatBreakdown, canManageMembers, type WorkspaceInfo,
 } from './team';
 
 function client(reply: (url: string, body: unknown) => { status?: number; json: unknown }, token: string | null = 'jwt') {
@@ -85,6 +85,31 @@ describe('team client', () => {
     expect(calls[1].body).toEqual({ p_team: 't', p_expected_version: 7, p_data: { conversations: {} } });
   });
 
+  it('reads admin roles from workspace and member rows; unknown roles read as member', async () => {
+    const { c } = client((url) => url.endsWith('crm_my_workspaces')
+      ? { json: [{ team_id: 't1', role: 'admin', status: 'active' }, { team_id: 't2', role: 'boss', status: 'active' }] }
+      : { json: [{ email: 'a@x', role: 'owner' }, { email: 'b@x', role: 'admin' }, { email: 'c@x', role: 'weird' }] });
+    const ws = await c.myWorkspaces();
+    expect((ws as { list: { role: string }[] }).list.map((w) => w.role)).toEqual(['admin', 'member']);
+    const ms = await c.members('t1');
+    expect((ms as { members: { role: string }[] }).members.map((m) => m.role)).toEqual(['owner', 'admin', 'member']);
+  });
+
+  it('sets a member role and transfers ownership through their RPCs', async () => {
+    const { c, calls } = client(() => ({ json: null }));
+    expect(await c.setMemberRole('t1', 'b@x', 'admin')).toEqual({ ok: true });
+    expect(calls[0].url).toBe('https://sb.example/rest/v1/rpc/crm_team_set_member_role');
+    expect(calls[0].body).toEqual({ p_team: 't1', p_email: 'b@x', p_role: 'admin' });
+    expect(await c.transferOwnership('t1', 'b@x')).toEqual({ ok: true });
+    expect(calls[1].url).toBe('https://sb.example/rest/v1/rpc/crm_transfer_team_ownership');
+    expect(calls[1].body).toEqual({ p_team: 't1', p_email: 'b@x' });
+  });
+
+  it('flags a server without the transfer function as not set up', async () => {
+    const { c } = client(() => ({ status: 404, json: { code: 'PGRST202', message: 'Could not find the function public.crm_transfer_team_ownership' } }));
+    expect(await c.transferOwnership('t1', 'b@x')).toMatchObject({ ok: false, setupPending: true });
+  });
+
   it('reads the created team id from a scalar RPC result', async () => {
     const { c } = client(() => ({ json: 'uuid-1' }));
     expect(await c.createTeam('Acme')).toEqual({ ok: true, id: 'uuid-1' });
@@ -98,6 +123,12 @@ describe('helpers', () => {
     expect(isTeamWorkspace('abc')).toBe(true);
     expect(isNotMemberError('not a member of this team')).toBe(true);
     expect(isNotMemberError('network down')).toBe(false);
+  });
+
+  it('owners and admins manage members; members do not', () => {
+    expect(canManageMembers({ role: 'owner' })).toBe(true);
+    expect(canManageMembers({ role: 'admin' })).toBe(true);
+    expect(canManageMembers({ role: 'member' })).toBe(false);
   });
 });
 

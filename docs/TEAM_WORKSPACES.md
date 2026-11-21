@@ -38,6 +38,37 @@ team owner is on Pro (`crm_team_owner_is_pro`, implemented against the
 platform's billing table). A lapsed owner makes the workspace read-only for
 everyone; nothing is deleted.
 
+## Owners and admins
+
+Needs §7 of the Lovable doc. Until it is applied, the owner's ⋯ menu answers
+with `TEAM_ROLES_SETUP_MESSAGE` ("the server does not support admins or
+ownership transfer yet") and nothing changes; the rest of teams is unaffected.
+
+- Each team has exactly one **owner**: `crm_teams.owner_id` plus the member row
+  with `role = 'owner'`. Billing, the Pro check, `owner_email` and the owner's
+  powers (roles, seat policy, deleting the team) all hang off that one value.
+- An **admin** can invite people and remove plain members and invites. Admins
+  can't change roles, remove the owner or other admins, change the seat policy
+  or delete the team. In Settings an admin sees the team's member list, the
+  invite box, seats and Leave.
+- The owner's **⋯ menu** on each other member's row (Settings → Account &
+  plan → Team) has *Transfer ownership…* (only for people who have joined;
+  asks to confirm first) and *Make admin* / *Remove admin*. The owner's own row
+  has no menu, and nobody else sees it.
+- **Transfer** makes the member the owner and the old owner an admin, in one
+  server transaction. The new owner must be on Pro (the team works only while
+  its owner is) and must not already own the maximum of 10 teams. Only the new
+  owner can give it back.
+- **What follows the owner after a transfer:** everything keyed on
+  `owner_id` / `role = 'owner'` reads the new value on the next list refresh.
+  The old owner's computer refreshes at once; the new owner's within the
+  workspace-list TTL (5 minutes). Scheduled automations without a "Runs on"
+  (the owner's by default) and the daily report move to the new owner's
+  computer — during that gap *neither* runs them, so nothing runs twice.
+  Automations with an explicit "Runs on" keep their runner (the old owner is
+  still a member). "More than one team per owner" counts teams by
+  `owner_id`, so a transferred team counts for its new owner.
+
 ## Sync (extension)
 
 The personal workspace is untouched: same Drive / chrome.storage.sync paths,
@@ -131,8 +162,8 @@ edited that contact after it arrived (`guardStaleWrite`).
 - One document per team: fine to several thousand contacts (each push uploads
   the whole store, as Drive does today). A per-contact table would scale
   further and is the natural next step if teams grow large.
-- Roles are owner / member (members can edit everything). Read-only seats would
-  be a small server + UI addition.
+- Roles are owner / admin / member (everyone can edit the shared data; see
+  "Owners and admins"). Read-only seats would be a small server + UI addition.
 - No realtime push; teammates' edits appear within about a minute.
 - A campaign keeps sending while you switch workspaces; its "last contacted"
   stamps land on the matching contact in whichever workspace is open.

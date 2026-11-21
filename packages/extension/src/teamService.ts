@@ -13,7 +13,7 @@ import { normalizeStoreShape } from './drive';
 import {
   PERSONAL_WORKSPACE, WORKSPACES_CACHE_KEY, getActiveWorkspaceId, getCachedWorkspaces,
   isNotMemberError, isTeamFullError, isTeamWorkspace, localSet, patchTeamSyncMeta, getTeamSyncMeta,
-  SETUP_GONE_MS, WORKSPACE_NOTICE_KEY, type WorkspaceNotice,
+  SETUP_GONE_MS, TEAM_ROLES_SETUP_MESSAGE, WORKSPACE_NOTICE_KEY, type WorkspaceNotice,
   type SeatPurchasePolicy, type TeamClient, type TeamSyncMeta, type WorkspaceInfo, type WorkspacesCache,
 } from './team';
 import { syncTeamOnce, type TeamSyncResult } from './teamSync';
@@ -311,6 +311,41 @@ export function makeTeamService(deps: TeamServiceDeps) {
     return r as Ok | Err;
   }
 
+  /**
+   * A role call's answer. "Function missing" here means the server lacks the
+   * owners-and-admins update, not that teams are gone, so it gets its own
+   * message (and must not feed the "server not set up" handling).
+   */
+  function roleAnswer(r: { ok: true } | { ok: false; error: string; setupPending?: boolean }): Ok | Err {
+    if (r.ok) return { ok: true };
+    const fail = r as { error: string; setupPending?: boolean };
+    return { ok: false, error: fail.setupPending ? TEAM_ROLES_SETUP_MESSAGE : fail.error };
+  }
+
+  /** Owner only: promote a member to admin, or back to member. */
+  async function setMemberRole(teamId: string, email: string, role: 'admin' | 'member'): Promise<Ok | Err> {
+    const r = roleAnswer(await client.setMemberRole(teamId, email.trim().toLowerCase(), role));
+    if (r.ok) await refreshWorkspaces();
+    return r;
+  }
+
+  /**
+   * Owner only: make `email` the team's primary owner; the caller stays on as
+   * an admin. The list is refreshed straight away, so this computer stops
+   * acting as the owner (scheduled automations without a "Runs on") at once.
+   * The new owner's computer picks it up on its next list refresh (≤5 min);
+   * in between neither runs them, so nothing runs twice.
+   */
+  async function transferOwnership(teamId: string, email: string): Promise<Ok | Err> {
+    const to = email.trim().toLowerCase();
+    const me = (await deps.myEmail().catch(() => null))?.toLowerCase();
+    if (!to) return { ok: false, error: 'Pick who should own the team.' };
+    if (me && me === to) return { ok: false, error: 'You already own this team.' };
+    const r = roleAnswer(await client.transferOwnership(teamId, to));
+    if (r.ok) await refreshWorkspaces();
+    return r;
+  }
+
   /** Accept an invite and open the team straight away — that is why it was accepted. */
   async function accept(teamId: string): Promise<Ok | Err> {
     const r = await client.accept(teamId);
@@ -378,7 +413,7 @@ export function makeTeamService(deps: TeamServiceDeps) {
 
   return {
     getWorkspaces, refreshWorkspaces, syncActiveTeam, onStoreChanged, onAlarm, switchTo,
-    createTeam, invite, setSeatPurchasePolicy, removeMember, accept, leave, deleteTeam, mayRunScheduledAutomations, mergeTargets,
+    createTeam, invite, setSeatPurchasePolicy, removeMember, setMemberRole, transferOwnership, accept, leave, deleteTeam, mayRunScheduledAutomations, mergeTargets,
     members: (teamId: string) => client.members(teamId),
     /** Push/pull one team now, open or not (after a write into a team that isn't open). */
     syncTeam: (teamId: string) => syncOnce(teamId),

@@ -3589,6 +3589,15 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
           sendResponse(await teamService.removeMember(String(request.payload?.teamId || ''), String(request.payload?.email || '')));
           break;
         }
+        case 'TEAM_SET_ROLE': {
+          const role = request.payload?.role === 'admin' ? 'admin' : 'member';
+          sendResponse(await teamService.setMemberRole(String(request.payload?.teamId || ''), String(request.payload?.email || ''), role));
+          break;
+        }
+        case 'TEAM_TRANSFER_OWNERSHIP': {
+          sendResponse(await teamService.transferOwnership(String(request.payload?.teamId || ''), String(request.payload?.email || '')));
+          break;
+        }
         case 'TEAM_ACCEPT': {
           sendResponse(await teamService.accept(String(request.payload?.teamId || '')));
           break;

@@ -2,16 +2,17 @@
 // Settings → Account & plan. All state lives in the background worker
 // (teamService.ts); these components only ask it and render the answer.
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { PLATFORM_URL } from '../license';
 import {
   ACTIVE_WORKSPACE_KEY, PERSONAL_WORKSPACE, TEAM_PRICING_COPY, WORKSPACES_CACHE_KEY, WORKSPACE_NOTICE_KEY,
-  addSeatsBlockedReason, addSeatsUrl, isTeamFullError, isTeamWorkspace, localGet, localSet, seatBreakdown,
-  type TeamMember, type WorkspaceInfo, type WorkspaceNotice,
+  addSeatsBlockedReason, addSeatsUrl, canManageMembers, isTeamFullError, isTeamWorkspace, localGet, localSet, seatBreakdown,
+  type TeamMember, type TeamRole, type WorkspaceInfo, type WorkspaceNotice,
 } from '../team';
 import type { WorkspacesView } from '../teamService';
 import type { TeamSeed } from '../workspaceTransfer';
-import { Banner, Button, ButtonLink, Card, Input, Select, Stack, Text, Toggle, color, space } from '../ui/primitives';
+import { Banner, Button, ButtonLink, Card, IconButton, Input, Select, Stack, Text, Toggle, color, space } from '../ui/primitives';
+import { elevation, layer } from '../ui/tokens';
 import { sendBg, formatRelativeTime } from './shared';
 
 type Result = { ok: boolean; error?: string; warning?: string };
@@ -155,8 +156,11 @@ export function TeamPanel() {
   }
 
   const owned = view.list.filter((w) => w.role === 'owner' && w.status === 'active');
+  // Teams the user helps run (admin): the member list and invites, but not
+  // billing, roles or deleting the team.
+  const managed = view.list.filter((w) => w.role === 'admin' && w.status === 'active');
   const invites = view.list.filter((w) => w.status === 'invited');
-  const memberOf = view.list.filter((w) => w.role === 'member' && w.status === 'active');
+  const memberOf = view.list.filter((w) => !canManageMembers(w) && w.status === 'active');
   const setupPending = !!view.setupPending;
 
   return (
@@ -195,6 +199,12 @@ export function TeamPanel() {
       {memberOf.map((w) => (
         <MemberOfRow key={w.id} w={w} busy={busy} active={view.active === w.id}
           onLeave={() => void run({ type: 'TEAM_LEAVE', payload: { teamId: w.id } }, `You left ${w.name}.`)} />
+      ))}
+
+      {managed.map((team) => (
+        <div key={team.id} style={{ padding: space.md, border: `1px solid ${color.border.subtle}`, borderRadius: 8, marginBottom: space.sm }}>
+          <OwnerTeam team={team} view={view} busy={busy} run={run} />
+        </div>
       ))}
 
       {owned.map((team, i) => (
@@ -366,8 +376,21 @@ function SeatPolicyToggle({ team, busy, run }: { team: WorkspaceInfo; busy: bool
   );
 }
 
-function MemberOfRow({ w, busy, active, onLeave }: { w: WorkspaceInfo; busy: boolean; active: boolean; onLeave: () => void }) {
+/** "Leave…", then a confirm. */
+function LeaveButton({ busy, onLeave }: { busy: boolean; onLeave: () => void }) {
   const [confirm, setConfirm] = useState(false);
+  return confirm ? (
+    <Stack direction="row" gap="sm" align="center">
+      <Text size="micro" tone="danger">Leave? Your copy on this machine is removed.</Text>
+      <Button variant="danger-solid" size="sm" disabled={busy} onClick={onLeave}>Leave team</Button>
+      <Button variant="ghost" size="sm" onClick={() => setConfirm(false)}>Cancel</Button>
+    </Stack>
+  ) : (
+    <Button variant="danger" size="sm" disabled={busy} onClick={() => setConfirm(true)}>Leave…</Button>
+  );
+}
+
+function MemberOfRow({ w, busy, active, onLeave }: { w: WorkspaceInfo; busy: boolean; active: boolean; onLeave: () => void }) {
   return (
     <div style={{ padding: space.md, border: `1px solid ${color.border.subtle}`, borderRadius: 8, marginBottom: space.sm }}>
       <Text as="div" size="small">
@@ -377,23 +400,85 @@ function MemberOfRow({ w, busy, active, onLeave }: { w: WorkspaceInfo; busy: boo
         <Text as="div" size="micro" tone="warning">Read-only: the owner's Pro plan isn't active.</Text>
       )}
       <div style={{ marginTop: space.sm }}><SeatInfo team={w} /></div>
-      <div style={{ marginTop: space.sm }}>
-        {confirm ? (
-          <Stack direction="row" gap="sm" align="center">
-            <Text size="micro" tone="danger">Leave? Your copy on this machine is removed.</Text>
-            <Button variant="danger-solid" size="sm" disabled={busy} onClick={onLeave}>Leave team</Button>
-            <Button variant="ghost" size="sm" onClick={() => setConfirm(false)}>Cancel</Button>
-          </Stack>
-        ) : (
-          <Button variant="danger" size="sm" disabled={busy} onClick={() => setConfirm(true)}>Leave…</Button>
-        )}
-      </div>
+      <div style={{ marginTop: space.sm }}><LeaveButton busy={busy} onLeave={onLeave} /></div>
     </div>
   );
 }
 
+const ROLE_ORDER: Record<TeamRole, number> = { owner: 0, admin: 1, member: 2 };
+
+/** Owner first, then admins, then members; the server's order within each. */
+export function sortMembers(list: TeamMember[]): TeamMember[] {
+  return list.map((m, i) => ({ m, i }))
+    .sort((a, b) => (ROLE_ORDER[a.m.role] ?? 2) - (ROLE_ORDER[b.m.role] ?? 2) || a.i - b.i)
+    .map((x) => x.m);
+}
+
+/** "owner", "admin", "member", "invited — not joined yet", "admin · invited — not joined yet". */
+export function memberRoleLabel(m: TeamMember): string {
+  if (m.role === 'owner') return 'owner';
+  if (m.status === 'invited') return m.role === 'admin' ? 'admin · invited — not joined yet' : 'invited — not joined yet';
+  return m.role === 'admin' ? 'admin' : 'member';
+}
+
+/**
+ * The owner's ⋯ menu on another member's row: hand the team over, or make
+ * them an admin (or a member again).
+ */
+function MemberMenu({ member, disabled, onTransfer, onSetRole }: {
+  member: TeamMember;
+  disabled: boolean;
+  onTransfer: () => void;
+  onSetRole: (role: 'admin' | 'member') => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDown = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+  const joinedYet = member.status === 'active';
+  const pick = (fn: () => void) => { setOpen(false); fn(); };
+  const item: React.CSSProperties = { display: 'block', width: '100%', textAlign: 'left' };
+  return (
+    <div ref={box} style={{ position: 'relative' }}>
+      <IconButton label={`More for ${member.email}`} aria-haspopup="menu" aria-expanded={open} disabled={disabled}
+        onClick={() => setOpen((o) => !o)}>⋯</IconButton>
+      {open && (
+        <div role="menu" aria-label={`Actions for ${member.email}`}
+          style={{ position: 'absolute', right: 0, top: '100%', zIndex: layer.popover, marginTop: 4, minWidth: 200, padding: 4, background: color.surface.raised, border: `1px solid ${color.border.subtle}`, borderRadius: 8, boxShadow: elevation.md }}>
+          <Button role="menuitem" variant="ghost" size="sm" style={item} disabled={!joinedYet}
+            title={joinedYet ? undefined : 'They need to accept the invite first.'}
+            onClick={() => pick(onTransfer)}>
+            Transfer ownership…
+          </Button>
+          <Button role="menuitem" variant="ghost" size="sm" style={item}
+            onClick={() => pick(() => onSetRole(member.role === 'admin' ? 'member' : 'admin'))}>
+            {member.role === 'admin' ? 'Remove admin' : 'Make admin'}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * One team the user runs. The owner gets everything; an admin gets the member
+ * list (removing plain members only), invites, seats and Leave — no roles,
+ * seat policy or delete.
+ */
 function OwnerTeam({ team, view, busy, run }: { team: WorkspaceInfo; view: WorkspacesView; busy: boolean; run: Run }) {
+  const isOwner = team.role === 'owner';
   const [members, setMembers] = useState<TeamMember[] | null>(null);
+  // Whose row asked for "Transfer ownership…" (the confirm is open).
+  const [transferTo, setTransferTo] = useState<string | null>(null);
   const [email, setEmail] = useState('');
   // The server's "This team is full…" answer, shown with the Add seats button.
   const [fullError, setFullError] = useState('');
@@ -407,7 +492,7 @@ function OwnerTeam({ team, view, busy, run }: { team: WorkspaceInfo; view: Works
 
   const loadMembers = useCallback(async () => {
     const r = await sendBg<{ ok: boolean; members?: TeamMember[] }>({ type: 'TEAM_MEMBERS', payload: { teamId: team.id } });
-    if (r?.ok) setMembers(r.members || []);
+    if (r?.ok) setMembers(sortMembers(r.members || []));
   }, [team.id]);
   useEffect(() => { void loadMembers(); }, [loadMembers, team.memberCount]);
 
@@ -422,10 +507,17 @@ function OwnerTeam({ team, view, busy, run }: { team: WorkspaceInfo; view: Works
 
   return (
     <Stack gap="sm">
-      <Text as="div" size="small">
-        You own <strong>{team.name}</strong>
-        {!team.active && <Text size="small" tone="warning"> · read-only until your Pro plan is active again</Text>}
-      </Text>
+      {isOwner ? (
+        <Text as="div" size="small">
+          You own <strong>{team.name}</strong>
+          {!team.active && <Text size="small" tone="warning"> · read-only until your Pro plan is active again</Text>}
+        </Text>
+      ) : (
+        <Text as="div" size="small">
+          Admin of <strong>{team.name}</strong> (owner {team.ownerEmail || 'unknown'}){inThisTeam && ' · current workspace'}
+          {!team.active && <Text size="small" tone="warning"> · read-only: the owner's Pro plan isn't active</Text>}
+        </Text>
+      )}
       {sync && (
         <Text as="div" size="micro" tone={sync.lastError ? 'warning' : 'muted'}>
           {sync.lastError
@@ -434,25 +526,61 @@ function OwnerTeam({ team, view, busy, run }: { team: WorkspaceInfo; view: Works
         </Text>
       )}
 
-      <div style={{ border: `1px solid ${color.border.subtle}`, borderRadius: 8, overflow: 'hidden' }}>
+      {/* No overflow clipping: the ⋯ menu opens past the box's edge. */}
+      <div style={{ border: `1px solid ${color.border.subtle}`, borderRadius: 8 }}>
         {(members || []).map((m) => (
           <div key={m.email} style={{ display: 'flex', alignItems: 'center', gap: space.sm, padding: `${space.sm}px ${space.md}px`, borderTop: `1px solid ${color.border.subtle}` }}>
             <div style={{ flex: 1, minWidth: 0 }}>
               <Text size="small" weight="semibold">{m.email}</Text>
-              <Text size="micro" tone="muted">
-                {' '}{m.role === 'owner' ? 'owner' : m.status === 'invited' ? 'invited — not joined yet' : 'member'}
-              </Text>
+              <Text size="micro" tone="muted">{' '}{memberRoleLabel(m)}</Text>
             </div>
-            {m.role !== 'owner' && (
+            {/* The owner can remove anyone but themselves; an admin only plain members and invites. */}
+            {m.role !== 'owner' && (isOwner || m.role === 'member') && (
               <Button variant="ghost" size="sm" disabled={busy}
                 onClick={() => void act({ type: 'TEAM_REMOVE_MEMBER', payload: { teamId: team.id, email: m.email } }, `${m.email} removed.`)}>
                 {m.status === 'invited' ? 'Cancel invite' : 'Remove'}
               </Button>
             )}
+            {isOwner && m.role !== 'owner' && (
+              <MemberMenu member={m} disabled={busy}
+                onTransfer={() => setTransferTo(m.email)}
+                onSetRole={(role) => void act(
+                  { type: 'TEAM_SET_ROLE', payload: { teamId: team.id, email: m.email, role } },
+                  role === 'admin' ? `${m.email} is now an admin of ${team.name}.` : `${m.email} is no longer an admin.`,
+                )} />
+            )}
           </div>
         ))}
         {members === null && <div style={{ padding: space.md }}><Text size="small" tone="muted">Loading members…</Text></div>}
       </div>
+
+      {isOwner && transferTo && (
+        <div role="alertdialog" aria-label="Transfer ownership"
+          style={{ padding: space.md, border: `1px solid ${color.danger.base}`, borderRadius: 8 }}>
+          <Stack gap="sm">
+            <Text as="div" size="small">
+              Make <strong>{transferTo}</strong> the owner of <strong>{team.name}</strong>? You'll stay on as an admin.
+            </Text>
+            <Text as="div" size="micro" tone="muted" leading="relaxed">
+              The team then runs on their Pro plan (they need one), only they can change roles or seat settings or
+              delete the team, and scheduled automations set to run on the owner's computer move to theirs. Only they
+              can give ownership back.
+            </Text>
+            <Stack direction="row" gap="sm" align="center">
+              <Button variant="danger-solid" size="sm" disabled={busy}
+                onClick={() => {
+                  const to = transferTo;
+                  void act({ type: 'TEAM_TRANSFER_OWNERSHIP', payload: { teamId: team.id, email: to } },
+                    `${to} now owns ${team.name}. You're an admin of it.`)
+                    .then((ok) => { if (ok) setTransferTo(null); });
+                }}>
+                Transfer ownership
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => setTransferTo(null)}>Cancel</Button>
+            </Stack>
+          </Stack>
+        </div>
+      )}
 
       <SeatInfo team={team} />
 
@@ -483,7 +611,7 @@ function OwnerTeam({ team, view, busy, run }: { team: WorkspaceInfo; view: Works
         </Banner>
       )}
 
-      <SeatPolicyToggle team={team} busy={busy} run={run} />
+      {isOwner && <SeatPolicyToggle team={team} busy={busy} run={run} />}
 
       <Stack direction="row" gap="sm" align="center">
         {!inThisTeam && (
@@ -498,11 +626,12 @@ function OwnerTeam({ team, view, busy, run }: { team: WorkspaceInfo; view: Works
             Sync now
           </Button>
         )}
-        {confirmDelete ? null : (
+        {isOwner && !confirmDelete && (
           <Button variant="danger" size="sm" disabled={busy} onClick={() => setConfirmDelete(true)}>Delete team…</Button>
         )}
       </Stack>
-      {confirmDelete && (
+      {!isOwner && <LeaveButton busy={busy} onLeave={() => void run({ type: 'TEAM_LEAVE', payload: { teamId: team.id } }, `You left ${team.name}.`)} />}
+      {isOwner && confirmDelete && (
         <div style={{ padding: space.md, border: `1px solid ${color.danger.base}`, borderRadius: 8 }}>
           <Stack gap="sm">
             <Text as="div" size="small">

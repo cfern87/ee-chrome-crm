@@ -92,6 +92,8 @@ function makeServer(me = 'me@x.y') {
     async remove() { return { ok: true as const }; },
     async accept() { return { ok: true as const }; },
     async members() { return { ok: true as const, members: [] }; },
+    async setMemberRole() { return { ok: true as const }; },
+    async transferOwnership() { return { ok: true as const }; },
   };
   return { client: client as unknown as TeamClient, teams, state, info };
 }
@@ -359,5 +361,91 @@ describe('who runs a scheduled automation in a team', () => {
   it('in Personal everything may run', async () => {
     const svc = service(makeServer().client);
     expect(await svc.mayRunScheduledAutomations({ runOn: 'other@x.y' })).toBe(true);
+  });
+});
+
+describe('transferring ownership and admins', () => {
+  async function ownerOf(fake: ReturnType<typeof makeServer>) {
+    fake.teams.set('t1', { info: fake.info('t1', 'Acme', { role: 'owner', ownerEmail: 'boss@x.y' }), version: 0, data: null });
+    const svc = service(fake.client, 'boss@x.y');
+    await svc.refreshWorkspaces();
+    await svc.switchTo('t1');
+    return svc;
+  }
+
+  it('after a transfer this computer stops running the owner jobs at once', async () => {
+    const fake = makeServer();
+    const svc = await ownerOf(fake);
+    expect(await svc.mayRunScheduledAutomations({})).toBe(true);
+    const calls: string[] = [];
+    (fake.client as unknown as Record<string, unknown>).transferOwnership = async (team: string, email: string) => {
+      calls.push(`${team}:${email}`);
+      // What the server does: the old owner becomes an admin, the new one owns it.
+      fake.teams.get('t1')!.info = { ...fake.teams.get('t1')!.info, role: 'admin', ownerEmail: 'new@x.y' };
+      return { ok: true as const };
+    };
+    expect(await svc.transferOwnership('t1', ' New@X.y ')).toEqual({ ok: true });
+    expect(calls).toEqual(['t1:new@x.y']);
+    expect(await svc.mayRunScheduledAutomations({})).toBe(false);
+    // An automation pinned to the old owner keeps running on them.
+    expect(await svc.mayRunScheduledAutomations({ runOn: 'boss@x.y' })).toBe(true);
+    const view = await svc.getWorkspaces();
+    expect(view.list[0]).toMatchObject({ role: 'admin', ownerEmail: 'new@x.y' });
+    // Still in the team, still on it.
+    expect(view.active).toBe('t1');
+  });
+
+  it('the new owner runs them once their list refreshes', async () => {
+    const fake = makeServer();
+    fake.teams.set('t1', { info: fake.info('t1', 'Acme', { role: 'member', ownerEmail: 'boss@x.y' }), version: 0, data: null });
+    const svc = service(fake.client, 'new@x.y');
+    await svc.refreshWorkspaces();
+    await svc.switchTo('t1');
+    expect(await svc.mayRunScheduledAutomations({})).toBe(false);
+    fake.teams.get('t1')!.info = { ...fake.teams.get('t1')!.info, role: 'owner', ownerEmail: 'new@x.y' };
+    await svc.refreshWorkspaces();
+    expect(await svc.mayRunScheduledAutomations({})).toBe(true);
+  });
+
+  it('refuses to transfer to yourself without asking the server', async () => {
+    const fake = makeServer();
+    const svc = await ownerOf(fake);
+    const spy = vi.fn(async () => ({ ok: true as const }));
+    (fake.client as unknown as Record<string, unknown>).transferOwnership = spy;
+    expect(await svc.transferOwnership('t1', 'BOSS@x.y')).toMatchObject({ ok: false, error: 'You already own this team.' });
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('says the server needs the admins update when the functions are missing, and keeps the team', async () => {
+    const fake = makeServer();
+    const svc = await ownerOf(fake);
+    const missing = async () => ({ ok: false as const, error: 'not set up', setupPending: true });
+    (fake.client as unknown as Record<string, unknown>).transferOwnership = missing;
+    (fake.client as unknown as Record<string, unknown>).setMemberRole = missing;
+    const { TEAM_ROLES_SETUP_MESSAGE } = await import('./team');
+    expect(await svc.transferOwnership('t1', 'b@x.y')).toEqual({ ok: false, error: TEAM_ROLES_SETUP_MESSAGE });
+    expect(await svc.setMemberRole('t1', 'b@x.y', 'admin')).toEqual({ ok: false, error: TEAM_ROLES_SETUP_MESSAGE });
+    const view = await svc.getWorkspaces();
+    expect(view.active).toBe('t1');
+    expect(view.list).toHaveLength(1);
+    expect(view.setupPending).toBeFalsy();
+  });
+
+  it('passes server refusals through (e.g. the new owner is not on Pro)', async () => {
+    const fake = makeServer();
+    const svc = await ownerOf(fake);
+    (fake.client as unknown as Record<string, unknown>).transferOwnership = async () =>
+      ({ ok: false as const, error: 'The new owner needs an active Pro plan: a team works only while its owner is on Pro.' });
+    expect(await svc.transferOwnership('t1', 'b@x.y')).toMatchObject({ ok: false, error: expect.stringMatching(/needs an active Pro plan/) });
+    expect(await svc.mayRunScheduledAutomations({})).toBe(true);
+  });
+
+  it('sets a member role, lower-casing the email', async () => {
+    const fake = makeServer();
+    const svc = await ownerOf(fake);
+    const spy = vi.fn(async () => ({ ok: true as const }));
+    (fake.client as unknown as Record<string, unknown>).setMemberRole = spy;
+    expect(await svc.setMemberRole('t1', 'B@X.y', 'admin')).toEqual({ ok: true });
+    expect(spy).toHaveBeenCalledWith('t1', 'b@x.y', 'admin');
   });
 });

@@ -404,3 +404,202 @@ Only possible while every owner has at most one team:
 alter table public.crm_teams add constraint crm_teams_owner_id_key unique (owner_id);
 ```
 then re-run the original `crm_create_team` from §2.
+
+---
+
+## 7. Update: admins and transferring ownership (paste into Lovable after §1–§2, ideally after §6)
+
+Apply this on top of the migrations above. It adds an `admin` role and two
+owner-only functions, and lets admins invite and remove plain members. The
+extension already calls these; until this is applied, the "⋯" menu on a
+member answers "The server does not support admins or ownership transfer
+yet… section 7" and changes nothing.
+
+### Prompt for Lovable
+
+Team owners in Not Another Social CRM need to (a) **promote members to admin**
+(and back), and (b) **transfer ownership** of a team to another member. The
+team's owner stays the single value in `crm_teams.owner_id`: billing, the Pro
+check (`crm_team_owner_is_pro(owner_id)`) and `owner_email` in
+`crm_my_workspaces` all follow it, so after a transfer they follow the new
+owner automatically. Please apply exactly this migration, make the two small
+edits described after it, and run the checks below. Do not change anything
+else.
+
+```sql
+-- 1. Allow 'admin' as a member role (the role check is found by definition, not by name).
+do $$
+declare c text;
+begin
+  for c in
+    select con.conname
+      from pg_constraint con
+      join pg_class rel on rel.oid = con.conrelid
+     where rel.relname = 'crm_team_members' and con.contype = 'c'
+       and pg_get_constraintdef(con.oid) ilike '%role%'
+  loop
+    execute format('alter table public.crm_team_members drop constraint %I', c);
+  end loop;
+end $$;
+alter table public.crm_team_members
+  add constraint crm_team_members_role_check check (role in ('owner', 'admin', 'member'));
+
+-- 2. Owner or admin of the team (active member)?
+create or replace function public.crm_is_team_manager(p_team uuid)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (select 1 from crm_teams t where t.id = p_team and t.owner_id = auth.uid())
+      or exists (select 1 from crm_team_members m
+                  where m.team_id = p_team and m.user_id = auth.uid()
+                    and m.status = 'active' and m.role in ('owner', 'admin'));
+$$;
+
+-- 3. Owner only: make someone an admin, or a plain member again.
+--    Works for invited people too (the role is kept when they accept).
+create or replace function public.crm_team_set_member_role(p_team uuid, p_email text, p_role text)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+declare v_email text := lower(trim(p_email)); v_owner uuid;
+begin
+  if p_role not in ('admin', 'member') then raise exception 'The role must be admin or member.'; end if;
+  select owner_id into v_owner from crm_teams where id = p_team;
+  if v_owner is null or v_owner <> auth.uid() then raise exception 'Only the team owner can change roles.'; end if;
+  update crm_team_members set role = p_role
+   where team_id = p_team and email = v_email and role <> 'owner';
+  if not found then raise exception 'That person is not in this team (or is its owner).'; end if;
+end $$;
+
+-- 4. Owner only: hand the team to an ACTIVE member. The old owner stays on as admin.
+--    The new owner must be on Pro (the team only works while its owner is) and
+--    may own at most 10 teams (the same cap as crm_create_team in §6).
+create or replace function public.crm_transfer_team_ownership(p_team uuid, p_email text)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_uid   uuid := auth.uid();
+  v_email text := lower(trim(p_email));
+  v_owner uuid;
+  v_new   uuid;
+begin
+  select owner_id into v_owner from crm_teams where id = p_team for update;  -- one transfer at a time
+  if v_owner is null or v_owner <> v_uid then raise exception 'Only the team owner can transfer ownership.'; end if;
+  select user_id into v_new from crm_team_members
+   where team_id = p_team and email = v_email and status = 'active';
+  if v_new is null then raise exception 'Ownership can only go to someone who has accepted the invite.'; end if;
+  if v_new = v_uid then raise exception 'You already own this team.'; end if;
+  if not crm_team_owner_is_pro(v_new) then
+    raise exception 'The new owner needs an active Pro plan: a team works only while its owner is on Pro.';
+  end if;
+  if (select count(*) from crm_teams where owner_id = v_new) >= 10 then
+    raise exception 'That person already owns 10 team workspaces, the most allowed.';
+  end if;
+
+  update crm_team_members set role = 'admin' where team_id = p_team and role = 'owner';
+  update crm_team_members set role = 'owner' where team_id = p_team and email = v_email;
+  begin
+    update crm_teams set owner_id = v_new where id = p_team;
+  exception when unique_violation then
+    -- Only possible while §6 (more than one team per owner) is not applied.
+    raise exception 'That person already owns a team, and this server allows one team per owner.';
+  end;
+end $$;
+
+-- 5. Removing members: the owner removes anyone but themselves, an admin removes
+--    plain members and invites, anyone may remove themselves (leave / decline).
+--    Nobody can remove the owner row (transfer ownership first).
+create or replace function public.crm_remove_member(p_team uuid, p_email text)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+declare v_email text := lower(trim(p_email)); v_owner uuid; v_role text;
+begin
+  select owner_id into v_owner from crm_teams where id = p_team;
+  if v_owner is null then raise exception 'No such team.'; end if;
+  select role into v_role from crm_team_members where team_id = p_team and email = v_email;
+  if v_owner = auth.uid()
+     or v_email = crm_jwt_email()
+     or (crm_is_team_manager(p_team) and coalesce(v_role, 'member') = 'member') then
+    delete from crm_team_members where team_id = p_team and email = v_email and role <> 'owner';
+  else
+    raise exception 'Only the team owner or an admin can remove members.';
+  end if;
+end $$;
+
+do $$
+declare f text;
+begin
+  foreach f in array array[
+    'crm_is_team_manager(uuid)', 'crm_team_set_member_role(uuid, text, text)',
+    'crm_transfer_team_ownership(uuid, text)', 'crm_remove_member(uuid, text)'
+  ] loop
+    execute format('revoke all on function public.%s from public, anon', f);
+    execute format('grant execute on function public.%s to authenticated', f);
+  end loop;
+end $$;
+```
+
+**Two edits to existing functions.** Make them in place, and keep everything
+else in them, including the seat logic the website added after §2:
+
+1. **`crm_invite_member`**: admins may invite too. Replace the owner-only
+   check, which in §2 reads
+   `if v_team.id is null or v_team.owner_id <> auth.uid() then raise exception 'Only the team owner can invite.'; end if;`,
+   with
+   `if v_team.id is null or not crm_is_team_manager(p_team) then raise exception 'Only the team owner or an admin can invite.'; end if;`.
+   The Pro check stays on `v_team.owner_id`.
+2. If your current **`crm_remove_member`** has anything beyond the §2 version
+   (for example seat bookkeeping), keep it and merge in only the new
+   permission rule from step 5 above.
+
+**Paid seats.** Everything the extension reads (`seat_limit`, `paid_seats`,
+`seats_buyable`, `active`) is computed per team from `crm_teams.owner_id`, so
+it follows the new owner. If paid seats are billed as a subscription on the
+*owner's* billing account, decide what a transfer does to it (the simplest
+safe rule: the old owner keeps paying until they cancel, and the seats stay
+on the team) and tell me what you implemented. Do not drop the team's seat
+count on transfer.
+
+Changing who may buy seats (`crm_team_set_seat_purchase_policy`) and deleting
+the team stay owner-only. `crm_my_workspaces` and `crm_team_members_list` need
+no change: they already return `role`, which may now be `'admin'`.
+
+### Acceptance checks
+
+With **A** (Pro, owner of team T), **B** (Pro, active member of T), **C**
+(free, active member of T) and **D** (invited to T, not accepted):
+
+1. A: `crm_team_set_member_role(T, 'c@example.com', 'admin')`;
+   `crm_team_members_list(T)` shows C as `admin`. `… 'member'` puts it back.
+   `crm_team_set_member_role(T, '<A>', 'admin')` fails (it's the owner row).
+2. C (as admin): `crm_invite_member(T, 'e@example.com')` works;
+   `crm_remove_member(T, 'e@example.com')` works;
+   `crm_team_set_member_role(T, …)` fails ("Only the team owner…");
+   removing A or another admin fails; `crm_delete_team(T)` deletes nothing.
+3. B (plain member): `crm_invite_member` and removing C both fail.
+4. A: `crm_transfer_team_ownership(T, 'd@example.com')` fails (not accepted);
+   `… 'c@example.com')` fails (C is not on Pro); `… 'b@example.com')` works.
+5. After 4: `crm_teams.owner_id` of T is B; `crm_team_members_list(T)` shows B
+   `owner` and A `admin`. `crm_my_workspaces()` for both shows `owner_email` =
+   B's email; A's row has `role = 'admin'`, B's `role = 'owner'`.
+6. A calling `crm_transfer_team_ownership(T, …)` again fails (no longer the
+   owner); B can transfer it back.
+7. With B's subscription inactive, T shows `active = false` and
+   `crm_team_store_put` fails (read-only), whatever A's plan is.
+
+### Rollback of §7
+
+```sql
+update public.crm_team_members set role = 'member' where role = 'admin';
+alter table public.crm_team_members drop constraint if exists crm_team_members_role_check;
+alter table public.crm_team_members
+  add constraint crm_team_members_role_check check (role in ('owner', 'member'));
+drop function if exists public.crm_transfer_team_ownership(uuid, text);
+drop function if exists public.crm_team_set_member_role(uuid, text, text);
+```
+
+Then re-run `crm_remove_member` from §2, undo the `crm_invite_member` edit,
+and run `drop function if exists public.crm_is_team_manager(uuid);`.
+Transfers already made stay made: each team keeps its current owner.

@@ -25,7 +25,29 @@ export const TEAM_SYNC_PERIOD_MINUTES = 1;
 export const TEAM_SETUP_PENDING_MESSAGE =
   'The server side of team workspaces is not set up yet (the Supabase tables/functions are missing).';
 
-export type TeamRole = 'owner' | 'member';
+/**
+ * 'owner' is the team's one primary owner (crm_teams.owner_id: billing, the
+ * Pro check, scheduled automations by default). 'admin' can invite and remove
+ * plain members. Both need the server's §7 (docs/TEAM_WORKSPACES_LOVABLE.md).
+ */
+export type TeamRole = 'owner' | 'admin' | 'member';
+
+/** A role string from the server; anything unknown reads as a plain member. */
+export function parseTeamRole(v: unknown): TeamRole {
+  return v === 'owner' || v === 'admin' ? v : 'member';
+}
+
+/** Owners and admins manage the member list (invite, remove plain members). */
+export function canManageMembers(w: { role: TeamRole }): boolean {
+  return w.role === 'owner' || w.role === 'admin';
+}
+
+/**
+ * What the extension says when the server has no owner/admin functions yet
+ * (crm_transfer_team_ownership / crm_team_set_member_role are missing).
+ */
+export const TEAM_ROLES_SETUP_MESSAGE =
+  'The server does not support admins or ownership transfer yet. It needs the "owners and admins" update (docs/TEAM_WORKSPACES_LOVABLE.md, section 7). Nothing was changed.';
 export type SeatPurchasePolicy = 'owner' | 'members';
 
 /** Pricing line used wherever teams are described. */
@@ -227,7 +249,7 @@ function toWorkspace(r: Record<string, unknown>): WorkspaceInfo {
   return {
     id: String(r.team_id ?? ''),
     name: String(r.name ?? 'Team'),
-    role: r.role === 'owner' ? 'owner' : 'member',
+    role: parseTeamRole(r.role),
     status: r.status === 'invited' ? 'invited' : 'active',
     ownerEmail: String(r.owner_email ?? ''),
     memberCount: Number(r.member_count ?? 0) || 0,
@@ -309,7 +331,20 @@ export function makeTeamClient(deps: TeamClientDeps) {
     async members(teamId: string): Promise<{ ok: true; members: TeamMember[] } | Fail> {
       const r = await rpc('crm_team_members_list', { p_team: teamId });
       if (failed(r)) return r;
-      return { ok: true, members: Array.isArray(r.data) ? (r.data as TeamMember[]) : [] };
+      const rows = Array.isArray(r.data) ? (r.data as TeamMember[]) : [];
+      return { ok: true, members: rows.map((m) => ({ ...m, role: parseTeamRole(m.role) })) };
+    },
+
+    /** Owner only: make a member an admin, or an admin a plain member again. */
+    async setMemberRole(teamId: string, email: string, role: 'admin' | 'member'): Promise<{ ok: true } | Fail> {
+      const r = await rpc('crm_team_set_member_role', { p_team: teamId, p_email: email, p_role: role });
+      return failed(r) ? r : { ok: true };
+    },
+
+    /** Owner only: hand the team to an active member; the caller becomes an admin. */
+    async transferOwnership(teamId: string, email: string): Promise<{ ok: true } | Fail> {
+      const r = await rpc('crm_transfer_team_ownership', { p_team: teamId, p_email: email });
+      return failed(r) ? r : { ok: true };
     },
 
     async deleteTeam(teamId: string): Promise<{ ok: true } | Fail> {
