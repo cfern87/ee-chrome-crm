@@ -38,7 +38,7 @@ import { PLATFORM_URL, SESSION_KEY } from './license';
 import { profileKey, normalizeProfileUrl, extractThreadFromProfileUrl, RESERVED_FB_PATHS } from './csv';
 import { buildThreadIndex, isUnboundOrphan, planOrphanBinds, threadAliases } from './contacts';
 import type { ThreadRow } from './contacts';
-import { extractNameFromLink, extractActiveThreadName, extractProfilePageName, looksLikePersonName, isDamagedName } from './names';
+import { extractNameFromLink, extractActiveThreadName, extractProfilePageName, looksLikePersonName, isDamagedName, explainNameFromLink, explainActiveThreadName } from './names';
 import { normalizeText } from './text';
 import { hasConversationRows, hasConversationListRows, mutationsAddedRows } from './sidebarTargets';
 import {
@@ -429,6 +429,16 @@ async function mutate(mutations: Mutation[], opts: MutateOpts = {}): Promise<Sto
     ? res.result.reason || null
     : null;
   if (res?.store) {
+    try {
+      const changed = nameChanges(storeCache, res.store);
+      for (const [id, [before, after]] of Object.entries(changed)) {
+        recordNameTrace({
+          at: Date.now(), kind: 'write', threadId: id, before, after,
+          ops: mutations.map((m) => m.op + ('name' in m && m.name ? `(name=${JSON.stringify(m.name)})` : '')),
+          from: traceCaller(),
+        });
+      }
+    } catch { /* diagnostic only */ }
     storeCache = res.store;
     // Cover the window until chrome.storage fires onChanged for this write.
     lastSelfWriteAt = Date.now();
@@ -645,6 +655,108 @@ function nameCandidates(threadId: string | null, link?: HTMLAnchorElement): Reco
   return out;
 }
 
+// ---- Name-change trace (diagnostic) ----
+//
+// Debugging "the contact's name turns into 'Draft' / the message being sent
+// while I'm in the chat, then fixes itself when I click the panel". Every name
+// a page read OFFERED for a contact, and every name change a write actually
+// made, goes into a ring buffer in chrome.storage.local (per machine, never
+// synced, never part of the store). The 🩺 button in the panel header copies
+// it as text to paste into a bug report.
+//
+// Offers that match the stored name are only counted, not logged with a full
+// DOM breakdown, so a panel that re-renders every few seconds doesn't push the
+// interesting entries out of the buffer.
+const NAME_TRACE_KEY = 'crmNameTrace';
+const NAME_TRACE_MAX = 200;
+interface NameTraceEntry { at: number; kind: string; threadId?: string; [k: string]: unknown }
+let nameTrace: NameTraceEntry[] | null = null;
+let nameTraceSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let nameTraceQuietOffers = 0;
+
+async function loadNameTrace(): Promise<NameTraceEntry[]> {
+  if (nameTrace) return nameTrace;
+  try {
+    const got = await chrome.storage.local.get(NAME_TRACE_KEY);
+    const list = got?.[NAME_TRACE_KEY];
+    nameTrace = Array.isArray(list) ? list : [];
+  } catch {
+    nameTrace = [];
+  }
+  return nameTrace;
+}
+
+function recordNameTrace(entry: NameTraceEntry): void {
+  void loadNameTrace().then((list) => {
+    list.push(entry);
+    if (list.length > NAME_TRACE_MAX) list.splice(0, list.length - NAME_TRACE_MAX);
+    if (nameTraceSaveTimer) return;
+    nameTraceSaveTimer = setTimeout(() => {
+      nameTraceSaveTimer = null;
+      try { void chrome.storage.local.set({ [NAME_TRACE_KEY]: list }); } catch { /* extension reloaded */ }
+    }, 400);
+  }).catch(() => { /* a diagnostic never breaks anything */ });
+}
+
+/** Short call-site hint: which function asked. Unminified build, so names survive. */
+function traceCaller(): string {
+  const lines = (new Error().stack || '').split('\n').slice(3, 7);
+  return lines.map((l) => l.trim().replace(/^at\s+/, '').replace(/\(?chrome-extension:\/\/[^)]*\)?/, '').trim()).filter(Boolean).join(' < ');
+}
+
+/** What the page looks like around a name read, step by step (see explainNameFromLink). */
+function nameReadContext(threadId: string, link?: HTMLAnchorElement): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const safe = (key: string, fn: () => unknown) => {
+    try { out[key] = fn(); } catch (e) { out[key] = `<threw: ${String(e)}>`; }
+  };
+  safe('url', () => location.href);
+  safe('openThreadId', () => getActiveThreadId());
+  safe('panelOnOpenThread', () => threadId === getActiveThreadId());
+  if (link) safe('clickedRow', () => explainNameFromLink(link));
+  else safe('ownRow', () => { const l = sidebarLinkForThread(threadId); return l ? explainNameFromLink(l) : null; });
+  safe('activeThread', () => explainActiveThreadName(getActiveThreadId()));
+  safe('focusInComposer', () => {
+    const a = document.activeElement as HTMLElement | null;
+    return !!a && (a.isContentEditable || a.getAttribute('role') === 'textbox');
+  });
+  return out;
+}
+
+/** Contacts whose stored name differs between two stores (ids → [before, after]). */
+function nameChanges(before: Store | null, after: Store): Record<string, [string, string]> {
+  const out: Record<string, [string, string]> = {};
+  if (!before) return out;
+  for (const [id, conv] of Object.entries(after.conversations)) {
+    const prev = before.conversations[id];
+    if (prev && prev.participantName !== conv.participantName) out[id] = [prev.participantName, conv.participantName];
+  }
+  return out;
+}
+
+async function copyNameTrace(): Promise<string> {
+  const list = await loadNameTrace();
+  const store = storeCache;
+  const header = [
+    `CRM name trace — ${new Date().toISOString()}`,
+    `page: ${location.href}`,
+    `entries: ${list.length} (newest last); offers matching the stored name skipped since load: ${nameTraceQuietOffers}`,
+    `extension: ${(() => { try { return chrome.runtime.getManifest().version; } catch { return '?'; } })()}`,
+  ];
+  const rows = list.map((e) => {
+    const name = e.threadId && store?.conversations[e.threadId]?.participantName;
+    return JSON.stringify({ ...e, at: new Date(e.at).toISOString(), ...(name ? { nameNow: name } : {}) });
+  });
+  const text = [...header, '', ...rows].join('\n');
+  try { await navigator.clipboard.writeText(text); } catch {
+    // Clipboard can be refused without a fresh user gesture; fall back to a textarea copy.
+    const ta = document.createElement('textarea');
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); } finally { ta.remove(); }
+  }
+  return text;
+}
+
 // Path segments that are Facebook pages, not people's profiles.
 const NOT_PROFILE_PATHS = new Set([
   'messages', 't', 'e2ee', 'groups', 'events', 'watch', 'marketplace', 'gaming', 'photo', 'photos', 'stories',
@@ -696,8 +808,16 @@ async function ensureConversation(threadId: string, link?: HTMLAnchorElement, op
   // contact re-asserting its chat URL on the sidebar's 2s pass is the common
   // case by a wide margin, and building a diagnostic for it every time would
   // be pure waste. The mutation drops it when the contact turns out to exist.
-  const known = !!findConversationForThread(await getStore(), threadId);
+  const knownConv = findConversationForThread(await getStore(), threadId);
+  const known = !!knownConv;
   const offered = link ? getNameFromLink(link) : pageOfferedName(threadId);
+  const nameBefore = knownConv?.participantName;
+  // Diagnostic: an offer that differs from what's stored is the interesting
+  // case (see NAME_TRACE_KEY). Read the page NOW, at the moment of the offer.
+  const offerDiffers = !!offered && offered !== 'Unknown' && offered !== nameBefore;
+  const traceCtx = offerDiffers ? nameReadContext(threadId, link) : null;
+  const traceFrom = offerDiffers ? traceCaller() : '';
+  if (!offerDiffers) nameTraceQuietOffers++;
 
   const next = await mutate([
     {
@@ -729,6 +849,22 @@ async function ensureConversation(threadId: string, link?: HTMLAnchorElement, op
       }),
     },
   ], opts);
+  if (offerDiffers) {
+    const after = findConversationForThread(next, threadId);
+    recordNameTrace({
+      at: Date.now(),
+      kind: 'offer',
+      threadId: knownConv?.id ?? threadId,
+      before: nameBefore ?? null,
+      offered,
+      after: after?.participantName ?? null,
+      taken: !!after && after.participantName === offered && offered !== nameBefore,
+      source: link ? 'clicked sidebar row' : 'pageOfferedName',
+      nameManual: !!after?.nameManual,
+      from: traceFrom,
+      page: traceCtx,
+    });
+  }
   if (lastSavedTo) {
     // Saved into the workspace picked for it, not the open one.
     routedThreads.set(threadId.toLowerCase(), lastSavedTo);
@@ -1153,6 +1289,7 @@ if (isExtensionAlive()) {
         (area === 'local' && Object.keys(changes).some(isStoreChangeKey)) ||
         (area === 'sync' && Object.keys(changes).some(isCrmSyncKey));
       if (!relevant) return;
+      const prevStore = storeCache;
       storeCache = null;
       invalidateThreadIndex();
       scheduleSidebarInject();
@@ -1161,6 +1298,15 @@ if (isExtensionAlive()) {
       // Rebuilding here on every self-write created a render→save→onChanged
       // loop that wiped the new-tag input and re-randomized the color picker.
       const selfTriggered = Date.now() - lastSelfWriteAt < 1500;
+      // Diagnostic: a rename made somewhere else (another tab, the background,
+      // a Drive pull) — the name trace would otherwise only see this tab's writes.
+      if (!selfTriggered && prevStore) {
+        void getStore().then((s) => {
+          for (const [id, [before, after]] of Object.entries(nameChanges(prevStore, s))) {
+            recordNameTrace({ at: Date.now(), kind: 'external', threadId: id, before, after, area });
+          }
+        }).catch(() => { /* diagnostic only */ });
+      }
       if (!selfTriggered && panelEl && panelEl.style.display !== 'none') renderPanel();
     });
   } catch (e) {
@@ -2820,7 +2966,27 @@ function wirePanelTasks(conv: Conversation) {
 }
 
 function wireClose() {
-  panelEl?.querySelector('.fb-crm-close')?.addEventListener('click', () => {
+  // The name-trace diagnostic, on every panel view (all of them have this
+  // header), so it's there whatever state the panel is in when the bug shows.
+  const closeBtn = panelEl?.querySelector<HTMLElement>('.fb-crm-close');
+  if (closeBtn && !panelEl?.querySelector('.fb-crm-diag-btn')) {
+    const diag = document.createElement('button');
+    diag.className = 'fb-crm-close fb-crm-diag-btn';
+    diag.type = 'button';
+    diag.textContent = '🩺';
+    diag.title = 'Copy name diagnostics (paste them into a bug report)';
+    diag.setAttribute('aria-label', 'Copy name diagnostics');
+    diag.addEventListener('click', () => {
+      void copyNameTrace().then((text) => {
+        const n = text.split('\n').length - 5;
+        diag.textContent = '✓';
+        diag.title = `Copied ${Math.max(0, n)} entries`;
+        setTimeout(() => { diag.textContent = '🩺'; diag.title = 'Copy name diagnostics (paste them into a bug report)'; }, 1500);
+      });
+    });
+    closeBtn.before(diag);
+  }
+  panelEl?.querySelector('.fb-crm-close:not(.fb-crm-diag-btn)')?.addEventListener('click', () => {
     deleteArmed = false; // never leave a delete armed behind a closed panel
     presetArmed = null; presetNotice = null;
     editingName = null;  // ...nor a half-typed rename

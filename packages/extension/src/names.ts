@@ -328,6 +328,58 @@ export function extractNameFromLink(link: Element): string {
   return looksLikeName(whole) ? whole : 'Unknown';
 }
 
+/**
+ * Diagnostic only: what each step of extractNameFromLink saw for this row,
+ * raw and cleaned, and whether it passed looksLikeName. Lets a pasted trace
+ * show WHICH step produced a bad name ("Draft", a message preview) instead of
+ * only the result. Never used to decide anything.
+ */
+export function explainNameFromLink(link: Element): Record<string, unknown> {
+  const clip = (s: string | null | undefined) => (s == null ? s : s.length > 120 ? `${s.slice(0, 120)}…` : s);
+  const img = Array.from(link.querySelectorAll('img[alt]')).find((el) => !isOwnUi(el));
+  const rawAlt = img?.getAttribute('alt');
+  const rawAria = link.getAttribute('aria-label');
+  const seen = new Set<string>();
+  const texts: { raw: string; clean: string; ok: boolean }[] = [];
+  for (const el of Array.from(link.querySelectorAll('span, div'))) {
+    if (isOwnUi(el)) continue;
+    const raw = pageTextOf(el);
+    if (!raw || seen.has(raw)) continue;
+    seen.add(raw);
+    const clean = cleanName(raw);
+    texts.push({ raw: clip(raw) as string, clean: clip(clean) as string, ok: looksLikeName(clean) });
+    if (texts.length >= 25) break;
+  }
+  return {
+    result: extractNameFromLink(link),
+    imgAlt: { raw: clip(rawAlt), clean: cleanName(rawAlt), ok: looksLikeName(cleanName(rawAlt)) },
+    ariaLabel: { raw: clip(rawAria), clean: cleanName(rawAria), ok: looksLikeName(cleanName(rawAria)) },
+    texts,
+    wholeText: clip(pageTextOf(link)),
+  };
+}
+
+/** Diagnostic only: what each step of extractActiveThreadName saw. */
+export function explainActiveThreadName(threadId: string | null, doc: Document = document): Record<string, unknown> {
+  const out: Record<string, unknown> = { result: extractActiveThreadName(threadId, doc) };
+  if (threadId) {
+    const activeLink = doc.querySelector(`a[href*="/t/${threadId}"]`);
+    out.activeRow = activeLink ? explainNameFromLink(activeLink) : null;
+  }
+  const main = doc.querySelector('[role="main"]');
+  if (main) {
+    const img = Array.from(main.querySelectorAll('img[alt]')).find((el) => !isOwnUi(el));
+    const alt = img?.getAttribute('alt');
+    out.headerImgAlt = { raw: alt, clean: cleanName(alt), ok: looksLikeName(cleanName(alt)) };
+    out.headings = Array.from(main.querySelectorAll('h1, h2, h3, [role="heading"]'))
+      .filter((el) => !isOwnUi(el))
+      .slice(0, 8)
+      .map((el) => { const c = cleanName(pageTextOf(el)); return { clean: c, ok: looksLikeName(c) }; });
+  }
+  out.documentTitle = doc.title;
+  return out;
+}
+
 /** Best name for the currently-open thread, from the header / active sidebar row. */
 export function extractActiveThreadName(threadId: string | null, doc: Document = document): string {
   // 1. The active sidebar row for this thread is the most reliable source.
