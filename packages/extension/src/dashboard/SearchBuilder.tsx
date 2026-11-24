@@ -15,7 +15,7 @@ import {
   FieldDef, QueryContext,
   buildFields, findField, operatorsFor, operatorDef,
   newGroup, newCondition, switchConditionField, conditionIssue, describeQuery, isQueryEmpty, sortSavedSearches,
-  TODAY_TOKEN, isTodayToken, moveNode,
+  TODAY_TOKEN, isTodayToken, moveNode, savedSearchRefIssue,
 } from '../search';
 
 // ---- drag and drop -------------------------------------------------------
@@ -328,6 +328,7 @@ function ConditionRow({ cond, fields, ctx, tagGrouping, onChange, onRemove }: Co
   const ops = operatorsFor(kind);
   const def = operatorDef(kind, cond.op);
   const issue = conditionIssue(cond, fields);
+  const refIssue = issue ? null : savedSearchRefIssue(cond, ctx, ctx.editingSearchId);
 
   // Same data type keeps the operator and values; a different one starts over.
   const changeField = (key: string) => onChange(switchConditionField(cond, fields, key));
@@ -386,6 +387,19 @@ function ConditionRow({ cond, fields, ctx, tagGrouping, onChange, onRemove }: Co
     () => Object.values(ctx.tagGroups).map((g: TagGroup) => ({ value: g.id, label: g.name, color: g.color })),
     [ctx.tagGroups]
   );
+
+  // A search can't sensibly contain itself, so the one being edited is left
+  // out; one already chosen stays listed (as "deleted search" if it's gone) so
+  // it can be removed.
+  const searchChoices: Choice[] = useMemo(() => {
+    const list = sortSavedSearches(ctx.savedSearches || {})
+      .filter((s) => s.id !== ctx.editingSearchId || (cond.values || []).includes(s.id))
+      .map((s) => ({ value: s.id, label: s.name }));
+    for (const id of cond.values || []) {
+      if (!ctx.savedSearches?.[id]) list.push({ value: id, label: 'deleted search' });
+    }
+    return list;
+  }, [ctx.savedSearches, ctx.editingSearchId, cond.values]);
 
   const valueInputType = kind === 'number' ? 'number' : kind === 'date' || kind === 'tagDate' ? 'date' : 'text';
 
@@ -449,6 +463,7 @@ function ConditionRow({ cond, fields, ctx, tagGrouping, onChange, onRemove }: Co
       case 'multi': {
         const choices = kind === 'tags' ? tagChoices
           : kind === 'tagGroups' ? groupChoices
+          : kind === 'savedSearch' ? searchChoices
           : (field?.options || []).map((o) => ({ value: o, label: enumOptionLabel(field?.key, o) }));
         return (
           <MultiChipSelect
@@ -456,7 +471,7 @@ function ConditionRow({ cond, fields, ctx, tagGrouping, onChange, onRemove }: Co
             {...(kind === 'tags' ? tagPickerProps : {})}
             selected={cond.values || []}
             onChange={(values) => onChange({ ...cond, values })}
-            placeholder={kind === 'tags' ? 'no tags chosen' : kind === 'tagGroups' ? 'no groups chosen' : 'no options chosen'}
+            placeholder={kind === 'tags' ? 'no tags chosen' : kind === 'tagGroups' ? 'no groups chosen' : kind === 'savedSearch' ? (searchChoices.length ? 'no searches chosen' : 'no other saved searches yet') : 'no options chosen'}
           />
         );
       }
@@ -534,7 +549,10 @@ function ConditionRow({ cond, fields, ctx, tagGrouping, onChange, onRemove }: Co
           {issue} <span style={{ color: color.text.muted }}>— this condition is ignored until you finish it.</span>
         </div>
       )}
-      {!issue && field?.hint && (
+      {refIssue && (
+        <div style={{ fontSize: 11, color: '#b45309', marginTop: 5 }}>{refIssue}</div>
+      )}
+      {!issue && !refIssue && field?.hint && (
         <div style={{ fontSize: 11, color: color.text.muted, marginTop: 4 }}>{field.hint}</div>
       )}
     </div>
@@ -744,16 +762,17 @@ function GroupEditor({ group, fields, ctx, tagGrouping, depth, onChange, onRemov
  * count — for anything else that needs "which contacts" answered the same way
  * the contact list answers it (a quick action's "only if" condition).
  */
-export function QueryEditor({ query, onChange, tags, tagGroups, fieldDefs }: {
+export function QueryEditor({ query, onChange, tags, tagGroups, fieldDefs, savedSearches }: {
   query: QueryGroup;
   onChange: (next: QueryGroup) => void;
   tags: QueryContext['tags'];
   tagGroups: QueryContext['tagGroups'];
   fieldDefs: QueryContext['fieldDefs'];
+  savedSearches?: QueryContext['savedSearches'];
 }) {
   const ctx: QueryContext = useMemo(
-    () => ({ now: Date.now(), tags, tagGroups, fieldDefs }),
-    [tags, tagGroups, fieldDefs]
+    () => ({ now: Date.now(), tags, tagGroups, fieldDefs, savedSearches }),
+    [tags, tagGroups, fieldDefs, savedSearches]
   );
   const fields = useMemo(() => buildFields(fieldDefs, tags, tagGroups), [fieldDefs, tags, tagGroups]);
   const [tagsGrouped, toggleTagsGrouped] = useSearchTagGrouping();
@@ -1197,9 +1216,10 @@ export interface AdvancedSearchProps {
 export default function AdvancedSearch(props: AdvancedSearchProps) {
   const { query, onQueryChange, tags, tagGroups, fieldDefs, matchCount, totalCount } = props;
 
+  const { savedSearches, activePresetId } = props;
   const ctx: QueryContext = useMemo(
-    () => ({ now: Date.now(), tags, tagGroups, fieldDefs }),
-    [tags, tagGroups, fieldDefs]
+    () => ({ now: Date.now(), tags, tagGroups, fieldDefs, savedSearches, editingSearchId: activePresetId || undefined }),
+    [tags, tagGroups, fieldDefs, savedSearches, activePresetId]
   );
   const fields = useMemo(() => buildFields(fieldDefs, tags, tagGroups), [fieldDefs, tags, tagGroups]);
   const empty = isQueryEmpty(query);

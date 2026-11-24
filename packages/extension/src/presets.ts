@@ -400,7 +400,7 @@ export function stepsFor(preset: PresetAction, conv: Conversation, store: Store,
   };
 
   // Conditions all read the contact as it was when pressed — see PresetStep.
-  const ctx: QueryContext = { now, tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs, history: store.history };
+  const ctx: QueryContext = { now, tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs, history: store.history, savedSearches: store.savedSearches };
 
   for (const step of preset.steps) {
     if (step.when && !matchesQuery(conv, step.when, ctx)) continue;
@@ -596,7 +596,7 @@ export function campaignSendsFor(
   store: Store,
   now = Date.now(),
 ): PresetCampaignSend[] {
-  const ctx: QueryContext = { now, tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs, history: store.history };
+  const ctx: QueryContext = { now, tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs, history: store.history, savedSearches: store.savedSearches };
   const out: PresetCampaignSend[] = [];
   for (const step of preset.steps) {
     if (step.kind !== 'addToCampaign') continue;
@@ -644,7 +644,7 @@ export function webhookSendsFor(
   store: Store,
   now = Date.now(),
 ): PresetWebhookSend[] {
-  const ctx: QueryContext = { now, tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs, history: store.history };
+  const ctx: QueryContext = { now, tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs, history: store.history, savedSearches: store.savedSearches };
   const out: PresetWebhookSend[] = [];
   for (const step of preset.steps) {
     if (step.kind !== 'sendWebhook' || !step.url.trim()) continue;
@@ -663,7 +663,7 @@ export function describePreset(preset: PresetAction, store: Store): string {
   if (preset.steps.length === 0) return 'Does nothing yet — add some actions.';
   const tagName = (id: string) => store.tags[id]?.name || 'deleted tag';
   const fieldName = (id: string) => store.fieldDefs[id]?.name || 'deleted field';
-  const ctx: QueryContext = { now: Date.now(), tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs };
+  const ctx: QueryContext = { now: Date.now(), tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs, savedSearches: store.savedSearches };
   return preset.steps
     .map((s) => {
       const text = describeStepBody(s);

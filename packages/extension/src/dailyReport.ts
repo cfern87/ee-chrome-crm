@@ -235,7 +235,7 @@ export function computeReportMetrics(
 ): ReportMetrics {
   const convs = Object.values(store.conversations);
   const ctx: QueryContext = {
-    now, tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs, history: store.history,
+    now, tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs, history: store.history, savedSearches: store.savedSearches,
   };
   const idsFor = makeMatcher(convs, ctx);
   const searches = store.savedSearches || {};

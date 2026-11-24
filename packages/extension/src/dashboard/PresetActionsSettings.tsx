@@ -975,6 +975,7 @@ export function StepCondition({ when, store, onChange, onRemove, title = 'Only i
         tags={store.tags}
         tagGroups={store.tagGroups}
         fieldDefs={store.fieldDefs}
+        savedSearches={store.savedSearches}
       />
     </div>
   );

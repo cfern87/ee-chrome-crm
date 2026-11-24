@@ -526,7 +526,7 @@ function withCondition(step: PresetStep, cond: QueryGroup | undefined): PresetSt
 /** Of these contacts, the ones the action's "Only run if…" lets through (all of them when it has none). */
 export function contactsPassingCondition(a: Pick<Automation, 'when'>, ids: string[], store: Store, now = Date.now()): string[] {
   if (!a.when) return ids;
-  const ctx: QueryContext = { now, tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs, history: store.history };
+  const ctx: QueryContext = { now, tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs, history: store.history, savedSearches: store.savedSearches };
   return ids.filter((id) => {
     const conv = store.conversations[id];
     return !!conv && matchesQuery(conv, a.when!, ctx);
@@ -865,7 +865,7 @@ export function matchSavedSearch(search: SavedSearch, store: Store, now = Date.n
   const pool = Object.values(store.conversations).filter((c) =>
     scope === 'all' ? true : scope === 'archived' ? c.archived : !c.archived);
   return filterByQuery(pool, normalizeQuery(search.query), {
-    now, tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs, history: store.history,
+    now, tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs, history: store.history, savedSearches: store.savedSearches,
   });
 }
 

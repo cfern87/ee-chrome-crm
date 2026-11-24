@@ -567,8 +567,8 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
   const search = draft.kind === 'search' && draft.savedSearchId ? store.savedSearches[draft.savedSearchId] : undefined;
   const [showSearch, setShowSearch] = useState(false);
   const previewCtx: QueryContext = useMemo(
-    () => ({ now: Date.now(), tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs }),
-    [store.tags, store.tagGroups, store.fieldDefs],
+    () => ({ now: Date.now(), tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs, savedSearches: store.savedSearches }),
+    [store.tags, store.tagGroups, store.fieldDefs, store.savedSearches],
   );
   const matchCount = useMemo(() => (search ? matchSavedSearch(search, store).length : 0), [search, store]);
 

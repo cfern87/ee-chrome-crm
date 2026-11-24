@@ -102,6 +102,19 @@ export interface QueryContext {
    * nobody (except on "is never / unknown").
    */
   history?: Record<string, string>;
+  /**
+   * Every saved search, for "In saved search" conditions. Absent = none are
+   * known, and such a condition matches nobody (it fails closed — see
+   * matchesSavedSearchRef — so an automation can never widen to everyone
+   * because a caller forgot to pass these).
+   */
+  savedSearches?: Record<string, SavedSearch>;
+  /**
+   * UI only: the saved search the builder is currently editing, so its "In
+   * saved search" picker can leave it out and flag rows that loop back to it.
+   * Never read by the evaluator.
+   */
+  editingSearchId?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -117,7 +130,8 @@ export type FieldKind =
   | 'tagDate'
   | 'boolean'
   | 'enum'
-  | 'funnelStage';
+  | 'funnelStage'
+  | 'savedSearch';
 
 export interface FieldDef {
   key: string;
@@ -146,6 +160,14 @@ export const BUILTIN_FIELDS: FieldDef[] = [
   { key: 'fbUsername', label: 'Facebook username', kind: 'text', category: 'Contact' },
   { key: 'fbUserId', label: 'Facebook user id', kind: 'text', category: 'Contact' },
   { key: 'chatUrl', label: 'Messenger chat URL', kind: 'text', category: 'Contact', hint: 'Use "is not empty" to find contacts you can actually message' },
+
+  {
+    key: 'savedSearch',
+    label: 'In saved search',
+    kind: 'savedSearch',
+    category: 'Contact',
+    hint: 'Matches contacts the chosen saved searches currently find, including their archived setting. Live: when a contact stops matching that search, it stops matching here too. A search that refers back to itself counts as matching nobody at that point.',
+  },
 
   { key: 'tags', label: 'Tags', kind: 'tags', category: 'Tags' },
   { key: 'tagGroup', label: 'Tag group', kind: 'tagGroups', category: 'Tags', hint: 'Matches on any tag belonging to the chosen group' },
@@ -340,6 +362,12 @@ const FUNNEL_OPS: OperatorDef[] = [
   { op: 'isEmpty', label: "hasn't started", arity: 'none' },
 ];
 
+const SAVED_SEARCH_OPS: OperatorDef[] = [
+  { op: 'inAny', label: 'is in any of', arity: 'multi' },
+  { op: 'inAll', label: 'is in all of', arity: 'multi' },
+  { op: 'inNone', label: 'is in none of', arity: 'multi' },
+];
+
 const BOOLEAN_OPS: OperatorDef[] = [
   { op: 'isTrue', label: 'is yes', arity: 'none' },
   { op: 'isFalse', label: 'is no', arity: 'none' },
@@ -362,6 +390,7 @@ const OPS_BY_KIND: Record<FieldKind, OperatorDef[]> = {
   boolean: BOOLEAN_OPS,
   enum: ENUM_OPS,
   funnelStage: FUNNEL_OPS,
+  savedSearch: SAVED_SEARCH_OPS,
 };
 
 export function operatorsFor(kind: FieldKind): OperatorDef[] {
@@ -965,7 +994,70 @@ function matchesEnum(raw: string, cond: Condition): boolean {
 // Evaluation
 // ---------------------------------------------------------------------------
 
-function evaluateCondition(conv: Conversation, cond: Condition, fields: FieldDef[], ctx: QueryContext): boolean {
+/**
+ * Is this contact in saved search `id`? The search's own archive scope applies
+ * first, exactly as the contact list applies it when the search is opened.
+ *
+ * Fails closed: a deleted search, a context without saved searches, or a
+ * reference back to a search already being evaluated (A uses B, B uses A)
+ * counts as NOT in it. Ignoring the reference instead (the rule for
+ * half-finished rows) would make "is in any of [deleted]" match everyone —
+ * and saved searches feed automations that send messages.
+ */
+function inSavedSearch(conv: Conversation, id: string, fields: FieldDef[], ctx: QueryContext, visiting: string[]): boolean {
+  const search = ctx.savedSearches?.[id];
+  if (!search || visiting.includes(id)) return false;
+  const scope = search.archiveScope || 'active';
+  if (scope === 'active' && conv.archived) return false;
+  if (scope === 'archived' && !conv.archived) return false;
+  return evaluateNode(conv, normalizeQuery(search.query), fields, ctx, [...visiting, id]);
+}
+
+function matchesSavedSearchRef(conv: Conversation, cond: Condition, fields: FieldDef[], ctx: QueryContext, visiting: string[]): boolean {
+  const ids = cond.values || [];
+  const hit = (id: string) => inSavedSearch(conv, id, fields, ctx, visiting);
+  switch (cond.op) {
+    case 'inAny': return ids.some(hit);
+    case 'inAll': return ids.every(hit);
+    // Unknown references fail closed here too: "in none of [deleted]" would
+    // otherwise be true for everyone.
+    case 'inNone': return ids.every((id) => !!ctx.savedSearches?.[id] && !visiting.includes(id)) && !ids.some(hit);
+    default: return true;
+  }
+}
+
+/**
+ * Why a saved-search condition can't do what it says, or null. Separate from
+ * conditionIssue because it needs the saved searches, and because these rows
+ * still RUN (failing closed) rather than being skipped.
+ */
+export function savedSearchRefIssue(cond: Condition, ctx: QueryContext, selfId?: string): string | null {
+  if (cond.field !== 'savedSearch') return null;
+  const ids = cond.values || [];
+  if (ids.some((id) => !ctx.savedSearches?.[id])) return 'A chosen saved search no longer exists — this row matches nobody until it is removed.';
+  if (selfId && refersTo(ids, selfId, ctx, [])) return 'This refers back to the search being edited, which can not be in itself — that part matches nobody.';
+  return null;
+}
+
+/** Does following these saved-search ids (transitively) reach `target`? */
+function refersTo(ids: string[], target: string, ctx: QueryContext, seen: string[]): boolean {
+  for (const id of ids) {
+    if (id === target) return true;
+    if (seen.includes(id)) continue;
+    seen.push(id);
+    const s = ctx.savedSearches?.[id];
+    if (s && refersTo(savedSearchIdsIn(normalizeQuery(s.query)), target, ctx, seen)) return true;
+  }
+  return false;
+}
+
+/** Saved-search ids a query refers to directly. */
+export function savedSearchIdsIn(node: QueryNode): string[] {
+  if (node.type === 'condition') return node.field === 'savedSearch' ? node.values || [] : [];
+  return node.children.flatMap(savedSearchIdsIn);
+}
+
+function evaluateCondition(conv: Conversation, cond: Condition, fields: FieldDef[], ctx: QueryContext, visiting: string[]): boolean {
   const field = findField(fields, cond.field);
   // An unusable condition is skipped, not failed — see the file header.
   if (!field || conditionIssue(cond, fields)) return true;
@@ -996,6 +1088,7 @@ function evaluateCondition(conv: Conversation, cond: Condition, fields: FieldDef
     case 'tagDate':
       return field.key === 'tagRemovedDate' ? matchesTagRemovedDate(conv, cond, ctx) : matchesTagDate(conv, cond, ctx.now);
     case 'funnelStage': return matchesFunnelStage(conv, cond, field);
+    case 'savedSearch': return matchesSavedSearchRef(conv, cond, fields, ctx, visiting);
 
     case 'boolean': {
       const v = cond.field === 'archived' ? !!conv.archived : !!conv.nameManual;
@@ -1019,14 +1112,14 @@ function evaluateCondition(conv: Conversation, cond: Condition, fields: FieldDef
   }
 }
 
-function evaluateNode(conv: Conversation, node: QueryNode, fields: FieldDef[], ctx: QueryContext): boolean {
-  if (node.type === 'condition') return evaluateCondition(conv, node, fields, ctx);
+function evaluateNode(conv: Conversation, node: QueryNode, fields: FieldDef[], ctx: QueryContext, visiting: string[] = []): boolean {
+  if (node.type === 'condition') return evaluateCondition(conv, node, fields, ctx, visiting);
 
   // Only children that can actually be applied get a vote, so a half-finished
   // row never turns an OR group into a match-everything.
   const votes = node.children
     .filter((c) => c.type === 'group' || !conditionIssue(c, fields))
-    .map((c) => evaluateNode(conv, c, fields, ctx));
+    .map((c) => evaluateNode(conv, c, fields, ctx, visiting));
 
   if (votes.length === 0) return true; // empty group matches everything
   const result = node.combinator === 'and' ? votes.every(Boolean) : votes.some(Boolean);
@@ -1062,6 +1155,7 @@ function describeCondition(cond: Condition, fields: FieldDef[], ctx: QueryContex
 
   const tagName = (id: string) => ctx.tags[id]?.name || 'deleted tag';
   const groupName = (id: string) => ctx.tagGroups[id]?.name || 'deleted group';
+  const searchName = (id: string) => ctx.savedSearches?.[id]?.name || 'deleted search';
 
   // tagDate reads as "<tag> added is in the last 30 days" rather than repeating
   // the generic field label, because the tag scope is the real subject.
@@ -1082,7 +1176,9 @@ function describeCondition(cond: Condition, fields: FieldDef[], ctx: QueryContex
     case 'two':
       return `${phrase} ${operand(cond.value)} and ${operand(cond.value2)}`;
     case 'multi': {
-      const names = (cond.values || []).map(field.kind === 'tags' ? tagName : field.kind === 'tagGroups' ? groupName : (v: string) => v);
+      const names = (cond.values || []).map(
+        field.kind === 'tags' ? tagName : field.kind === 'tagGroups' ? groupName : field.kind === 'savedSearch' ? searchName : (v: string) => v
+      );
       return `${phrase} [${names.join(', ')}]`;
     }
     case 'one':

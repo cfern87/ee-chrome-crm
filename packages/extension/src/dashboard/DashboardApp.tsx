@@ -857,6 +857,7 @@ export default function DashboardApp() {
     tagGroups: store.tagGroups,
     fieldDefs: store.fieldDefs,
     history: store.history,
+    savedSearches: store.savedSearches,
   };
   const filtered = filterByQuery(quickFiltered, query, queryCtx);
 
