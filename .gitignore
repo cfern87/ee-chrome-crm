@@ -17,3 +17,6 @@ build/
 
 # Local token for scripts/inbound-smoke.mjs
 .inbound-token
+
+# Chrome Web Store API credentials for scripts/publish-extension.mjs
+.cws-credentials.json

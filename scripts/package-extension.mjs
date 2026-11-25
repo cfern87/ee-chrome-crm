@@ -1,6 +1,10 @@
 #!/usr/bin/env node
-// Release step: build the extension, then produce the Chrome Web Store upload
-// zip at <repo>/dist/<name>-<version>.zip.
+// Release step: build the extension, produce the Chrome Web Store upload zip at
+// <repo>/dist/<name>-<version>.zip, then upload it and submit it for review
+// (scripts/publish-extension.mjs). `npm run deploy`.
+//
+//   --no-publish   build and zip only (what `npm run package` used to do)
+//   --staged       after approval, hold the release until you click Publish
 //
 // Run it deliberately before a submission — NOT from a git hook. Every build
 // bumps the version, so building here, on demand, means the filename always
@@ -21,15 +25,20 @@ import { readFileSync, writeFileSync, mkdirSync, readdirSync, statSync, existsSy
 import { join, dirname, resolve, relative } from 'path';
 import { fileURLToPath } from 'url';
 import { createZip } from './zip.mjs';
+import {
+  PROD_EXTENSION_ID, loadCredentials, publish, printSetupHelp, PublishError,
+} from './publish-extension.mjs';
+
+const args = new Set(process.argv.slice(2));
+const shouldPublish = !args.has('--no-publish');
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const extDir = join(root, 'packages', 'extension');
 const distDir = join(extDir, 'dist');
 const outDir = join(root, 'dist');
 
-// The Web Store item this package is destined for. Recorded for humans: the
-// archive itself carries no identity, because `key` is stripped below.
-const PROD_EXTENSION_ID = 'hdknnokfjebdmklpadidgafodjlmelba';
+// PROD_EXTENSION_ID (imported) is the Web Store item this package is destined
+// for. The archive itself carries no identity, because `key` is stripped below.
 
 // The "Chrome Extension" OAuth client registered against PROD_EXTENSION_ID.
 //
@@ -149,7 +158,35 @@ console.log(`\n  Packaged ${files.length} files -> ${relative(root, outFile).rep
 console.log(`  v${version}` + (hadKey ? '  ·  `key` stripped for upload' : ''));
 console.log(`  OAuth client  ${devClientId}`);
 console.log(`             ->  ${PROD_OAUTH_CLIENT_ID}  (production item)`);
-console.log(`\n  Upload to Web Store item ${PROD_EXTENSION_ID}`);
+console.log(`\n  Web Store item ${PROD_EXTENSION_ID}`);
 console.log(`  Cloud Console must also list https://${PROD_EXTENSION_ID}.chromiumapp.org/ under the`);
 console.log('  "Web application" client\'s Authorized redirect URIs — that is the Edge fallback path.');
 console.log('  Local dev is unaffected — load packages/extension/dist unpacked as before.\n');
+
+// 6. Upload and submit. A machine with no credentials still gets its zip, with
+//    a note on what's missing, but exits non-zero: `deploy` didn't deploy.
+if (shouldPublish) {
+  const outRel = relative(root, outFile).replace(/\\/g, '/');
+  const loaded = loadCredentials();
+  if (loaded.missing) {
+    printSetupHelp(loaded.missing);
+    console.log(`  The zip is ready to upload by hand: ${outRel}\n`);
+    process.exit(1);
+  }
+  try {
+    const r = await publish({
+      creds: loaded.creds,
+      itemId: PROD_EXTENSION_ID,
+      zipPath: outFile,
+      expectedVersion: version,
+      staged: args.has('--staged'),
+    });
+    console.log(`  Submitted v${r.version} to the Chrome Web Store: ${r.state}`);
+    for (const w of r.warnings) console.log(`  ! ${w.reason}: ${w.description}`);
+    console.log('');
+  } catch (e) {
+    console.error(`\n  x Publish failed: ${e instanceof PublishError ? e.message : e.stack}`);
+    console.error(`    The zip is still at ${outRel}\n`);
+    process.exit(1);
+  }
+}
