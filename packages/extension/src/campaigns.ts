@@ -212,6 +212,57 @@ export interface Campaign {
   // there reaches campaigns already queued; with it, `config` is kept as-is.
   // Set at creation and never changed.
   paceOverride?: boolean;
+  // Hard stop: no send from this campaign STARTS at or after this time, however
+  // many are left. For time-bound messages (a holiday greeting, an offer that
+  // ends) where a long list at the shared pace would otherwise still be going
+  // out days late. When it passes, the campaign is ended (status 'cancelled',
+  // stoppedAtDeadline) and whoever was still waiting stays 'pending' — visible
+  // as not sent, never messaged. Editable while the campaign is live; part of
+  // campaignScalars so a change on one machine reaches the sender.
+  stopAt?: number;
+  // Set when the campaign was ended by `stopAt` rather than by hand, so History
+  // can say why it stopped short.
+  stoppedAtDeadline?: boolean;
+}
+
+/** Has this campaign's stop time passed? No new send may start once it has. */
+export function pastStopAt(c: Pick<Campaign, 'stopAt'>, now = Date.now()): boolean {
+  return typeof c.stopAt === 'number' && c.stopAt > 0 && now >= c.stopAt;
+}
+
+/**
+ * End a live campaign at its stop time. Pure; returns whether it changed.
+ *
+ * Pending recipients are left pending — not sent, and not a failure. A
+ * recipient still marked 'sending' is one whose attempt died mid-send (a live
+ * send can't be in progress here: the sender holds `processing` for the whole
+ * send, and the sweep only runs outside it). It may have been delivered, so it
+ * is parked as unconfirmed, the same verdict processTick gives an interrupted
+ * send, rather than silently dropped into "not sent".
+ */
+export function expireCampaign(c: Campaign, now = Date.now()): boolean {
+  if (c.status !== 'running' && c.status !== 'paused') return false;
+  if (!pastStopAt(c, now)) return false;
+  for (const r of c.recipients) {
+    if (r.status !== 'sending') continue;
+    r.status = 'error';
+    r.errorKind = 'unconfirmed';
+    r.error = 'Interrupted mid-send, then the campaign reached its stop time — check the chat before requeueing';
+    r.failedAt = now;
+  }
+  c.status = 'cancelled';
+  c.stoppedAtDeadline = true;
+  c.completedAt = now;
+  c.nextSendAt = undefined;
+  c.pausedForBatchUntil = undefined;
+  const b = c.batches[c.batches.length - 1];
+  if (b && !b.endedAt) b.endedAt = now;
+  return true;
+}
+
+/** Recipients a deadline-stopped campaign never got to. */
+export function notSentCount(c: Campaign): number {
+  return c.recipients.filter((r) => r.status === 'pending' || r.status === 'sending').length;
 }
 
 export type SendAsMode = 'profile' | 'page';
@@ -281,6 +332,8 @@ export interface NewCampaignInput {
   sendAsPageId?: string;
   /** Keep `config` instead of following the live Settings pace (Campaign.paceOverride). */
   paceOverride?: boolean;
+  /** No send starts at or after this time (Campaign.stopAt). */
+  stopAt?: number;
   // Drop anyone already waiting in a live campaign with this SAME template.
   // Not stored on the campaign — it only shapes who is in it. Quick actions set
   // it, so pressing "Add to campaign" twice doesn't message someone twice.
@@ -313,6 +366,7 @@ export function createCampaign(input: NewCampaignInput): Campaign {
     ...(input.workspace ? { workspace: input.workspace } : {}),
     ...campaignSendAsFields(input),
     ...(input.paceOverride ? { paceOverride: true } : {}),
+    ...(typeof input.stopAt === 'number' && input.stopAt > 0 ? { stopAt: input.stopAt } : {}),
     createdAt: now,
     status: 'running',
     recipients: input.recipients.map((r) => ({
@@ -459,6 +513,7 @@ function campaignScalars(c: Campaign): string {
     cursor: c.cursor, config: c.config, startedAt: c.startedAt, completedAt: c.completedAt,
     removedRecipients: c.removedRecipients || {},
     archived: !!c.archived,
+    stopAt: c.stopAt ?? null, stoppedAtDeadline: !!c.stoppedAtDeadline,
   });
 }
 
@@ -808,10 +863,12 @@ export function nextRecipientIndex(c: Campaign): number {
 }
 
 // Campaigns with work left, oldest first. Start order is the tiebreak so the
-// round-robin is stable as campaigns come and go.
-export function runnableCampaigns(all: Campaign[]): Campaign[] {
+// round-robin is stable as campaigns come and go. A campaign past its stop
+// time is never runnable, even before the sweep in background.ts has ended it
+// — this is the guard that actually keeps a late send from starting.
+export function runnableCampaigns(all: Campaign[], now = Date.now()): Campaign[] {
   return all
-    .filter((c) => c.status === 'running' && nextRecipientIndex(c) !== -1)
+    .filter((c) => c.status === 'running' && !pastStopAt(c, now) && nextRecipientIndex(c) !== -1)
     .sort((a, b) => (a.startedAt || a.createdAt) - (b.startedAt || b.createdAt));
 }
 
@@ -822,8 +879,8 @@ export interface QueuePick {
 
 // Who gets the next send. Pure — it reads the queue's cursor and returns the
 // pick, and the caller is responsible for writing `lastCampaignId` back.
-export function pickNext(all: Campaign[], q: QueueState): QueuePick | null {
-  const queue = runnableCampaigns(all);
+export function pickNext(all: Campaign[], q: QueueState, now = Date.now()): QueuePick | null {
+  const queue = runnableCampaigns(all, now);
   if (queue.length === 0) return null;
 
   if (q.mode === 'sequential') {
@@ -863,6 +920,11 @@ export interface CompletionEstimate {
   /** When the whole queue should be empty. */
   queueDoneAt?: number;
   /**
+   * Per campaign with a stop time: how many of its pending sends would not
+   * have started by then, and so will be abandoned. Absent when all make it.
+   */
+  cutOff: Record<string, number>;
+  /**
    * The global queue is paused, so the times above assume sending resumes
    * right now — they are "this long once resumed", not a wall-clock promise.
    */
@@ -893,14 +955,21 @@ export interface EstimateOptions {
 export function estimateCompletion(all: Campaign[], q: QueueState, now = Date.now(), opts: EstimateOptions = {}): CompletionEstimate {
   const { extra, paceFor = (c: Campaign) => c.config } = opts;
   const list = extra ? [...all, extra] : all;
-  const queue = runnableCampaigns(list);
-  const out: CompletionEstimate = { byCampaign: {}, assumesResume: q.paused };
+  const out: CompletionEstimate = { byCampaign: {}, assumesResume: q.paused, cutOff: {} };
+  const pendingIn = (c: Campaign) => c.recipients.slice(Math.max(0, c.cursor)).filter((r) => r.status === 'pending' || r.status === 'sending').length;
+  // Already past its stop time (the sweep just hasn't ended it yet): nothing
+  // more of it goes out.
+  for (const c of list) {
+    if (c.status === 'running' && pastStopAt(c, now)) {
+      const n = pendingIn(c);
+      if (n > 0) out.cutOff[c.id] = n;
+    }
+  }
+  const queue = runnableCampaigns(list, now);
   if (queue.length === 0) return out;
 
   const remaining = new Map<string, number>();
-  for (const c of queue) {
-    remaining.set(c.id, c.recipients.slice(Math.max(0, c.cursor)).filter((r) => r.status === 'pending' || r.status === 'sending').length);
-  }
+  for (const c of queue) remaining.set(c.id, pendingIn(c));
 
   const mean = (a: number, b: number) => (a + b) / 2;
   let t = now;
@@ -913,7 +982,20 @@ export function estimateCompletion(all: Campaign[], q: QueueState, now = Date.no
   if (forced && q.inFlight) t = Math.max(now, q.inFlight.startedAt + EST_SEND_MS) - EST_SEND_MS;
 
   let left = [...remaining.values()].reduce((a, b) => a + b, 0);
+  let lastDone: number | undefined;
   while (left > 0) {
+    // A campaign whose stop time has come by the moment this send would start
+    // gets nothing more: the sender won't start a send for it (see
+    // runnableCampaigns), and the queue moves on to the others.
+    for (const c of queue) {
+      const n = remaining.get(c.id) || 0;
+      if (n > 0 && pastStopAt(c, t)) {
+        out.cutOff[c.id] = n;
+        remaining.set(c.id, 0);
+        left -= n;
+      }
+    }
+    if (left <= 0) break;
     const live = queue.filter((c) => (remaining.get(c.id) || 0) > 0);
     let pick: Campaign;
     if (forced) {
@@ -934,6 +1016,7 @@ export function estimateCompletion(all: Campaign[], q: QueueState, now = Date.no
     }
 
     t += EST_SEND_MS;
+    lastDone = t;
     remaining.set(pick.id, (remaining.get(pick.id) || 0) - 1);
     left--;
     last = pick.id;
@@ -950,7 +1033,7 @@ export function estimateCompletion(all: Campaign[], q: QueueState, now = Date.no
       t += mean(cfg.minDelayMs, cfg.maxDelayMs);
     }
   }
-  out.queueDoneAt = t;
+  out.queueDoneAt = lastDone;
   return out;
 }
 

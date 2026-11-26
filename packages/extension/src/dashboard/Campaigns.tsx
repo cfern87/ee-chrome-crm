@@ -16,6 +16,7 @@ import {
   QueueState, QueueMode, activeCampaigns, queueDepth,
   pendingRecipientIndex, runnableCampaigns, estimateCompletion, createCampaign,
   campaignMatchesQuery, matchingRecipients, failedRecipients, failureReport,
+  notSentCount,
 } from '../campaigns';
 import { pickVariation, countVariations, variationIssue, VARIATION_COUNT_CAP } from '../variations';
 import { isOnline as isDeviceOnline, LEASE_TTL_MS, type DeviceInfo } from '../devices';
@@ -86,14 +87,16 @@ export function statusLabel(s: RecipientStatus): string {
   }
 }
 
-export function StatusBadge({ status }: { status: Campaign['status'] }) {
+export function StatusBadge({ status, stoppedAtDeadline = false }: { status: Campaign['status']; stoppedAtDeadline?: boolean }) {
   const map: Record<Campaign['status'], { bg: string; fg: string; label: string }> = {
     running: { bg: '#e8f5ee', fg: color.success.base, label: '● Running' },
     paused: { bg: color.warning.subtle, fg: color.warning.base, label: '❚❚ Paused' },
     completed: { bg: '#eef2f7', fg: color.text.secondary, label: '✓ Completed' },
     cancelled: { bg: '#fdecec', fg: color.danger.base, label: '✕ Cancelled' },
   };
-  const s = map[status];
+  const s = status === 'cancelled' && stoppedAtDeadline
+    ? { bg: color.warning.subtle, fg: color.warning.base, label: '⏹ Stopped at stop time' }
+    : map[status];
   return (
     <span style={{ background: s.bg, color: s.fg, padding: '3px 10px', borderRadius: 12, fontSize: 11, fontWeight: 700 }}>
       {s.label}
@@ -187,6 +190,8 @@ export interface ComposerDraft {
   sendAsPageId?: string;
   /** Pace for THIS campaign, seeded from the saved one in Settings. */
   pace: SendingPace;
+  /** Stop time as a datetime-local value ('' or absent = no stop time). */
+  stopAt?: string;
   /** Picker narrowed to these ids (see ComposeSeed.restrict), or null for everyone. */
   restrictTo: string[] | null;
   /** Where a narrowed picker came from, shown above it. */
@@ -307,11 +312,13 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
     // pace unless it has been overridden for this campaign).
     const draftCfg = paceToConfig({ minDelay, maxDelay, batchSize, pauseMin, pauseMax });
     const settingsCfg = paceToConfig(pace);
+    const draftStop = parseLocalDateTime(draft.stopAt);
     const draftCampaign = {
       ...createCampaign({
         template: '',
         recipients: selectedWithUrl.map((c) => ({ threadId: c.id, participantName: '' })),
         config: draftCfg,
+        ...(draftStop ? { stopAt: draftStop } : {}),
       }),
       id: '__composer_preview__',
       startedAt: Date.now(),
@@ -320,8 +327,12 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
       extra: draftCampaign,
       paceFor: (c) => (c.id === draftCampaign.id ? draftCfg : effectivePace(c, settingsCfg)),
     });
-    return etaText(est.byCampaign[draftCampaign.id], est.assumesResume);
-  }, [selectedWithUrl.length, minDelay, maxDelay, batchSize, pauseMin, pauseMax, pace, campaigns, queue]);
+    return {
+      text: etaText(est.byCampaign[draftCampaign.id], est.assumesResume),
+      cut: est.cutOff[draftCampaign.id] || 0,
+      total: selectedWithUrl.length,
+    };
+  }, [selectedWithUrl.length, minDelay, maxDelay, batchSize, pauseMin, pauseMax, pace, campaigns, queue, draft.stopAt]);
   // The same Settings-pace estimate for the inline queue above the composer.
   const liveEstimate = useMemo(() => {
     const cfg = paceToConfig(pace);
@@ -366,6 +377,9 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
     if (minDelay > maxDelay) { setError('Min delay cannot be greater than max delay.'); return; }
     if (pauseMin > pauseMax) { setError('Min pause cannot be greater than max pause.'); return; }
     if (sendAsInvalid(sendAsValue)) { setError('The Page id must be digits only, or left blank for any Page.'); return; }
+    const stopAt = parseLocalDateTime(draft.stopAt);
+    if (draft.stopAt && !stopAt) { setError('The stop time is not a valid date and time.'); return; }
+    if (stopAt && stopAt <= Date.now()) { setError('The stop time has already passed — pick a later one, or clear it.'); return; }
 
     setStarting(true);
     const recipients = selectedWithUrl.map((c) => ({ threadId: c.id, participantName: c.participantName, chatUrl: c.chatUrl }));
@@ -382,6 +396,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
         // Changed here for this campaign only: keep it. Otherwise the sender
         // follows the Settings pace live, including later changes to it.
         ...(describePace(draft.pace) !== describePace(pace) ? { paceOverride: true } : {}),
+        ...(stopAt ? { stopAt } : {}),
         config: {
           minDelayMs: Math.round(minDelay * 60000),
           maxDelayMs: Math.round(maxDelay * 60000),
@@ -431,6 +446,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
                 onChanged={onChanged}
                 doneAt={liveEstimate.byCampaign[c.id]}
                 assumesResume={liveEstimate.assumesResume}
+                cut={liveEstimate.cutOff[c.id]}
               />
             ))}
           </div>
@@ -598,6 +614,27 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
           <div style={{ marginBottom: 10 }}>
             <SendAsPicker value={sendAsValue} onChange={(v) => patch({ sendAs: v.sendAs, sendAsPageId: v.sendAsPageId })} />
           </div>
+          <div style={{ padding: '10px 12px', background: color.surface.sunken, borderRadius: 7, marginBottom: 10 }}>
+            <label htmlFor="campaign-stop-at" style={{ display: 'block', fontSize: 12, color: color.text.secondary, lineHeight: 1.4 }}>
+              <strong>Stop sending at</strong> <span style={{ color: color.text.muted }}>(optional)</span> — for time-limited messages
+              like holiday greetings. Anyone not messaged by then is skipped and listed as not sent.
+            </label>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 }}>
+              <input
+                id="campaign-stop-at"
+                type="datetime-local"
+                value={draft.stopAt || ''}
+                min={toLocalDateTime(Date.now())}
+                onChange={(e) => patch({ stopAt: e.target.value })}
+                style={{ padding: '6px 8px', border: `1px solid ${color.border.control}`, borderRadius: 6, fontSize: 13 }}
+              />
+              {draft.stopAt && (
+                <button onClick={() => patch({ stopAt: '' })} style={{ background: 'none', border: 'none', color: color.accent.base, fontSize: 12, cursor: 'pointer', textDecoration: 'underline' }}>
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
           <button
             onClick={start}
             disabled={starting}
@@ -611,9 +648,16 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
               ? 'Queuing…'
               : `${dryRun ? 'Queue dry run' : active.length > 0 ? 'Add to queue' : 'Start campaign'} → ${selectedWithUrl.length} recipient${selectedWithUrl.length !== 1 ? 's' : ''}`}
           </button>
-          {composerEta && (
+          {composerEta && composerEta.cut > 0 && (
+            <div style={{ marginTop: 6, fontSize: 12, color: color.warning.base, textAlign: 'center' }} title={ETA_HINT}>
+              {composerEta.cut >= composerEta.total
+                ? `At this pace none of the ${composerEta.total} would go out before the stop time.`
+                : `At this pace about ${composerEta.cut} of ${composerEta.total} won't go out before the stop time${composerEta.text ? ` — the rest by ${composerEta.text}` : ''}.`}
+            </div>
+          )}
+          {composerEta && composerEta.cut === 0 && composerEta.text && (
             <div style={{ marginTop: 6, fontSize: 12, color: color.text.muted, textAlign: 'center' }} title={ETA_HINT}>
-              Would finish {composerEta}
+              Would finish {composerEta.text}
               {active.length > 0 && ` · ${queue.mode === 'sequential' ? 'after the campaigns already queued' : 'interleaved with the campaigns already queued'}`}
             </div>
           )}
@@ -725,6 +769,93 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** A datetime-local value ("2026-12-24T18:00") → epoch ms, local time. */
+export function parseLocalDateTime(v?: string): number | undefined {
+  if (!v) return undefined;
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(v);
+  if (!m) return undefined;
+  const t = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]).getTime();
+  return Number.isFinite(t) ? t : undefined;
+}
+
+/** Epoch ms → a datetime-local value, local time. */
+export function toLocalDateTime(ts: number): string {
+  const d = new Date(ts);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/**
+ * A campaign's stop time: shown, and set / moved / cleared in place. On a
+ * campaign the stop time already ended, moving it brings the campaign back as
+ * paused (see setCampaignStopAt in background.ts), which the button says.
+ */
+function StopAtControl({ campaign, onChanged, cut = 0 }: { campaign: Campaign; onChanged: () => void; cut?: number }) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const ended = campaign.status === 'cancelled' && !!campaign.stoppedAtDeadline;
+
+  const save = async (stopAt: number | null) => {
+    setErr(null);
+    setBusy(true);
+    const res = await sendBg<{ success: boolean; error?: string }>({ type: 'SET_CAMPAIGN_STOP_AT', payload: { campaignId: campaign.id, stopAt } });
+    setBusy(false);
+    if (res === null) { setErr(NO_BACKGROUND_ERROR); return; }
+    if (!res.success) { setErr(res.error || 'Could not change the stop time.'); return; }
+    setEditing(false);
+    onChanged();
+  };
+  const open = () => {
+    setValue(toLocalDateTime(campaign.stopAt && campaign.stopAt > Date.now() ? campaign.stopAt : Date.now() + 24 * 3600_000));
+    setErr(null);
+    setEditing(true);
+  };
+  const link: React.CSSProperties = { background: 'none', border: 'none', color: color.accent.base, fontSize: 12, cursor: 'pointer', textDecoration: 'underline', padding: 0 };
+
+  return (
+    <div style={{ marginTop: 6, fontSize: 12, color: color.text.muted }}>
+      {!editing && (
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'baseline' }}>
+          {ended ? (
+            <span style={{ color: color.warning.base }}>
+              ⏹ Stopped at its stop time ({formatDateTime(campaign.stopAt)}) · {notSentCount(campaign)} not sent
+            </span>
+          ) : campaign.stopAt ? (
+            <span style={cut > 0 ? { color: color.warning.base } : undefined}>
+              ⏹ Stops at {formatDateTime(campaign.stopAt)}
+              {cut > 0 && ` · about ${cut} won't go out by then at this pace`}
+            </span>
+          ) : null}
+          <button style={link} onClick={open}>
+            {ended ? 'Move stop time to finish the rest…' : campaign.stopAt ? 'Change' : 'Set a stop time'}
+          </button>
+          {campaign.stopAt && !ended && <button style={link} disabled={busy} onClick={() => save(null)}>Clear</button>}
+        </div>
+      )}
+      {editing && (
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <span>Stop sending at</span>
+          <input
+            type="datetime-local"
+            value={value}
+            min={toLocalDateTime(Date.now())}
+            onChange={(e) => setValue(e.target.value)}
+            style={{ padding: '4px 6px', border: `1px solid ${color.border.control}`, borderRadius: 6, fontSize: 12 }}
+          />
+          <Button size="sm" disabled={busy || !parseLocalDateTime(value)} onClick={() => save(parseLocalDateTime(value) ?? null)}>
+            {ended ? 'Save (comes back paused)' : 'Save'}
+          </Button>
+          {ended && <Button size="sm" variant="secondary" disabled={busy} onClick={() => save(null)}>No stop time (comes back paused)</Button>}
+          <button style={link} onClick={() => setEditing(false)}>Cancel</button>
+        </div>
+      )}
+      {err && <div style={{ marginTop: 4, color: color.danger.base }}>{err}</div>}
     </div>
   );
 }
@@ -949,7 +1080,7 @@ export function ActiveCampaignsView({
     <div style={{ display: 'flex', flexDirection: 'column', gap: space.md, maxWidth: 720 }}>
       <QueueCard campaigns={campaigns} queue={queue} machines={machines} onChanged={onChanged} onViewHistory={onViewHistory} pace={pace} />
       {active.map((c) => (
-        <ActiveCampaignCard key={c.id} campaign={c} queue={queue} isNext={nextUp?.id === c.id} onChanged={onChanged} doneAt={estimate.byCampaign[c.id]} assumesResume={estimate.assumesResume} />
+        <ActiveCampaignCard key={c.id} campaign={c} queue={queue} isNext={nextUp?.id === c.id} onChanged={onChanged} doneAt={estimate.byCampaign[c.id]} assumesResume={estimate.assumesResume} cut={estimate.cutOff[c.id]} />
       ))}
     </div>
   );
@@ -1271,7 +1402,7 @@ export function QueueCard({ campaigns, queue, machines, onChanged, onViewHistory
   );
 }
 
-export function ActiveCampaignCard({ campaign, queue, isNext, onChanged, doneAt, assumesResume = false }: { campaign: Campaign; queue: QueueState; isNext: boolean; onChanged: () => void; doneAt?: number; assumesResume?: boolean }) {
+export function ActiveCampaignCard({ campaign, queue, isNext, onChanged, doneAt, assumesResume = false, cut = 0 }: { campaign: Campaign; queue: QueueState; isNext: boolean; onChanged: () => void; doneAt?: number; assumesResume?: boolean; cut?: number }) {
   const sum = summarize(campaign);
   const pausing = !!(queue.pausedForBatchUntil && queue.pausedForBatchUntil > Date.now());
 
@@ -1332,10 +1463,11 @@ export function ActiveCampaignCard({ campaign, queue, isNext, onChanged, doneAt,
           {campaign.status === 'paused'
             ? 'No finish estimate while this campaign is paused.'
             : doneAt
-              ? <>Finishes {etaText(doneAt, assumesResume)}{queue.mode === 'interleave' && ' · sharing the queue round-robin'}{queue.mode === 'sequential' && !isNext && ' · after the campaigns ahead of it'}</>
+              ? <>{cut > 0 ? 'Last send' : 'Finishes'} {etaText(doneAt, assumesResume)}{queue.mode === 'interleave' && ' · sharing the queue round-robin'}{queue.mode === 'sequential' && !isNext && ' · after the campaigns ahead of it'}</>
               : null}
         </div>
       )}
+      <StopAtControl campaign={campaign} onChanged={onChanged} cut={campaign.status === 'paused' ? 0 : cut} />
     </div>
   );
 }
@@ -1650,7 +1782,8 @@ export function CampaignHistoryCard({ campaign, onChanged, store, onViewProfile,
           <MessagePreview campaign={campaign} />
           <div style={{ fontSize: 12, color: color.text.muted, marginTop: 2 }}>
             Started {formatDateTime(campaign.startedAt || campaign.createdAt)}
-            {campaign.completedAt ? ` · finished ${formatDateTime(campaign.completedAt)}` : ''}
+            {campaign.completedAt ? ` · ${campaign.stoppedAtDeadline ? 'stopped' : 'finished'} ${formatDateTime(campaign.completedAt)}` : ''}
+            {campaign.stoppedAtDeadline && <span style={{ color: color.warning.base }}> · reached its stop time, {notSentCount(campaign)} not sent</span>}
           </div>
         </div>
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', fontSize: 12, color: color.text.secondary }}>
@@ -1666,7 +1799,7 @@ export function CampaignHistoryCard({ campaign, onChanged, store, onViewProfile,
               Archived
             </span>
           )}
-          <StatusBadge status={campaign.status} />
+          <StatusBadge status={campaign.status} stoppedAtDeadline={!!campaign.stoppedAtDeadline} />
         </div>
       </div>
 
@@ -1683,6 +1816,12 @@ export function CampaignHistoryCard({ campaign, onChanged, store, onViewProfile,
               {campaign.status === 'running' && <button onClick={() => control('PAUSE_CAMPAIGN')} style={{ background: color.surface.raised, color: color.warning.base, border: `1px solid ${color.warning.base}`, padding: '6px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>Pause</button>}
               {campaign.status === 'paused' && <button onClick={() => control('RESUME_CAMPAIGN')} style={{ background: color.success.base, color: color.surface.raised, border: 'none', padding: '6px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>Resume</button>}
               <button onClick={() => control('CANCEL_CAMPAIGN')} style={{ background: color.danger.subtle, color: color.danger.base, border: `1px solid ${color.danger.base}`, padding: '6px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>Cancel</button>
+            </div>
+          )}
+
+          {(isLive || campaign.stoppedAtDeadline) && (
+            <div style={{ marginTop: -6, marginBottom: 14 }}>
+              <StopAtControl campaign={campaign} onChanged={onChanged} />
             </div>
           )}
 

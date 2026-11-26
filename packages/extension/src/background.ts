@@ -90,6 +90,9 @@ import {
   postedUnconfirmed,
   afterReloadCheck,
   campaignWorkspace,
+  expireCampaign,
+  pastStopAt,
+  notSentCount,
   type CampaignConfig,
 } from './campaigns';
 import { readPace, paceToConfig, effectivePace } from './pace';
@@ -2392,6 +2395,30 @@ async function unmarkSending(campaignId: string, threadId: string): Promise<void
   await saveCampaigns(all);
 }
 
+// End every live campaign whose stop time has passed. runnableCampaigns already
+// refuses to pick one, so this is not what stops the sends — it is what makes
+// the campaign SAY it stopped (History, the queue count) instead of sitting
+// "running" with nothing it is allowed to do.
+function sweepExpired(all: Campaign[], now = Date.now()): boolean {
+  let changed = false;
+  for (const c of all) {
+    if (!expireCampaign(c, now)) continue;
+    changed = true;
+    const tally = summarize(c);
+    const notSent = notSentCount(c);
+    console.log(`[CRM] Campaign "${c.name}" reached its stop time — ${notSent} not sent`);
+    void dispatchWebhook('campaign.completed', {
+      campaign: { id: c.id, name: c.name, dryRun: c.dryRun, skipIfUnread: !!c.skipIfUnread },
+      total: tally.total,
+      sent: tally.sent,
+      failed: tally.errors,
+      stoppedAtDeadline: true,
+      notSent,
+    });
+  }
+  return changed;
+}
+
 async function processTick(): Promise<void> {
   if (processing) return;
   // A read-state scan is scrolling the sender window right now. Navigating it
@@ -2438,6 +2465,7 @@ async function processTick(): Promise<void> {
     if (q.pausedForBatchUntil) q.pausedForBatchUntil = undefined;
 
     const all = await loadCampaigns();
+    sweepExpired(all);
     sweepFinished(all);
 
     const pick = pickNext(all, q);
@@ -2804,6 +2832,9 @@ async function startCampaign(
   if (!input.template || !input.template.trim()) {
     return { success: false, error: 'Template message is empty.' };
   }
+  if (input.stopAt != null && !(typeof input.stopAt === 'number' && input.stopAt > Date.now())) {
+    return { success: false, error: 'The stop time has already passed — pick a later one, or leave it blank.' };
+  }
 
   let alreadyQueued = 0;
   if (input.skipAlreadyQueued) {
@@ -2855,6 +2886,9 @@ async function pauseCampaign(id: string): Promise<{ success: boolean }> {
 async function resumeCampaign(id: string): Promise<{ success: boolean; error?: string }> {
   const c = await getCampaign(id);
   if (!c) return { success: false, error: 'Campaign not found.' };
+  if (pastStopAt(c)) {
+    return { success: false, error: 'This campaign is past its stop time. Move the stop time later (or clear it) to resume.' };
+  }
   c.status = 'running';
   await upsertCampaign(c);
   await kickQueue();
@@ -2870,6 +2904,40 @@ async function cancelCampaign(id: string): Promise<{ success: boolean }> {
   c.pausedForBatchUntil = undefined;
   await upsertCampaign(c);
   await kickQueue();
+  return { success: true };
+}
+
+/**
+ * Set, move or clear a campaign's stop time (Campaign.stopAt).
+ *
+ * On a live campaign the new time has to be in the future — "stop now" is
+ * Cancel. On a campaign the stop time already ended, moving it later (or
+ * clearing it) brings the campaign back as PAUSED with the not-sent people
+ * still queued: the holiday list that ran out of day can be finished tomorrow,
+ * but only after an explicit Resume, same as a requeue.
+ */
+async function setCampaignStopAt(id: string, stopAt: number | null): Promise<{ success: boolean; error?: string }> {
+  const c = await getCampaign(id);
+  if (!c) return { success: false, error: 'That campaign no longer exists.' };
+  if (stopAt !== null && !Number.isFinite(stopAt)) {
+    return { success: false, error: 'That is not a valid time.' };
+  }
+  if (stopAt !== null && stopAt <= Date.now()) {
+    return { success: false, error: 'Pick a time in the future — to stop it now, use Cancel.' };
+  }
+  const live = c.status === 'running' || c.status === 'paused';
+  if (!live && !(c.status === 'cancelled' && c.stoppedAtDeadline)) {
+    return { success: false, error: 'This campaign has already finished.' };
+  }
+  if (stopAt === null) delete c.stopAt;
+  else c.stopAt = stopAt;
+  if (!live) {
+    c.status = 'paused';
+    c.stoppedAtDeadline = undefined;
+    c.completedAt = undefined;
+  }
+  await upsertCampaign(c);
+  if (c.status === 'running') await kickQueue();
   return { success: true };
 }
 
@@ -3035,6 +3103,19 @@ async function watchdog(): Promise<void> {
 
   const hb = await heartbeatIfSynced();
   await maybeSyncQueue(hb?.presence);
+
+  // Stop times are kept on the minute even when nothing else would wake the
+  // sender — the queue paused, a batch pause running, or the gap to the next
+  // send longer than the time left. Sender only, and never mid-send: that send
+  // is about to write its own outcome back over this list.
+  if (!processing && (await canSendFromThisMachine())) {
+    const list = await loadCampaigns();
+    if (sweepExpired(list)) {
+      mirrorQueueClock(list, await loadQueue());
+      await saveCampaigns(list);
+      pushQueueSoon();
+    }
+  }
 
   // A machine that has just inherited the queue shouldn't sit out the rest of
   // this pass waiting for a tick alarm the previous holder was going to fire.
@@ -3214,7 +3295,7 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
 const QUEUE_MUTATING = new Set([
   'START_CAMPAIGN', 'PAUSE_CAMPAIGN', 'RESUME_CAMPAIGN', 'CANCEL_CAMPAIGN',
   'PAUSE_QUEUE', 'RESUME_QUEUE', 'SET_QUEUE_MODE',
-  'REMOVE_CAMPAIGN_RECIPIENT', 'REQUEUE_CAMPAIGN_RECIPIENT',
+  'REMOVE_CAMPAIGN_RECIPIENT', 'REQUEUE_CAMPAIGN_RECIPIENT', 'SET_CAMPAIGN_STOP_AT',
 ]);
 
 chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
@@ -3533,6 +3614,11 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
         }
         case 'REQUEUE_CAMPAIGN_RECIPIENT': {
           sendResponse(await requeueCampaignRecipient(request.payload.campaignId, request.payload.threadId));
+          break;
+        }
+        case 'SET_CAMPAIGN_STOP_AT': {
+          const raw = request.payload?.stopAt;
+          sendResponse(await setCampaignStopAt(request.payload.campaignId, raw === null || raw === undefined ? null : Number(raw)));
           break;
         }
         case 'SET_CAMPAIGN_ARCHIVED': {
