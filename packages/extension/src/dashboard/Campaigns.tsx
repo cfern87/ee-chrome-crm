@@ -14,7 +14,7 @@ import {
   Campaign, CampaignRecipient, RecipientStatus, summarize, renderTemplate, DEFAULTS,
   FailedSend, failureKey,
   QueueState, QueueMode, activeCampaigns, queueDepth,
-  pendingRecipientIndex, runnableCampaigns,
+  pendingRecipientIndex, runnableCampaigns, estimateCompletion, createCampaign,
   campaignMatchesQuery, matchingRecipients, failedRecipients, failureReport,
 } from '../campaigns';
 import { pickVariation, countVariations, variationIssue, VARIATION_COUNT_CAP } from '../variations';
@@ -297,6 +297,26 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
 
   const selectedConvs = conversations.filter((c) => selected.has(c.id));
   const selectedWithUrl = selectedConvs.filter((c) => c.chatUrl);
+  // "If you start this now": the new campaign dropped into the live queue, so
+  // the estimate reflects what's already ahead of it and the queue's mode.
+  const composerEta = useMemo(() => {
+    if (selectedWithUrl.length === 0) return null;
+    const draftCampaign = {
+      ...createCampaign({
+        template: '',
+        recipients: selectedWithUrl.map((c) => ({ threadId: c.id, participantName: '' })),
+        config: {
+          minDelayMs: Math.round(minDelay * 60000), maxDelayMs: Math.round(maxDelay * 60000),
+          batchSize: Math.round(batchSize),
+          pauseMinMs: Math.round(pauseMin * 60000), pauseMaxMs: Math.round(pauseMax * 60000),
+        },
+      }),
+      id: '__composer_preview__',
+      startedAt: Date.now(),
+    };
+    const est = estimateCompletion(campaigns, queue, Date.now(), draftCampaign);
+    return etaText(est.byCampaign[draftCampaign.id], est.assumesResume);
+  }, [selectedWithUrl.length, minDelay, maxDelay, batchSize, pauseMin, pauseMax, campaigns, queue]);
   const selectedWithoutUrl = selectedConvs.filter((c) => !c.chatUrl);
   const selectedAlreadyQueued = selectedWithUrl.filter((c) => alreadyQueued.has(c.id));
 
@@ -576,6 +596,12 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
               ? 'Queuing…'
               : `${dryRun ? 'Queue dry run' : active.length > 0 ? 'Add to queue' : 'Start campaign'} → ${selectedWithUrl.length} recipient${selectedWithUrl.length !== 1 ? 's' : ''}`}
           </button>
+          {composerEta && (
+            <div style={{ marginTop: 6, fontSize: 12, color: color.text.muted, textAlign: 'center' }} title={ETA_HINT}>
+              Would finish {composerEta}
+              {active.length > 0 && ` · ${queue.mode === 'sequential' ? 'after the campaigns already queued' : 'interleaved with the campaigns already queued'}`}
+            </div>
+          )}
         </div>
       </div>
 
@@ -700,6 +726,33 @@ export function Countdown({ to }: { to?: number }) {
   const m = Math.floor(ms / 60000);
   const s = Math.floor((ms % 60000) / 1000);
   return <span>{m > 0 ? `${m}m ` : ''}{s}s</span>;
+}
+
+/** "3h 10m" / "45m" / "2d 4h" — a coarse length of time, for estimates. */
+export function formatSpan(ms: number): string {
+  const m = Math.max(1, Math.round(ms / 60000));
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h${m % 60 ? ` ${m % 60}m` : ''}`;
+  const d = Math.floor(h / 24);
+  return `${d}d${h % 24 ? ` ${h % 24}h` : ''}`;
+}
+
+/** "≈ 4:35 PM (in 3h 10m)", with the weekday/date when it isn't today. */
+export function formatEta(at: number, now = Date.now()): string {
+  const d = new Date(at);
+  const today = new Date(now);
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const sameDay = d.toDateString() === today.toDateString();
+  const tomorrow = new Date(now + 86_400_000).toDateString() === d.toDateString();
+  const day = sameDay ? '' : tomorrow ? 'tomorrow ' : d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }) + ' ';
+  return `≈ ${day}${time} (in ${formatSpan(at - now)})`;
+}
+
+/** One estimate line: wall-clock when sending, a duration when the queue is paused. */
+function etaText(at: number | undefined, assumesResume: boolean, now = Date.now()): string | null {
+  if (!at) return null;
+  return assumesResume ? `≈ ${formatSpan(at - now)} of sending once resumed` : formatEta(at, now);
 }
 
 export function OnlineDot({ online }: { online: boolean }) {
@@ -846,6 +899,8 @@ export function SendingFrom({ machines, onChanged }: { machines: MachineView | n
  * screen you went to in order to *write* a message was mostly taken up by the
  * status of messages already going out.
  */
+const ETA_HINT = 'Estimate: assumes every send succeeds and uses the middle of each pacing range, in the queue’s current order (Interleave or One at a time). Real sends are randomized, so expect some drift.';
+
 export function ActiveCampaignsView({
   campaigns, queue, machines, onChanged, onViewHistory, onCompose,
 }: {
@@ -858,6 +913,7 @@ export function ActiveCampaignsView({
 }) {
   const active = activeCampaigns(campaigns);
   const nextUp = runnableCampaigns(campaigns)[0] || null;
+  const estimate = estimateCompletion(campaigns, queue);
 
   if (active.length === 0) {
     return (
@@ -875,7 +931,7 @@ export function ActiveCampaignsView({
     <div style={{ display: 'flex', flexDirection: 'column', gap: space.md, maxWidth: 720 }}>
       <QueueCard campaigns={campaigns} queue={queue} machines={machines} onChanged={onChanged} onViewHistory={onViewHistory} />
       {active.map((c) => (
-        <ActiveCampaignCard key={c.id} campaign={c} queue={queue} isNext={nextUp?.id === c.id} onChanged={onChanged} />
+        <ActiveCampaignCard key={c.id} campaign={c} queue={queue} isNext={nextUp?.id === c.id} onChanged={onChanged} doneAt={estimate.byCampaign[c.id]} assumesResume={estimate.assumesResume} />
       ))}
     </div>
   );
@@ -1107,6 +1163,8 @@ export function QueueCard({ campaigns, queue, machines, onChanged, onViewHistory
         ?.recipients.find((r) => r.threadId === queue.inFlight!.threadId)
     : undefined;
   const stalled = awaitingSchedule(queue, campaigns);
+  const est = estimateCompletion(campaigns, queue);
+  const queueEta = etaText(est.queueDoneAt, est.assumesResume);
 
   const control = async (type: string, payload?: unknown) => {
     await sendBg({ type, payload });
@@ -1137,6 +1195,11 @@ export function QueueCard({ campaigns, queue, machines, onChanged, onViewHistory
           <div style={{ marginTop: 4, fontSize: 12, color: color.text.secondary }}>
             {depth.pending} message{depth.pending !== 1 ? 's' : ''} waiting across {depth.campaigns} campaign{depth.campaigns !== 1 ? 's' : ''}
           </div>
+          {queueEta && (
+            <div style={{ marginTop: 2, fontSize: 12, color: color.text.muted }} title={ETA_HINT}>
+              All done {queueEta}
+            </div>
+          )}
         </div>
         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
           {modeBtn('interleave', 'Interleave', 'Round-robin: every campaign makes progress, one message each per turn.')}
@@ -1189,7 +1252,7 @@ export function QueueCard({ campaigns, queue, machines, onChanged, onViewHistory
   );
 }
 
-export function ActiveCampaignCard({ campaign, queue, isNext, onChanged }: { campaign: Campaign; queue: QueueState; isNext: boolean; onChanged: () => void }) {
+export function ActiveCampaignCard({ campaign, queue, isNext, onChanged, doneAt, assumesResume = false }: { campaign: Campaign; queue: QueueState; isNext: boolean; onChanged: () => void; doneAt?: number; assumesResume?: boolean }) {
   const sum = summarize(campaign);
   const pausing = !!(queue.pausedForBatchUntil && queue.pausedForBatchUntil > Date.now());
 
@@ -1245,6 +1308,15 @@ export function ActiveCampaignCard({ campaign, queue, isNext, onChanged }: { cam
         <span>⏳ {sum.pending} pending</span>
         <span style={{ marginLeft: 'auto' }}>{timing()}</span>
       </div>
+      {sum.pending > 0 && (
+        <div style={{ marginTop: 4, fontSize: 12, color: color.text.muted }} title={ETA_HINT}>
+          {campaign.status === 'paused'
+            ? 'No finish estimate while this campaign is paused.'
+            : doneAt
+              ? <>Finishes {etaText(doneAt, assumesResume)}{queue.mode === 'interleave' && ' · sharing the queue round-robin'}{queue.mode === 'sequential' && !isNext && ' · after the campaigns ahead of it'}</>
+              : null}
+        </div>
+      )}
     </div>
   );
 }

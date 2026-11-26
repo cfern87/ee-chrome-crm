@@ -32,8 +32,13 @@ function applyGate(next) {
 
 applyGate(null);
 
-// Subtle build label in the account footer.
-try { $('popVersion').textContent = 'v' + chrome.runtime.getManifest().version; } catch (e) { /* cosmetic */ }
+// Subtle build label — in the account footer, and under the sign-in form so a
+// signed-out user can still say which build they're on.
+try {
+  const v = 'v' + chrome.runtime.getManifest().version;
+  $('popVersion').textContent = v;
+  $('gateVersion').textContent = v;
+} catch (e) { /* cosmetic */ }
 
 // ---- Launcher ------------------------------------------------------------
 

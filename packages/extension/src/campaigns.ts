@@ -842,6 +842,102 @@ export function queueDepth(all: Campaign[]): { pending: number; campaigns: numbe
   return { pending, campaigns };
 }
 
+// ---- Completion estimate ----
+//
+// Rough time a send itself takes — opening the thread, typing, confirming —
+// before the gap to the next one starts (background.ts schedules the delay
+// from when the send FINISHES, not from when it began).
+export const EST_SEND_MS = 30_000;
+
+export interface CompletionEstimate {
+  /** Per running campaign: when its last pending recipient should go out. */
+  byCampaign: Record<string, number>;
+  /** When the whole queue should be empty. */
+  queueDoneAt?: number;
+  /**
+   * The global queue is paused, so the times above assume sending resumes
+   * right now — they are "this long once resumed", not a wall-clock promise.
+   */
+  assumesResume: boolean;
+}
+
+/**
+ * When each running campaign should finish, given the queue's mode.
+ *
+ * Replays the real scheduler: the same pick order as pickNext (round-robin in
+ * 'interleave', oldest-first in 'sequential'), the gap of the campaign that
+ * just sent, and the shared batch counter — at the AVERAGE of every random
+ * range, so it is an estimate, not a schedule. Every pending send is assumed
+ * to succeed (errors don't count toward pacing, so failures only make the real
+ * thing faster). Paused campaigns don't send and get no estimate; a campaign
+ * that resumes later changes everyone's.
+ *
+ * `extra` is a not-yet-created campaign to include, for the composer's
+ * "if you start this now" preview.
+ */
+export function estimateCompletion(all: Campaign[], q: QueueState, now = Date.now(), extra?: Campaign): CompletionEstimate {
+  const list = extra ? [...all, extra] : all;
+  const queue = runnableCampaigns(list);
+  const out: CompletionEstimate = { byCampaign: {}, assumesResume: q.paused };
+  if (queue.length === 0) return out;
+
+  const remaining = new Map<string, number>();
+  for (const c of queue) {
+    remaining.set(c.id, c.recipients.slice(Math.max(0, c.cursor)).filter((r) => r.status === 'pending' || r.status === 'sending').length);
+  }
+
+  const mean = (a: number, b: number) => (a + b) / 2;
+  let t = now;
+  if (!q.paused && !q.inFlight) t = Math.max(t, q.pausedForBatchUntil || 0, q.nextSendAt || 0);
+  let sent = q.sentSinceBatchPause || 0;
+  let target = q.currentBatchTarget || DEFAULTS.batchSize;
+  let last = q.lastCampaignId;
+  // A send already in flight is the next one out, whatever the cursor says.
+  let forced = !q.paused && q.inFlight && remaining.has(q.inFlight.campaignId) ? q.inFlight.campaignId : undefined;
+  if (forced && q.inFlight) t = Math.max(now, q.inFlight.startedAt + EST_SEND_MS) - EST_SEND_MS;
+
+  let left = [...remaining.values()].reduce((a, b) => a + b, 0);
+  while (left > 0) {
+    const live = queue.filter((c) => (remaining.get(c.id) || 0) > 0);
+    let pick: Campaign;
+    if (forced) {
+      pick = live.find((c) => c.id === forced) || live[0];
+      forced = undefined;
+    } else if (q.mode === 'sequential') {
+      pick = live[0];
+    } else {
+      const at = last ? live.findIndex((c) => c.id === last) : -1;
+      // `last` may already be drained: fall forward to whoever was after it in
+      // the full start order, as the real round-robin does.
+      if (at === -1 && last) {
+        const fullAt = queue.findIndex((c) => c.id === last);
+        pick = queue.slice(fullAt + 1).find((c) => (remaining.get(c.id) || 0) > 0) || live[0];
+      } else {
+        pick = live[(at + 1) % live.length];
+      }
+    }
+
+    t += EST_SEND_MS;
+    remaining.set(pick.id, (remaining.get(pick.id) || 0) - 1);
+    left--;
+    last = pick.id;
+    sent++;
+    if ((remaining.get(pick.id) || 0) === 0) out.byCampaign[pick.id] = t;
+    if (left === 0) break;
+
+    const cfg = pick.config;
+    if (sent >= target) {
+      t += mean(cfg.pauseMinMs, cfg.pauseMaxMs);
+      sent = 0;
+      target = Math.max(1, cfg.batchSize);
+    } else {
+      t += mean(cfg.minDelayMs, cfg.maxDelayMs);
+    }
+  }
+  out.queueDoneAt = t;
+  return out;
+}
+
 // Recipients that are already waiting to be messaged by a live campaign, keyed
 // by threadId → the campaigns queuing them. With several groups in flight at
 // once it's easy to include the same person twice without noticing, so the
