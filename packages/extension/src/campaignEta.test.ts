@@ -64,8 +64,14 @@ describe('estimateCompletion', () => {
 
   it('includes a not-yet-created campaign behind the live ones', () => {
     const draft = camp('draft', 2, NOW);
-    const est = estimateCompletion([camp('a', 2, 1)], queue({ mode: 'sequential' }), NOW, draft);
+    const est = estimateCompletion([camp('a', 2, 1)], queue({ mode: 'sequential' }), NOW, { extra: draft });
     expect(est.byCampaign.draft).toBe(NOW + 4 * EST_SEND_MS + 3 * GAP);
+  });
+
+  it('uses the given pace instead of each campaign stored config', () => {
+    const settings = { minDelayMs: 5 * GAP, maxDelayMs: 5 * GAP, batchSize: 100, batchJitter: 0, pauseMinMs: 0, pauseMaxMs: 0 };
+    const est = estimateCompletion([camp('a', 3, 1)], queue(), NOW, { paceFor: () => settings });
+    expect(est.byCampaign.a).toBe(NOW + 3 * EST_SEND_MS + 2 * 5 * GAP);
   });
 
   it('only counts recipients still waiting', () => {

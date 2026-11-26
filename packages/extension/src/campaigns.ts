@@ -861,21 +861,29 @@ export interface CompletionEstimate {
   assumesResume: boolean;
 }
 
+export interface EstimateOptions {
+  /** A not-yet-created campaign to include (the composer's "if you start this now"). */
+  extra?: Campaign;
+  /**
+   * The pace to assume for a campaign. The dashboard passes the Sending pace
+   * from Settings here; without it each campaign's own stored config is used.
+   */
+  paceFor?: (c: Campaign) => CampaignConfig;
+}
+
 /**
  * When each running campaign should finish, given the queue's mode.
  *
  * Replays the real scheduler: the same pick order as pickNext (round-robin in
  * 'interleave', oldest-first in 'sequential'), the gap of the campaign that
- * just sent, and the shared batch counter — at the AVERAGE of every random
+ * just sent (its pace — see EstimateOptions.paceFor), and the shared batch counter — at the AVERAGE of every random
  * range, so it is an estimate, not a schedule. Every pending send is assumed
  * to succeed (errors don't count toward pacing, so failures only make the real
  * thing faster). Paused campaigns don't send and get no estimate; a campaign
  * that resumes later changes everyone's.
- *
- * `extra` is a not-yet-created campaign to include, for the composer's
- * "if you start this now" preview.
  */
-export function estimateCompletion(all: Campaign[], q: QueueState, now = Date.now(), extra?: Campaign): CompletionEstimate {
+export function estimateCompletion(all: Campaign[], q: QueueState, now = Date.now(), opts: EstimateOptions = {}): CompletionEstimate {
+  const { extra, paceFor = (c: Campaign) => c.config } = opts;
   const list = extra ? [...all, extra] : all;
   const queue = runnableCampaigns(list);
   const out: CompletionEstimate = { byCampaign: {}, assumesResume: q.paused };
@@ -890,7 +898,7 @@ export function estimateCompletion(all: Campaign[], q: QueueState, now = Date.no
   let t = now;
   if (!q.paused && !q.inFlight) t = Math.max(t, q.pausedForBatchUntil || 0, q.nextSendAt || 0);
   let sent = q.sentSinceBatchPause || 0;
-  let target = q.currentBatchTarget || DEFAULTS.batchSize;
+  let target = q.currentBatchTarget || paceFor(queue[0]).batchSize || DEFAULTS.batchSize;
   let last = q.lastCampaignId;
   // A send already in flight is the next one out, whatever the cursor says.
   let forced = !q.paused && q.inFlight && remaining.has(q.inFlight.campaignId) ? q.inFlight.campaignId : undefined;
@@ -925,7 +933,7 @@ export function estimateCompletion(all: Campaign[], q: QueueState, now = Date.no
     if ((remaining.get(pick.id) || 0) === 0) out.byCampaign[pick.id] = t;
     if (left === 0) break;
 
-    const cfg = pick.config;
+    const cfg = paceFor(pick);
     if (sent >= target) {
       t += mean(cfg.pauseMinMs, cfg.pauseMaxMs);
       sent = 0;

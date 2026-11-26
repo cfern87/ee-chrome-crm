@@ -11,7 +11,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { Store, Tag, TagGroup, SyncUsage } from '../storage';
 import { DRIVE_SYNC_ALARM } from '../storage';
 import { isSignedIn } from '../license';
-import { DEFAULTS } from '../campaigns';
+import { DEFAULTS, type CampaignConfig } from '../campaigns';
 import type { DeviceOverview } from '../devices';
 import type { SyncStatusView, SendHoldReason } from '../syncHealth';
 import { PRODUCT_NAME } from '../product';
@@ -276,6 +276,18 @@ export function readPace(store: Store): SendingPace {
     batchSize: num(raw?.batchSize, DEFAULT_PACE.batchSize),
     pauseMin: num(raw?.pauseMin, DEFAULT_PACE.pauseMin),
     pauseMax: num(raw?.pauseMax, DEFAULT_PACE.pauseMax),
+  };
+}
+
+/** A Settings/composer pace (minutes) as the campaign config the sender uses (ms). */
+export function paceToConfig(p: SendingPace): CampaignConfig {
+  return {
+    minDelayMs: Math.round(p.minDelay * 60000),
+    maxDelayMs: Math.round(p.maxDelay * 60000),
+    batchSize: Math.round(p.batchSize),
+    batchJitter: DEFAULTS.batchJitter,
+    pauseMinMs: Math.round(p.pauseMin * 60000),
+    pauseMaxMs: Math.round(p.pauseMax * 60000),
   };
 }
 

@@ -28,7 +28,7 @@ import {
 } from '../ui/primitives';
 import {
   MachineView, describeHold, sendBg, previewTags, formatRelativeTime, formatDateTime,
-  minutes, describePace, readPace, ProfileUrlEditor, CopyButton, type SendingPace,
+  minutes, describePace, readPace, paceToConfig, ProfileUrlEditor, CopyButton, type SendingPace,
 } from './shared';
 import { bucketTags, showsGroupLabels } from '../tagGrouping';
 import { useSearchTagGrouping } from './SearchBuilder';
@@ -301,22 +301,31 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
   // the estimate reflects what's already ahead of it and the queue's mode.
   const composerEta = useMemo(() => {
     if (selectedWithUrl.length === 0) return null;
+    // Campaigns already queued are estimated at the Settings pace; the one
+    // being drafted at the pace shown in this composer (which IS the Settings
+    // pace unless it has been overridden for this campaign).
+    const draftCfg = paceToConfig({ minDelay, maxDelay, batchSize, pauseMin, pauseMax });
+    const settingsCfg = paceToConfig(pace);
     const draftCampaign = {
       ...createCampaign({
         template: '',
         recipients: selectedWithUrl.map((c) => ({ threadId: c.id, participantName: '' })),
-        config: {
-          minDelayMs: Math.round(minDelay * 60000), maxDelayMs: Math.round(maxDelay * 60000),
-          batchSize: Math.round(batchSize),
-          pauseMinMs: Math.round(pauseMin * 60000), pauseMaxMs: Math.round(pauseMax * 60000),
-        },
+        config: draftCfg,
       }),
       id: '__composer_preview__',
       startedAt: Date.now(),
     };
-    const est = estimateCompletion(campaigns, queue, Date.now(), draftCampaign);
+    const est = estimateCompletion(campaigns, queue, Date.now(), {
+      extra: draftCampaign,
+      paceFor: (c) => (c.id === draftCampaign.id ? draftCfg : settingsCfg),
+    });
     return etaText(est.byCampaign[draftCampaign.id], est.assumesResume);
-  }, [selectedWithUrl.length, minDelay, maxDelay, batchSize, pauseMin, pauseMax, campaigns, queue]);
+  }, [selectedWithUrl.length, minDelay, maxDelay, batchSize, pauseMin, pauseMax, pace, campaigns, queue]);
+  // The same Settings-pace estimate for the inline queue above the composer.
+  const liveEstimate = useMemo(() => {
+    const cfg = paceToConfig(pace);
+    return estimateCompletion(campaigns, queue, Date.now(), { paceFor: () => cfg });
+  }, [pace, campaigns, queue]);
   const selectedWithoutUrl = selectedConvs.filter((c) => !c.chatUrl);
   const selectedAlreadyQueued = selectedWithUrl.filter((c) => alreadyQueued.has(c.id));
 
@@ -408,7 +417,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
             since it changes what the Start button does. */}
         {showQueue && active.length > 0 && (
           <div style={{ marginBottom: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <QueueCard campaigns={campaigns} queue={queue} machines={machines} onChanged={onChanged} onViewHistory={onViewHistory} />
+            <QueueCard campaigns={campaigns} queue={queue} machines={machines} onChanged={onChanged} onViewHistory={onViewHistory} pace={pace} />
             {active.map((c) => (
               <ActiveCampaignCard
                 key={c.id}
@@ -416,6 +425,8 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
                 queue={queue}
                 isNext={nextUp?.id === c.id}
                 onChanged={onChanged}
+                doneAt={liveEstimate.byCampaign[c.id]}
+                assumesResume={liveEstimate.assumesResume}
               />
             ))}
           </div>
@@ -899,13 +910,15 @@ export function SendingFrom({ machines, onChanged }: { machines: MachineView | n
  * screen you went to in order to *write* a message was mostly taken up by the
  * status of messages already going out.
  */
-const ETA_HINT = 'Estimate: assumes every send succeeds and uses the middle of each pacing range, in the queue’s current order (Interleave or One at a time). Real sends are randomized, so expect some drift.';
+const ETA_HINT = 'Estimate at your Sending pace in Settings: assumes every send succeeds and uses the middle of each pacing range, in the queue’s current order (Interleave or One at a time). Real sends are randomized, so expect some drift.';
 
 export function ActiveCampaignsView({
-  campaigns, queue, machines, onChanged, onViewHistory, onCompose,
+  campaigns, queue, machines, onChanged, onViewHistory, onCompose, pace,
 }: {
   campaigns: Campaign[];
   queue: QueueState;
+  /** Settings → Sending pace; the finish estimates are worked out at it. */
+  pace?: SendingPace;
   machines: MachineView | null;
   onChanged: () => void;
   onViewHistory: () => void;
@@ -913,7 +926,8 @@ export function ActiveCampaignsView({
 }) {
   const active = activeCampaigns(campaigns);
   const nextUp = runnableCampaigns(campaigns)[0] || null;
-  const estimate = estimateCompletion(campaigns, queue);
+  const paceCfg = pace ? paceToConfig(pace) : undefined;
+  const estimate = estimateCompletion(campaigns, queue, Date.now(), paceCfg ? { paceFor: () => paceCfg } : {});
 
   if (active.length === 0) {
     return (
@@ -929,7 +943,7 @@ export function ActiveCampaignsView({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: space.md, maxWidth: 720 }}>
-      <QueueCard campaigns={campaigns} queue={queue} machines={machines} onChanged={onChanged} onViewHistory={onViewHistory} />
+      <QueueCard campaigns={campaigns} queue={queue} machines={machines} onChanged={onChanged} onViewHistory={onViewHistory} pace={pace} />
       {active.map((c) => (
         <ActiveCampaignCard key={c.id} campaign={c} queue={queue} isNext={nextUp?.id === c.id} onChanged={onChanged} doneAt={estimate.byCampaign[c.id]} assumesResume={estimate.assumesResume} />
       ))}
@@ -1155,7 +1169,7 @@ export function QueuePreview({ campaigns, queue, onOpen }: { campaigns: Campaign
 // feeding it. This is where the global controls live, because pausing "the
 // sending" and pausing "this campaign" are genuinely different actions and
 // conflating them is how you accidentally stop the wrong thing.
-export function QueueCard({ campaigns, queue, machines, onChanged, onViewHistory }: { campaigns: Campaign[]; queue: QueueState; machines: MachineView | null; onChanged: () => void; onViewHistory: () => void }) {
+export function QueueCard({ campaigns, queue, machines, onChanged, onViewHistory, pace }: { campaigns: Campaign[]; queue: QueueState; machines: MachineView | null; onChanged: () => void; onViewHistory: () => void; pace?: SendingPace }) {
   const depth = queueDepth(campaigns);
   const pausing = !!(queue.pausedForBatchUntil && queue.pausedForBatchUntil > Date.now());
   const inFlight = queue.inFlight
@@ -1163,7 +1177,8 @@ export function QueueCard({ campaigns, queue, machines, onChanged, onViewHistory
         ?.recipients.find((r) => r.threadId === queue.inFlight!.threadId)
     : undefined;
   const stalled = awaitingSchedule(queue, campaigns);
-  const est = estimateCompletion(campaigns, queue);
+  const paceCfg = pace ? paceToConfig(pace) : undefined;
+  const est = estimateCompletion(campaigns, queue, Date.now(), paceCfg ? { paceFor: () => paceCfg } : {});
   const queueEta = etaText(est.queueDoneAt, est.assumesResume);
 
   const control = async (type: string, payload?: unknown) => {

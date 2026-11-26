@@ -2742,6 +2742,7 @@ export default function DashboardApp() {
               <ActiveCampaignsView
                 campaigns={campaigns}
                 queue={queue}
+                pace={readPace(store)}
                 machines={machines}
                 onChanged={refreshCampaigns}
                 onViewHistory={() => setCampaignView('past')}
