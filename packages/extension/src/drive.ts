@@ -525,6 +525,11 @@ async function invalidateToken(token: string): Promise<void> {
 
 const MAX_TRANSIENT_RETRIES = 3;
 
+// Until the response headers arrive. Writes carry the whole store, so they get
+// longer; a read that has not even started answering by then is stalled.
+const DRIVE_READ_TIMEOUT_MS = 12_000;
+const DRIVE_WRITE_TIMEOUT_MS = 45_000;
+
 function backoffMs(attempt: number): number {
   // 0.5s, 1s, 2s, plus jitter so several machines that hit the same rate limit
   // don't march back in lockstep.
@@ -585,10 +590,14 @@ async function driveFetch(
 
     let res: Response;
     try {
-      res = await fetch(url, {
+      // Bounded: without a limit, a connection that stalls (rather than fails)
+      // held every caller — the dashboard's first paint included — for as long
+      // as the browser cared to wait, often minutes. A timeout lands in the
+      // network-error branch below like any other unreachable Drive.
+      res = await fetchWithTimeout(url, {
         ...init,
         headers: { ...(init.headers || {}), Authorization: `Bearer ${token}` },
-      });
+      }, init.body ? DRIVE_WRITE_TIMEOUT_MS : DRIVE_READ_TIMEOUT_MS);
     } catch (e) {
       const err = new DriveError(`Drive unreachable: ${String(e)}`, 0, 'network');
       if (idempotent && transient < MAX_TRANSIENT_RETRIES) { await sleep(backoffMs(transient++)); continue; }
@@ -630,7 +639,60 @@ async function driveFetch(
 // otherwise cost an extra "list" round trip. File ids are stable for the life of
 // the file, so remember them per name; a 404 clears the entry and the next call
 // re-discovers (or re-creates) the file.
+//
+// The Map alone was lost every time the service worker slept (about 30s idle),
+// so the first read after a wake — typically a popup open — paid for a list
+// call before the download. chrome.storage.session survives worker restarts for
+// the rest of the browser session, so the ids are mirrored there.
 const fileIdCache = new Map<string, string>();
+const FILE_ID_SESSION_KEY = 'crm_drive_file_ids';
+let fileIdsHydrated: Promise<void> | null = null;
+
+function sessionArea(): chrome.storage.StorageArea | null {
+  try { return typeof chrome !== 'undefined' && chrome.storage?.session ? chrome.storage.session : null; }
+  catch { return null; }
+}
+
+function hydrateFileIds(): Promise<void> {
+  if (fileIdsHydrated) return fileIdsHydrated;
+  fileIdsHydrated = (async () => {
+    const area = sessionArea();
+    if (!area) return;
+    try {
+      const got = await area.get(FILE_ID_SESSION_KEY);
+      const ids = got?.[FILE_ID_SESSION_KEY] as Record<string, string> | undefined;
+      if (ids && typeof ids === 'object') {
+        for (const [k, v] of Object.entries(ids)) {
+          if (typeof v === 'string' && !fileIdCache.has(k)) fileIdCache.set(k, v);
+        }
+      }
+    } catch { /* session storage unavailable — the Map still works */ }
+  })();
+  return fileIdsHydrated;
+}
+
+function persistFileIds(): void {
+  const area = sessionArea();
+  if (!area) return;
+  try { void area.set({ [FILE_ID_SESSION_KEY]: Object.fromEntries(fileIdCache) }).catch(() => {}); }
+  catch { /* cosmetic: costs one extra list call after the next wake */ }
+}
+
+async function cachedFileId(name: string): Promise<string | undefined> {
+  await hydrateFileIds();
+  return fileIdCache.get(name);
+}
+
+function rememberFileId(name: string, id: string): void {
+  if (fileIdCache.get(name) === id) return;
+  fileIdCache.set(name, id);
+  persistFileIds();
+}
+
+function forgetFileId(name: string): void {
+  if (!fileIdCache.delete(name)) return;
+  persistFileIds();
+}
 
 async function findFile(name: string, interactive: boolean): Promise<DriveFileMeta | null> {
   const params = new URLSearchParams({
@@ -643,8 +705,8 @@ async function findFile(name: string, interactive: boolean): Promise<DriveFileMe
   if (!res.ok) throw new Error(`Drive list failed (${res.status}): ${await safeText(res)}`);
   const data = (await res.json()) as { files?: DriveFileMeta[] };
   const f = data.files?.[0];
-  if (!f) { fileIdCache.delete(name); return null; }
-  fileIdCache.set(name, f.id);
+  if (!f) { forgetFileId(name); return null; }
+  rememberFileId(name, f.id);
   return { id: f.id, modifiedTime: f.modifiedTime, size: f.size ? Number(f.size) : undefined };
 }
 
@@ -669,12 +731,12 @@ export interface DriveDoc<T> {
  * lookup if that id has gone stale.
  */
 export async function readJsonDoc<T>(name: string, interactive = false): Promise<DriveDoc<T> | null> {
-  const cachedId = fileIdCache.get(name);
+  const cachedId = await cachedFileId(name);
   if (cachedId) {
     const res = await driveFetch(`${DRIVE_API}/files/${cachedId}?alt=media`, { method: 'GET' }, interactive);
     if (res.ok) return { data: await parseJson<T>(res, name), file: { id: cachedId } };
     if (res.status !== 404) throw new Error(`Drive read failed (${res.status}): ${await safeText(res)}`);
-    fileIdCache.delete(name); // deleted elsewhere — fall through and re-discover
+    forgetFileId(name); // deleted elsewhere — fall through and re-discover
   }
 
   const meta = await findFile(name, interactive);
@@ -693,7 +755,7 @@ async function parseJson<T>(res: Response, name: string): Promise<T> {
 /** Write (creating if needed) one JSON document in the app-data folder. */
 export async function writeJsonDoc(name: string, data: unknown, interactive = false): Promise<DriveFileMeta> {
   const body = JSON.stringify(data);
-  const id = fileIdCache.get(name) || (await findFile(name, interactive))?.id;
+  const id = (await cachedFileId(name)) || (await findFile(name, interactive))?.id;
 
   let res: Response;
   if (id) {
@@ -704,7 +766,7 @@ export async function writeJsonDoc(name: string, data: unknown, interactive = fa
       interactive,
     );
     if (res.status === 404) {
-      fileIdCache.delete(name);
+      forgetFileId(name);
       return writeJsonDoc(name, data, interactive); // recreate it
     }
   } else {
@@ -733,7 +795,7 @@ export async function writeJsonDoc(name: string, data: unknown, interactive = fa
 
   if (!res.ok) throw new Error(`Drive write failed (${res.status}): ${await safeText(res)}`);
   const f = (await res.json()) as DriveFileMeta;
-  fileIdCache.set(name, f.id);
+  rememberFileId(name, f.id);
   return { id: f.id, modifiedTime: f.modifiedTime, size: f.size ? Number(f.size) : undefined };
 }
 

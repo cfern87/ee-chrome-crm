@@ -39,6 +39,8 @@ const ENTITLEMENT_TTL_MS = 6 * 60 * 60 * 1000; // 6h
 // long so a flaky connection doesn't lock a paying customer out mid-session.
 const ENTITLEMENT_GRACE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const TOKEN_SKEW_MS = 60_000;
+const ENTITLEMENT_TIMEOUT_MS = 6_000;
+const AUTH_TIMEOUT_MS = 10_000;
 
 export interface AccountSession {
   accessToken: string;
@@ -137,6 +139,7 @@ async function authFetch(path: string, body: unknown): Promise<TokenResponse> {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', apikey: SUPABASE_ANON_KEY },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
   });
   const json = (await res.json().catch(() => ({}))) as TokenResponse;
   if (!res.ok) {
@@ -207,15 +210,23 @@ export function getCachedEntitlement(): Promise<Entitlement | null> {
 export async function refreshEntitlement(): Promise<Entitlement> {
   const token = await getAccessToken();
   if (!token) {
+    // Still signed in means the token REFRESH failed (offline, timed out) —
+    // not that the account is gone. Throw so getEntitlement serves the cached
+    // plan, instead of caching Free and locking a paying user out until the
+    // next hourly check.
+    if (await getStoredSession()) throw new Error('Could not refresh the account token.');
     const out = { ...FREE_ENTITLEMENT, checkedAt: Date.now() };
     await localSet(ENTITLEMENT_KEY, out);
     return out;
   }
 
   const session = await getStoredSession();
+  // Bounded so a slow platform can't hold the popup or the dashboard: a
+  // timeout throws, and getEntitlement then serves the cached plan (stale).
   const res = await fetch(`${PLATFORM_URL}/api/public/entitlement`, {
     method: 'GET',
     headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(ENTITLEMENT_TIMEOUT_MS),
   });
 
   if (res.status === 401) {

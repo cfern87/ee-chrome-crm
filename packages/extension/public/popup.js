@@ -12,6 +12,10 @@
 // Hardcoded because popup.js is a plain script and cannot import the module —
 // keep these in step with license.ts.
 const SESSION_KEY = 'crm_account_session';
+// The personal store's local cache and the active-workspace pointer, from
+// storage.ts (STORAGE_KEY) and team.ts (ACTIVE_WORKSPACE_KEY) — same reason.
+const STORE_CACHE_KEY = 'facebook_crm_store';
+const ACTIVE_WORKSPACE_KEY = 'crm_active_workspace';
 const PLATFORM_URL = 'https://notanothersocialcrm.com';
 
 /** null = not yet known, so neither the gate nor the app flashes up first. */
@@ -60,9 +64,13 @@ function send(msg, cb) {
   }
 }
 
-function renderStatus() {
+function renderContactCount() {
   const contacts = store && store.conversations ? Object.keys(store.conversations).length : 0;
   $('statContacts').textContent = String(contacts);
+}
+
+function renderStatus() {
+  renderContactCount();
 
   // Counted by the background worker, which can use the real helpers from
   // campaigns.ts. Doing it here meant two different definitions of "queued"
@@ -446,6 +454,56 @@ function loadStoreThen(cb) {
   });
 }
 
+function renderAll() {
+  renderStatus();
+  renderPinned();
+  renderResults($('quickSearch').value);
+}
+
+/**
+ * First paint, straight from chrome.storage.local — no worker, no network.
+ *
+ * The popup used to wait for GET_ACCOUNT (which can wake a sleeping worker and
+ * re-check the plan online) and only THEN ask for the store (which, in Drive
+ * mode, is a Drive round trip whenever the worker has just woken). Both answers
+ * can be read locally well enough to draw: whether a session exists, and the
+ * store as this machine last saved it. The worker's answers replace them as
+ * they arrive.
+ *
+ * Personal workspace only: a team's local copy still needs the per-member chat
+ * links applied (storage.ts withMemberChatUrls), so it waits for the worker.
+ */
+function bootFromLocal() {
+  let done = false;
+  const fallback = () => { if (!done) { done = true; loadAccount(); } };
+  try {
+    chrome.storage.local.get([SESSION_KEY, ACTIVE_WORKSPACE_KEY, STORE_CACHE_KEY], (r) => {
+      if (done) return;
+      done = true;
+      if (chrome.runtime.lastError || !r) { loadAccount(); return; }
+      const isIn = !!r[SESSION_KEY];
+      applyGate(isIn);
+      if (isIn) {
+        const ws = r[ACTIVE_WORKSPACE_KEY] || 'personal';
+        const cached = r[STORE_CACHE_KEY];
+        if (ws === 'personal' && cached && cached.conversations && !store) {
+          store = cached;
+          renderContactCount();
+          renderPinned();
+          renderResults($('quickSearch').value);
+        }
+        $('statSync').textContent = 'Syncing…';
+        // In parallel with GET_ACCOUNT below, not after it.
+        loadStoreThen(renderAll);
+      }
+      // Plan details, and the authoritative answer to "signed in?".
+      loadAccount();
+    });
+  } catch (e) {
+    fallback();
+  }
+}
+
 function loadAccount() {
   send({ type: 'GET_ACCOUNT' }, (info) => {
     if (!info) return;
@@ -456,9 +514,7 @@ function loadAccount() {
     const was = signedIn;
     applyGate(isIn);
 
-    if (isIn && was !== true) {
-      loadStoreThen(() => { renderStatus(); renderPinned(); renderResults($('quickSearch').value); });
-    }
+    if (isIn && was !== true) loadStoreThen(renderAll);
   });
 }
 
@@ -549,13 +605,13 @@ $('workspaceSelect').addEventListener('change', (e) => {
       show(hint, true);
     }
     loadWorkspaces();
-    loadStoreThen(() => { renderStatus(); renderPinned(); renderResults($('quickSearch').value); });
+    loadStoreThen(renderAll);
   });
 });
 
 // ---- Wiring --------------------------------------------------------------
 
-loadAccount();
+bootFromLocal();
 loadWorkspaces();
 
 // Signed in or out elsewhere (the website's hand-off, another surface).

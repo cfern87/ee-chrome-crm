@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { Store, Conversation, Tag, TagGroup, CustomFieldDef, CustomFieldType, loadStore, saveStore, SaveResult, EMPTY_STORE, getSyncUsage, SyncUsage, forcePullFromSync, forcePushToSync, isDriveEnabled, setDriveEnabled, removeTagsFrom, lastTaggedAt, getDriveSyncInfo, DriveSyncInfo, DRIVE_SYNC_ALARM, DRIVE_SYNC_PERIOD_MINUTES, isStoreChangeKey, isCrmSyncKey, touchDef, tagGroupMode, TagGroupMode } from '../storage';
+import { Store, Conversation, Tag, TagGroup, CustomFieldDef, CustomFieldType, loadStore, peekStore, saveStore, SaveResult, EMPTY_STORE, getSyncUsage, SyncUsage, forcePullFromSync, forcePushToSync, isDriveEnabled, setDriveEnabled, removeTagsFrom, lastTaggedAt, getDriveSyncInfo, DriveSyncInfo, DRIVE_SYNC_ALARM, DRIVE_SYNC_PERIOD_MINUTES, isStoreChangeKey, isCrmSyncKey, touchDef, tagGroupMode, TagGroupMode } from '../storage';
 import { getEntitlement, PLATFORM_URL, FREE_CONTACT_LIMIT, isSignedIn, SESSION_KEY, EXTENSION_AUTH_PATH, type Entitlement } from '../license';
 
 import {
@@ -28,7 +28,7 @@ import { notePendingEdits, overlayPendingEdits, type PendingEdits } from './pend
 import { stageEditsFor, isNoOpStageEdit, type FunnelView } from '../funnel';
 import { isDriveConfigured, getDriveStatus, getDriveAuthState, connectDrive, disconnectDrive, getAuthRedirectUri, readStore as driveReadStore, writeStore as driveWriteStore, DriveStatus, DriveAuthState } from '../drive';
 import { isOnline as isDeviceOnline, LEASE_TTL_MS, type DeviceInfo, type DeviceOverview } from '../devices';
-import { isDisconnected, type SyncStatusView, type SendHoldReason } from '../syncHealth';
+import { isDisconnected, getSyncHealth, type SyncStatusView, type SendHoldReason } from '../syncHealth';
 import { AppShell, type NavItem } from '../ui/AppShell';
 import { WorkspaceSwitcher, WorkspaceNoticeBanner } from './TeamSettings';
 import {
@@ -344,6 +344,11 @@ export default function DashboardApp() {
   // the literal '#065fd4' and no other colour could be picked.
   const [newGroupColor, setNewGroupColor] = useState<string>(color.accent.base);
   const [loading, setLoading] = useState(true);
+  // The first paint may be this machine's cached copy while the real (Drive /
+  // team) load is still on its way: 'syncing' until it lands, 'offline' when it
+  // came back without reaching Drive.
+  const [storeSync, setStoreSync] = useState<'idle' | 'syncing' | 'offline'>('idle');
+  const realStoreLoadedRef = useRef(false);
   // The tag filter is a set, not a choice. "Everyone tagged Warm Lead AND
   // Houston" and "anyone tagged Warm Lead OR Referral" are both ordinary
   // questions, and answering either used to mean building an advanced query.
@@ -600,9 +605,39 @@ export default function DashboardApp() {
     // So every read takes a ticket, and a read whose ticket has been superseded
     // — by a newer read, or by a local write — throws its result away.
     const seq = ++storeSeqRef.current;
-    const s = await loadStore(fresh ? { maxAgeMs: 0 } : {});
+    let s: Store;
+    try {
+      s = await loadStore(fresh ? { maxAgeMs: 0 } : {});
+    } catch (e) {
+      // Never leave the page on "Loading..." because one read failed: show
+      // whatever is already on screen (the cached first paint, or empty) and
+      // let the next refresh try again.
+      console.warn('[CRM] store load failed:', e);
+      setLoading(false);
+      setStoreSync((cur) => (cur === 'syncing' ? 'offline' : cur));
+      return;
+    }
+    realStoreLoadedRef.current = true;
     setLoading(false);
+    // The first real load settles the "Syncing…" pill. Drive mode serves the
+    // local copy when Drive can't be reached, so say so rather than imply the
+    // screen is current.
+    // Team workspaces never touch Drive, so only the personal one can be "offline".
+    const personal = !s.workspace || s.workspace === 'personal';
+    setStoreSync((cur) => {
+      if (cur !== 'syncing') return cur;
+      if (!personal) return 'idle';
+      void Promise.all([getSyncHealth(), isDriveEnabled()])
+        .then(([h, on]) => setStoreSync(on && !h.ok ? 'offline' : 'idle'))
+        .catch(() => setStoreSync('idle'));
+      return cur;
+    });
     if (seq !== storeSeqRef.current) return; // superseded while in flight
+    applyLoaded(s);
+  }, []);
+
+  /** Put a loaded store on screen, re-applying this tab's unwritten edits. */
+  const applyLoaded = useCallback((s: Store) => {
     if (workspaceRef.current !== undefined && s.workspace !== workspaceRef.current) {
       pendingEditsRef.current.clear();
       pendingPresetOrderRef.current = null;
@@ -632,7 +667,19 @@ export default function DashboardApp() {
   useEffect(() => { storeRef.current = store; }, [store]);
 
   useEffect(() => {
-    refresh();
+    // First paint from this machine's saved copy — no network — so the page is
+    // usable at once; the reconciled store replaces it when refresh lands. Only
+    // while nothing real has arrived: a peek can never overwrite a real load.
+    const peekSeq = storeSeqRef.current + 1; // the ticket refresh() takes below
+    void peekStore().then((cached) => {
+      if (!cached || realStoreLoadedRef.current) return;
+      // Any later read or local write has moved the ticket on.
+      if (storeSeqRef.current !== peekSeq) return;
+      applyLoaded(cached);
+      setLoading(false);
+      setStoreSync((cur) => (cur === 'idle' ? 'syncing' : cur));
+    });
+    void refresh();
 
     try {
       if (typeof chrome !== 'undefined' && chrome.storage) {
@@ -2060,6 +2107,7 @@ export default function DashboardApp() {
       }
     >
       <SavingPill active={savesInFlight > 0} />
+      {savesInFlight === 0 && <StoreSyncPill state={storeSync} onDismiss={() => setStoreSync('idle')} />}
       <WorkspaceNoticeBanner />
       {/* Contacts owns the full viewport and scrolls its two columns
           independently. Every other route is a document, so it keeps the
@@ -3125,6 +3173,63 @@ function BulkPane(p: {
         )}
       </div>
     </Card>
+  );
+}
+
+/**
+ * Bottom-corner note while the screen shows the cached first paint: "Syncing…"
+ * until the reconciled store arrives, then — only if Drive couldn't be reached —
+ * an offline note the user can dismiss. Same 150ms delay as SavingPill, so a
+ * fast sync never flashes it.
+ */
+function StoreSyncPill({ state, onDismiss }: { state: 'idle' | 'syncing' | 'offline'; onDismiss: () => void }) {
+  if (state === 'idle') return null;
+  const offline = state === 'offline';
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      style={{
+        position: 'fixed', right: 20, bottom: 20, zIndex: layer.toast,
+        display: 'flex', alignItems: 'center', gap: 8,
+        padding: '8px 14px', borderRadius: 999,
+        background: offline ? color.surface.raised : color.text.primary,
+        color: offline ? color.text.primary : color.surface.raised,
+        border: offline ? `1px solid ${color.border.control}` : 'none',
+        fontSize: 13, fontWeight: 600, boxShadow: '0 4px 14px rgba(0,0,0,0.2)',
+        opacity: 0, animation: 'crm-sync-show 0s linear 150ms forwards',
+      }}
+    >
+      <style>{`
+        @keyframes crm-sync-show { to { opacity: 1; } }
+        @keyframes crm-sync-spin { to { transform: rotate(360deg); } }
+      `}</style>
+      {offline ? (
+        <>
+          Can’t reach Google Drive — showing this machine’s saved copy
+          <button
+            type="button"
+            onClick={onDismiss}
+            aria-label="Dismiss"
+            style={{ border: 'none', background: 'transparent', color: 'inherit', cursor: 'pointer', fontSize: 15, lineHeight: 1, padding: 0 }}
+          >
+            ×
+          </button>
+        </>
+      ) : (
+        <>
+          <span
+            aria-hidden="true"
+            style={{
+              width: 12, height: 12, borderRadius: '50%',
+              border: '2px solid currentColor', borderTopColor: 'transparent',
+              animation: 'crm-sync-spin 0.8s linear infinite',
+            }}
+          />
+          Syncing latest changes…
+        </>
+      )}
+    </div>
   );
 }
 

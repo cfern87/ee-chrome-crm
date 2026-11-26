@@ -1371,6 +1371,29 @@ export function loadStore(opts: LoadOptions = {}): Promise<Store> {
   return loadInFlight;
 }
 
+/**
+ * The active workspace's store as this machine last saved it — local cache
+ * only, no Drive, no network. For a FIRST PAINT: the dashboard and the popup
+ * show this at once and then swap in what loadStore reconciles, rather than
+ * sitting on "Loading..." for a whole Drive round trip.
+ *
+ * Never a substitute for loadStore: it can be behind other machines, and in
+ * legacy (chrome.storage.sync) mode the local copy is only a backup. It is not
+ * fed into the freshness cache for that reason. Null when nothing is cached.
+ */
+export async function peekStore(): Promise<Store | null> {
+  try {
+    const ws = await getActiveWorkspaceId();
+    const s = isTeamWorkspace(ws)
+      ? await loadStoreTeam(ws)
+      : (await chromeLocalGet()) || (await idbGet());
+    if (!s || !hasData(s)) return null;
+    return { ...s, workspace: ws, workspaceReadAt: Date.now() };
+  } catch {
+    return null;
+  }
+}
+
 // ---- Team workspaces (see team.ts / teamSync.ts / docs/TEAM_WORKSPACES.md) ----
 //
 // A team workspace has its own local cache key, so nothing here ever reads or
