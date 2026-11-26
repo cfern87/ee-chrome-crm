@@ -1,6 +1,6 @@
 {
   "name": "facebook-crm-dashboard",
-  "version": "1.3.137",
+  "version": "1.3.138",
   "description": "React dashboard for Social CRM",
   "type": "module",
   "scripts": {
