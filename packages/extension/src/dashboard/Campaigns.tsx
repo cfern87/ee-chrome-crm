@@ -35,6 +35,7 @@ import { useSearchTagGrouping } from './SearchBuilder';
 import { SendAsPicker, sendAsInvalid, type SendAsValue } from './SendAsPicker';
 import type { SendAsMode } from '../campaigns';
 import { TemplateInsertPicker, SaveAsTemplate } from './MessageTemplates';
+import { effectivePace } from '../pace';
 
 // Inline code sample in the composer's help text.
 const codeStyle: React.CSSProperties = { background: color.surface.sunken, padding: '1px 5px', borderRadius: 4 };
@@ -317,14 +318,14 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
     };
     const est = estimateCompletion(campaigns, queue, Date.now(), {
       extra: draftCampaign,
-      paceFor: (c) => (c.id === draftCampaign.id ? draftCfg : settingsCfg),
+      paceFor: (c) => (c.id === draftCampaign.id ? draftCfg : effectivePace(c, settingsCfg)),
     });
     return etaText(est.byCampaign[draftCampaign.id], est.assumesResume);
   }, [selectedWithUrl.length, minDelay, maxDelay, batchSize, pauseMin, pauseMax, pace, campaigns, queue]);
   // The same Settings-pace estimate for the inline queue above the composer.
   const liveEstimate = useMemo(() => {
     const cfg = paceToConfig(pace);
-    return estimateCompletion(campaigns, queue, Date.now(), { paceFor: () => cfg });
+    return estimateCompletion(campaigns, queue, Date.now(), { paceFor: (c) => effectivePace(c, cfg) });
   }, [pace, campaigns, queue]);
   const selectedWithoutUrl = selectedConvs.filter((c) => !c.chatUrl);
   const selectedAlreadyQueued = selectedWithUrl.filter((c) => alreadyQueued.has(c.id));
@@ -378,6 +379,9 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
         skipIfUnread,
         sendAs: sendAsValue.sendAs,
         ...(sendAsValue.sendAs === 'page' && sendAsValue.sendAsPageId?.trim() ? { sendAsPageId: sendAsValue.sendAsPageId.trim() } : {}),
+        // Changed here for this campaign only: keep it. Otherwise the sender
+        // follows the Settings pace live, including later changes to it.
+        ...(describePace(draft.pace) !== describePace(pace) ? { paceOverride: true } : {}),
         config: {
           minDelayMs: Math.round(minDelay * 60000),
           maxDelayMs: Math.round(maxDelay * 60000),
@@ -910,7 +914,7 @@ export function SendingFrom({ machines, onChanged }: { machines: MachineView | n
  * screen you went to in order to *write* a message was mostly taken up by the
  * status of messages already going out.
  */
-const ETA_HINT = 'Estimate at your Sending pace in Settings: assumes every send succeeds and uses the middle of each pacing range, in the queue’s current order (Interleave or One at a time). Real sends are randomized, so expect some drift.';
+const ETA_HINT = 'Estimate at your Sending pace in Settings (or a campaign’s own pace, if you changed it when starting that campaign): assumes every send succeeds and uses the middle of each pacing range, in the queue’s current order (Interleave or One at a time). Real sends are randomized, so expect some drift.';
 
 export function ActiveCampaignsView({
   campaigns, queue, machines, onChanged, onViewHistory, onCompose, pace,
@@ -927,7 +931,7 @@ export function ActiveCampaignsView({
   const active = activeCampaigns(campaigns);
   const nextUp = runnableCampaigns(campaigns)[0] || null;
   const paceCfg = pace ? paceToConfig(pace) : undefined;
-  const estimate = estimateCompletion(campaigns, queue, Date.now(), paceCfg ? { paceFor: () => paceCfg } : {});
+  const estimate = estimateCompletion(campaigns, queue, Date.now(), { paceFor: (c) => effectivePace(c, paceCfg) });
 
   if (active.length === 0) {
     return (
@@ -1178,7 +1182,7 @@ export function QueueCard({ campaigns, queue, machines, onChanged, onViewHistory
     : undefined;
   const stalled = awaitingSchedule(queue, campaigns);
   const paceCfg = pace ? paceToConfig(pace) : undefined;
-  const est = estimateCompletion(campaigns, queue, Date.now(), paceCfg ? { paceFor: () => paceCfg } : {});
+  const est = estimateCompletion(campaigns, queue, Date.now(), { paceFor: (c) => effectivePace(c, paceCfg) });
   const queueEta = etaText(est.queueDoneAt, est.assumesResume);
 
   const control = async (type: string, payload?: unknown) => {
@@ -1724,7 +1728,16 @@ export function CampaignHistoryCard({ campaign, onChanged, store, onViewProfile,
 
           {/* Config summary */}
           <div style={{ fontSize: 12, color: color.text.muted, marginBottom: 14 }}>
-            Pace: {minutes(campaign.config.minDelayMs)}–{minutes(campaign.config.maxDelayMs)} between messages · pause ~{campaign.config.batchSize} for {minutes(campaign.config.pauseMinMs)}–{minutes(campaign.config.pauseMaxMs)}
+            {(() => {
+              // A live campaign that isn't overridden sends at today's Settings
+              // pace, not the one it was created with.
+              const live = !campaign.paceOverride && (campaign.status === 'running' || campaign.status === 'paused');
+              const p = live ? paceToConfig(readPace(store)) : campaign.config;
+              return <>
+                Pace: {minutes(p.minDelayMs)}–{minutes(p.maxDelayMs)} between messages · pause ~{p.batchSize} for {minutes(p.pauseMinMs)}–{minutes(p.pauseMaxMs)}
+                {campaign.paceOverride ? ' · set for this campaign' : live ? ' · following Settings' : ''}
+              </>;
+            })()}
           </div>
 
           {/* Batches */}

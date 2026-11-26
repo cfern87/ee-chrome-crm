@@ -83,3 +83,19 @@ describe('estimateCompletion', () => {
     expect(est.byCampaign.a).toBe(NOW + EST_SEND_MS);
   });
 });
+
+describe('effectivePace', () => {
+  it('follows Settings unless the campaign overrode its pace', async () => {
+    const { effectivePace } = await import('./pace');
+    const settings = { minDelayMs: 1, maxDelayMs: 2, batchSize: 3, batchJitter: 0, pauseMinMs: 4, pauseMaxMs: 5 };
+    const c = camp('a', 1, 1);
+    expect(effectivePace(c, settings)).toBe(settings);
+    expect(effectivePace({ ...c, paceOverride: true }, settings)).toBe(c.config);
+    expect(effectivePace(c, undefined)).toBe(c.config);
+  });
+
+  it('createCampaign records an override only when asked', () => {
+    expect(createCampaign({ template: 'x', recipients: [] }).paceOverride).toBeUndefined();
+    expect(createCampaign({ template: 'x', recipients: [], paceOverride: true }).paceOverride).toBe(true);
+  });
+});

@@ -207,6 +207,11 @@ export interface Campaign {
   sendAs?: SendAsMode;
   // sendAs 'page' only: when set, only this Page (its numeric profile id).
   sendAsPageId?: string;
+  // The composer's pace was changed for this campaign alone. Without it the
+  // sender follows the LIVE Sending pace from Settings (pace.ts), so a change
+  // there reaches campaigns already queued; with it, `config` is kept as-is.
+  // Set at creation and never changed.
+  paceOverride?: boolean;
 }
 
 export type SendAsMode = 'profile' | 'page';
@@ -274,6 +279,8 @@ export interface NewCampaignInput {
   // Sender identity; omitted means the personal profile. See Campaign.sendAs.
   sendAs?: SendAsMode;
   sendAsPageId?: string;
+  /** Keep `config` instead of following the live Settings pace (Campaign.paceOverride). */
+  paceOverride?: boolean;
   // Drop anyone already waiting in a live campaign with this SAME template.
   // Not stored on the campaign — it only shapes who is in it. Quick actions set
   // it, so pressing "Add to campaign" twice doesn't message someone twice.
@@ -305,6 +312,7 @@ export function createCampaign(input: NewCampaignInput): Campaign {
     ...(input.automationId ? { automationId: input.automationId } : {}),
     ...(input.workspace ? { workspace: input.workspace } : {}),
     ...campaignSendAsFields(input),
+    ...(input.paceOverride ? { paceOverride: true } : {}),
     createdAt: now,
     status: 'running',
     recipients: input.recipients.map((r) => ({

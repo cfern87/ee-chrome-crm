@@ -89,7 +89,10 @@ import {
   summarize,
   postedUnconfirmed,
   afterReloadCheck,
+  campaignWorkspace,
+  type CampaignConfig,
 } from './campaigns';
+import { readPace, paceToConfig, effectivePace } from './pace';
 import {
   heartbeat,
   isSendingDevice,
@@ -2666,9 +2669,10 @@ async function processTick(): Promise<void> {
     sweepFinished(all2);
 
     // Decide the next delay: long pause after ~batchSize sends, else 2-4 min.
-    // The config comes from the campaign that just sent, so each campaign's
-    // pace setting still means something even though the clock is shared.
-    const cfg = (after || camp).config;
+    // The pace is the LIVE Sending pace from Settings, read now, so a change
+    // there reaches campaigns already queued — unless the campaign that just
+    // sent had its pace overridden in the composer (effectivePace).
+    const cfg = effectivePace(after || camp, await settingsPaceFor(after || camp));
     let delay: number;
     if (q.sentSinceBatchPause >= q.currentBatchTarget) {
       delay = randMs(cfg.pauseMinMs, cfg.pauseMaxMs);
@@ -2728,6 +2732,20 @@ function finishCampaign(c: Campaign): void {
     sent: tally.sent,
     failed: tally.errors,
   });
+}
+
+/**
+ * The Sending pace from Settings in the campaign's own workspace (Settings are
+ * per workspace). Undefined when the store can't be read, so the caller falls
+ * back to the campaign's stored config rather than to the shipped defaults.
+ */
+async function settingsPaceFor(c: Campaign): Promise<CampaignConfig | undefined> {
+  try {
+    return paceToConfig(readPace(await loadStoreIn(campaignWorkspace(c))));
+  } catch (e) {
+    console.warn('[CRM] could not read the Sending pace — using the campaign config', e);
+    return undefined;
+  }
 }
 
 // Before the central queue existed, pacing lived on the campaign itself and
