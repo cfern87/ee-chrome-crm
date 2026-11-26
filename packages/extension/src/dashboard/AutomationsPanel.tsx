@@ -17,8 +17,8 @@ import {
   readActions, writeActions, newAction, hasRunnableSource,
   whyNotRunnable, describeSchedule, describeRun, describeActions, describeTriggers, matchSavedSearch,
   AUTOMATION_RUNS_KEY, DEPTH_OPTIONS, SCHEDULE_OPTIONS, MAX_AUTOMATIONS, MESSAGE_CAP_OPTIONS, DEFAULT_MESSAGE_CAP,
-  DAILY_MINUTES, formatHour,
-  type Automation, type AutomationRuns, type AutomationRun, type AutomationMessage, type TagTrigger,
+  DAILY_MINUTES, formatHour, isCalendarMinutes, calendarFor, MONTH_NAMES, WEEKDAY_NAMES, ordinal,
+  type Automation, type AutomationRuns, type AutomationRun, type AutomationMessage, type TagTrigger, type CalendarRule, type MonthDay,
 } from '../automations';
 import { isDestructive } from '../presets';
 import { sortSavedSearches, emptyQuery, newCondition, type SavedSearch, type QueryContext } from '../search';
@@ -573,6 +573,13 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
   const matchCount = useMemo(() => (search ? matchSavedSearch(search, store).length : 0), [search, store]);
 
   const scheduled = draft.everyMinutes > 0;
+  // Once a month / year: which day. Narrowed once here so the controls below can use it.
+  const cal = draft.calendar;
+  const calDay = cal && cal.on.kind === 'day' ? cal.on : null;
+  const calWeekday = cal && cal.on.kind === 'weekday' ? cal.on : null;
+  const setCalendar = (patch: (c: CalendarRule) => CalendarRule) =>
+    setDraft((d) => (d.calendar ? { ...d, calendar: patch(d.calendar) } : d));
+  const setOn = (on: MonthDay) => setCalendar((c) => ({ ...c, on }));
   const name = draft.name.trim() || draft.button?.label.trim() || '';
   const blocked = whyNotRunnable(draft, store);
   const badSendAs = !!draft.message && sendAsInvalid({ sendAs: draft.message.sendAs, sendAsPageId: draft.message.sendAsPageId });
@@ -748,10 +755,17 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
                         value={String(draft.everyMinutes)}
                         onChange={(e) => {
                           const everyMinutes = Number(e.target.value);
-                          // A time of day only means something once a day.
+                          // A time of day only means something on a daily, monthly or yearly schedule.
+                          // The day of a monthly or yearly one carries over between the two.
                           setDraft((d) => {
-                            const { runAtHour: _h, ...rest } = d;
-                            return { ...(everyMinutes === DAILY_MINUTES ? d : rest), everyMinutes };
+                            const { runAtHour: _h, calendar: _c, ...rest } = d;
+                            const timed = everyMinutes === DAILY_MINUTES || isCalendarMinutes(everyMinutes);
+                            const calendar = calendarFor(everyMinutes, d.calendar);
+                            return {
+                              ...(timed ? { ...rest, ...(d.runAtHour !== undefined ? { runAtHour: d.runAtHour } : {}) } : rest),
+                              everyMinutes,
+                              ...(calendar ? { calendar } : {}),
+                            };
                           });
                         }}
                         style={{ width: 200 }}
@@ -763,7 +777,70 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
                       </Select>
                     )}
                   </FormField>
-                  {draft.everyMinutes === DAILY_MINUTES && (
+                  {cal && (
+                    <Stack direction="row" gap="md" wrap align="flex-end">
+                      {cal.every === 'year' && (
+                        <FormField label="Month">
+                          {(fp) => (
+                            <Select
+                              {...fp}
+                              value={String(cal.month)}
+                              onChange={(e) => setCalendar((c) => (c.every === 'year' ? { ...c, month: Number(e.target.value) } : c))}
+                              style={{ width: 160 }}
+                            >
+                              {MONTH_NAMES.map((m, i) => <option key={m} value={i}>{m}</option>)}
+                            </Select>
+                          )}
+                        </FormField>
+                      )}
+                      <FormField label="Falls on">
+                        {(fp) => (
+                          <Select
+                            {...fp}
+                            value={cal.on.kind}
+                            onChange={(e) => setOn(e.target.value === 'weekday' ? { kind: 'weekday', nth: 1, weekday: 1 } : { kind: 'day', day: 1 })}
+                            style={{ width: 240 }}
+                          >
+                            <option value="day">A date</option>
+                            <option value="weekday">A weekday, e.g. the first Monday</option>
+                          </Select>
+                        )}
+                      </FormField>
+                      {calDay && (
+                        <FormField label="Day" hint="A date the month doesn't have (the 31st in April) runs on its last day.">
+                          {(fp) => (
+                            <Select {...fp} value={String(calDay.day)} onChange={(e) => setOn({ kind: 'day', day: Number(e.target.value) })} style={{ width: 160 }}>
+                              {Array.from({ length: 31 }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{ordinal(n)}</option>)}
+                              <option value={-1}>Last day</option>
+                            </Select>
+                          )}
+                        </FormField>
+                      )}
+                      {calWeekday && (
+                        <>
+                          <FormField label="Which">
+                            {(fp) => (
+                              <Select {...fp} value={String(calWeekday.nth)} onChange={(e) => setOn({ kind: 'weekday', nth: Number(e.target.value), weekday: calWeekday.weekday })} style={{ width: 120 }}>
+                                <option value={1}>First</option>
+                                <option value={2}>Second</option>
+                                <option value={3}>Third</option>
+                                <option value={4}>Fourth</option>
+                                <option value={-1}>Last</option>
+                              </Select>
+                            )}
+                          </FormField>
+                          <FormField label="Weekday">
+                            {(fp) => (
+                              <Select {...fp} value={String(calWeekday.weekday)} onChange={(e) => setOn({ kind: 'weekday', nth: calWeekday.nth, weekday: Number(e.target.value) })} style={{ width: 160 }}>
+                                {[1, 2, 3, 4, 5, 6, 0].map((w) => <option key={w} value={w}>{WEEKDAY_NAMES[w]}</option>)}
+                              </Select>
+                            )}
+                          </FormField>
+                        </>
+                      )}
+                    </Stack>
+                  )}
+                  {(draft.everyMinutes === DAILY_MINUTES || cal) && (
                     <FormField
                       label="At about"
                       hint="Approximate: it runs at the first check after this time (checks are every 5 minutes), and only while the sending computer is on with its browser open — if it isn't, it runs when it next is that day."

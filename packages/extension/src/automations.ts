@@ -188,10 +188,16 @@ export interface Automation {
   /** Run automatically this often, in minutes. 0 = only when run by hand. */
   everyMinutes: number;
   /**
-   * Once-a-day schedules only: the hour (0–23, this computer's local time) it
-   * should run at, roughly. Absent = any time, a day after the last run.
+   * Once-a-day, once-a-month and once-a-year schedules: the hour (0–23, this
+   * computer's local time) it should run at, roughly. Absent = any time (for a
+   * calendar schedule, from midnight of its day). Daily: a day after the last run.
    */
   runAtHour?: number;
+  /**
+   * Once-a-month and once-a-year schedules only: which day it falls on. Set
+   * exactly when `everyMinutes` is MONTHLY_MINUTES or YEARLY_MINUTES.
+   */
+  calendar?: CalendarRule;
   order: number;
   createdAt: number;
   updatedAt?: number;
@@ -211,6 +217,34 @@ export const MAX_AUTOMATIONS = 50;
 export const DEPTH_OPTIONS = [50, 100, 250, 500] as const;
 export const DEFAULT_DEPTH = 100;
 
+/** A day in a month: a day number (-1 = the last day), or the Nth weekday (nth -1 = the last one). */
+export type MonthDay =
+  | { kind: 'day'; day: number }
+  | { kind: 'weekday'; nth: number; weekday: number };
+
+/**
+ * When a calendar schedule runs: once a month on `on`, or once a year in
+ * `month` (0 = January) on `on`. `weekday` is 0 = Sunday … 6 = Saturday.
+ */
+export type CalendarRule =
+  | { every: 'month'; on: MonthDay }
+  | { every: 'year'; month: number; on: MonthDay };
+
+export const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+export const WEEKDAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const NTH_NAMES: Record<number, string> = { 1: 'first', 2: 'second', 3: 'third', 4: 'fourth', [-1]: 'last' };
+
+/**
+ * `everyMinutes` sentinels for the calendar schedules. Like DAILY_MINUTES they
+ * are only a marker: the day comes from `calendar`, and a value without one
+ * reads as "only when I run it".
+ */
+export const MONTHLY_MINUTES = 43200;
+export const YEARLY_MINUTES = 525600;
+export function isCalendarMinutes(everyMinutes: number): boolean {
+  return everyMinutes === MONTHLY_MINUTES || everyMinutes === YEARLY_MINUTES;
+}
+
 /**
  * Choices offered for `everyMinutes`. Nothing shorter than 15 minutes: every
  * run opens a Facebook window and scrolls it, and doing that constantly would
@@ -225,7 +259,17 @@ export const SCHEDULE_OPTIONS: { minutes: number; label: string }[] = [
   { minutes: 360, label: 'Every 6 hours' },
   { minutes: 720, label: 'Every 12 hours' },
   { minutes: 1440, label: 'Once a day' },
+  { minutes: MONTHLY_MINUTES, label: 'Once a month' },
+  { minutes: YEARLY_MINUTES, label: 'Once a year' },
 ];
+
+/** The day a calendar schedule starts on when first chosen (or when switching between month and year). */
+export function calendarFor(everyMinutes: number, current?: CalendarRule): CalendarRule | undefined {
+  const on: MonthDay = current?.on ?? { kind: 'day', day: 1 };
+  if (everyMinutes === MONTHLY_MINUTES) return { every: 'month', on };
+  if (everyMinutes === YEARLY_MINUTES) return { every: 'year', month: current?.every === 'year' ? current.month : 0, on };
+  return undefined;
+}
 
 const MIN_EVERY_MINUTES = 15;
 
@@ -281,6 +325,9 @@ export function normalizeAutomation(raw: unknown): Automation | null {
   const steps: PresetStep[] = Array.isArray(o.steps)
     ? normalizeSteps(o.steps)
     : tagIds.map((tagId): PresetStep => ({ kind: 'addTag', tagId }));
+  // A calendar sentinel without a valid day reads as "only when I run it", not as a guess.
+  const calendar = legacyTag ? undefined : normalizeCalendar(o.calendar, every);
+  const everyMinutes = isCalendarMinutes(every) && !calendar ? 0 : every;
   const message = normalizeMessage(o.message);
   const rawWhen = o.when && typeof o.when === 'object' ? normalizeQuery(o.when) : null;
   // An empty condition matches everyone, so it is the same as none.
@@ -303,8 +350,9 @@ export function normalizeAutomation(raw: unknown): Automation | null {
     ...(kind === 'search' && typeof o.savedSearchId === 'string' && o.savedSearchId ? { savedSearchId: o.savedSearchId } : {}),
     createContacts: o.createContacts === true,
     depth,
-    everyMinutes: every,
-    ...(every === DAILY_MINUTES && typeof o.runAtHour === 'number' && Number.isInteger(o.runAtHour) && o.runAtHour >= 0 && o.runAtHour <= 23
+    everyMinutes,
+    ...(calendar ? { calendar } : {}),
+    ...((every === DAILY_MINUTES || calendar) && typeof o.runAtHour === 'number' && Number.isInteger(o.runAtHour) && o.runAtHour >= 0 && o.runAtHour <= 23
       ? { runAtHour: o.runAtHour } : {}),
     order: typeof o.order === 'number' ? o.order : 0,
     createdAt: typeof o.createdAt === 'number' ? o.createdAt : 0,
@@ -325,6 +373,33 @@ function normalizeTagTriggers(raw: unknown): TagTrigger[] {
     out.push({ tagId: r.tagId, on });
   }
   return out;
+}
+
+function normalizeMonthDay(raw: unknown): MonthDay | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Record<string, unknown>;
+  if (o.kind === 'day' && typeof o.day === 'number' && (o.day === -1 || (Number.isInteger(o.day) && o.day >= 1 && o.day <= 31))) {
+    return { kind: 'day', day: o.day };
+  }
+  if (o.kind === 'weekday' && typeof o.nth === 'number' && typeof o.weekday === 'number'
+    && (o.nth === -1 || (Number.isInteger(o.nth) && o.nth >= 1 && o.nth <= 4))
+    && Number.isInteger(o.weekday) && o.weekday >= 0 && o.weekday <= 6) {
+    return { kind: 'weekday', nth: o.nth, weekday: o.weekday };
+  }
+  return null;
+}
+
+/** The calendar rule, only when it matches the schedule it came with (a month rule on a yearly sentinel is dropped). */
+function normalizeCalendar(raw: unknown, every: number): CalendarRule | undefined {
+  if (!isCalendarMinutes(every) || !raw || typeof raw !== 'object') return undefined;
+  const o = raw as Record<string, unknown>;
+  const on = normalizeMonthDay(o.on);
+  if (!on) return undefined;
+  if (every === MONTHLY_MINUTES && o.every === 'month') return { every: 'month', on };
+  if (every === YEARLY_MINUTES && o.every === 'year' && typeof o.month === 'number' && Number.isInteger(o.month) && o.month >= 0 && o.month <= 11) {
+    return { every: 'year', month: o.month, on };
+  }
+  return undefined;
 }
 
 function normalizeButton(raw: unknown): ActionButton | null {
@@ -717,7 +792,7 @@ export function describeTriggers(a: Automation, store: Pick<Store, 'tags' | 'sav
     const src = a.kind === 'tagUnread'
       ? 'unread conversations'
       : (a.savedSearchId && store.savedSearches[a.savedSearchId] ? `“${store.savedSearches[a.savedSearchId].name}”` : 'a deleted search');
-    out.push(`${describeSchedule(a.everyMinutes, a.runAtHour)} on ${src}${a.enabled ? '' : ' (paused)'}`);
+    out.push(`${describeSchedule(a.everyMinutes, a.runAtHour, a.calendar)} on ${src}${a.enabled ? '' : ' (paused)'}`);
   }
   for (const t of a.tagTriggers) out.push(`${shortTagTrigger(t, store)}${a.enabled ? '' : ' (paused)'}`);
   if (a.onMessageSent) out.push(`${a.onMessageSentManualOnly ? 'Manual message sent' : 'Message sent'}${a.enabled ? '' : ' (paused)'}`);
@@ -741,6 +816,13 @@ export function describeTriggers(a: Automation, store: Pick<Store, 'tags' | 'sav
  */
 export function isDue(automation: Automation, lastRunAt: number | undefined, now: number): boolean {
   if (!automation.enabled || automation.everyMinutes <= 0) return false;
+  if (automation.calendar) {
+    // Once a month / year: due once the latest of its dates has come round and
+    // it hasn't run since. A new one waits for its first date rather than
+    // running the moment it is saved (it counts from when it was created).
+    const at = latestOccurrence(automation.calendar, automation.runAtHour ?? 0, now);
+    return (lastRunAt ?? automation.createdAt ?? 0) < at;
+  }
   if (automation.everyMinutes === DAILY_MINUTES && automation.runAtHour !== undefined) {
     // Once a day at about this hour: due from that hour today, if it hasn't
     // run since. Before the hour, wait — even on a first run.
@@ -762,8 +844,65 @@ export function formatHour(h: number): string {
   return d.toLocaleTimeString(undefined, { hour: 'numeric' });
 }
 
+/** The date a calendar schedule lands on in `year`/`month` (0 = January), clamped to the month's length. */
+export function calendarDate(on: MonthDay, year: number, month: number): number {
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  if (on.kind === 'day') return on.day === -1 ? daysInMonth : Math.min(on.day, daysInMonth);
+  if (on.nth === -1) {
+    const lastWeekday = new Date(year, month, daysInMonth).getDay();
+    return daysInMonth - ((lastWeekday - on.weekday + 7) % 7);
+  }
+  const firstWeekday = new Date(year, month, 1).getDay();
+  return 1 + ((on.weekday - firstWeekday + 7) % 7) + (on.nth - 1) * 7;
+}
+
+/**
+ * The most recent moment (at `hour`) a calendar schedule was due, at or before
+ * `now`. A monthly one can be at most a month back, a yearly one a year.
+ */
+export function latestOccurrence(rule: CalendarRule, hour: number, now: number): number {
+  const today = new Date(now);
+  // This month's (or year's) date, else the previous one, which is always past.
+  const occurrence = (back: number) => rule.every === 'month'
+    ? occurrenceIn(rule.on, today.getFullYear(), today.getMonth() - back, hour)
+    : occurrenceIn(rule.on, today.getFullYear() - back, rule.month, hour);
+  const current = occurrence(0);
+  return current <= now ? current : occurrence(1);
+}
+
+/** `month` may run past the year's end or start (-1 = December of the year before); the Date constructor carries it. */
+function occurrenceIn(on: MonthDay, year: number, month: number, hour: number): number {
+  const d = new Date(year, month, 1);
+  return new Date(d.getFullYear(), d.getMonth(), calendarDate(on, d.getFullYear(), d.getMonth()), hour, 0, 0, 0).getTime();
+}
+
+/** "the 15th", "the last day", "the first Monday", "the last Friday". */
+function describeMonthDay(on: MonthDay): string {
+  if (on.kind === 'day') return on.day === -1 ? 'the last day' : `the ${ordinal(on.day)}`;
+  return `the ${NTH_NAMES[on.nth]} ${WEEKDAY_NAMES[on.weekday]}`;
+}
+
+/** "1st", "2nd", "11th", "23rd". */
+export function ordinal(n: number): string {
+  const teen = n % 100 >= 11 && n % 100 <= 13;
+  const suffix = teen ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th';
+  return `${n}${suffix}`;
+}
+
+/** Plain-English summary of a calendar rule, e.g. "Once a month, the first Monday" or "Once a year, March 15". */
+export function describeCalendar(rule: CalendarRule): string {
+  if (rule.every === 'month') return `Once a month, on ${describeMonthDay(rule.on)}`;
+  const month = MONTH_NAMES[rule.month];
+  if (rule.on.kind === 'day') return `Once a year, ${rule.on.day === -1 ? `the last day of ${month}` : `${month} ${rule.on.day}`}`;
+  return `Once a year, on ${describeMonthDay(rule.on)} of ${month}`;
+}
+
 /** "Every hour", or a fallback for a value typed in elsewhere. With `runAtHour`, "Once a day, around 9 AM". */
-export function describeSchedule(everyMinutes: number, runAtHour?: number): string {
+export function describeSchedule(everyMinutes: number, runAtHour?: number, calendar?: CalendarRule): string {
+  if (calendar) {
+    const time = runAtHour !== undefined ? `, around ${formatHour(runAtHour)}` : '';
+    return `${describeCalendar(calendar)}${time}`;
+  }
   if (everyMinutes === DAILY_MINUTES && runAtHour !== undefined) return `Once a day, around ${formatHour(runAtHour)}`;
   const hit = SCHEDULE_OPTIONS.find((o) => o.minutes === everyMinutes);
   if (hit) return hit.label;
