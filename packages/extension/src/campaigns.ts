@@ -202,6 +202,14 @@ export interface Campaign {
   // workspace only reports failures from its own campaigns. Absent on older
   // campaigns, which count as Personal.
   workspace?: string;
+  // The workspace's name when the campaign was made, for labels and notices
+  // once the team itself is gone from this computer's list.
+  workspaceName?: string;
+  // Paused because this person can no longer write to `workspace` (left,
+  // removed, team deleted, owner's plan lapsed) — see the queue's pause check.
+  pausedReason?: 'workspace-lost';
+  // The user resumed it anyway: the rest send, without saving their history.
+  workspaceLossAccepted?: boolean;
   // Which Facebook identity this campaign may send as. Chosen when the
   // campaign is made and never changed. Every send checks it before typing
   // (see senderIdentity.ts); a mismatch pauses all running campaigns. Absent
@@ -413,6 +421,8 @@ export interface NewCampaignInput {
   automationId?: string;
   /** Workspace open when it was started (Campaign.workspace). */
   workspace?: string;
+  /** Its name, for labels (Campaign.workspaceName). */
+  workspaceName?: string;
   // Sender identity; omitted means the personal profile. See Campaign.sendAs.
   sendAs?: SendAsMode;
   sendAsPageId?: string;
@@ -454,6 +464,7 @@ export function createCampaign(input: NewCampaignInput): Campaign {
     skipIfUnread: !!input.skipIfUnread,
     ...(input.automationId ? { automationId: input.automationId } : {}),
     ...(input.workspace ? { workspace: input.workspace } : {}),
+    ...(input.workspaceName ? { workspaceName: input.workspaceName } : {}),
     ...campaignSendAsFields(input),
     ...(input.paceOverride ? { paceOverride: true } : {}),
     ...(typeof input.stopAt === 'number' && input.stopAt > 0 ? { stopAt: input.stopAt } : {}),
@@ -1215,7 +1226,11 @@ function mergeCampaign(a: Campaign, b: Campaign): Campaign {
     return !removedAt || (r.updatedAt ?? 0) > removedAt;
   });
 
-  return { ...base, recipients: kept, removedRecipients };
+  // The workspace is set when the campaign is made (and only re-pointed by
+  // merging a deleted team): a copy from an older build that never wrote it
+  // must not re-home a team campaign to Personal (N11).
+  const ws = base.workspace ? {} : other.workspace ? { workspace: other.workspace, ...(other.workspaceName ? { workspaceName: other.workspaceName } : {}) } : {};
+  return { ...base, recipients: kept, removedRecipients, ...ws };
 }
 
 /** Reconcile two campaign lists. Order-independent: merge(a,b) === merge(b,a). */

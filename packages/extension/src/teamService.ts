@@ -182,6 +182,14 @@ export function makeTeamService(deps: TeamServiceDeps) {
     const cache = await getCachedWorkspaces();
     if (Date.now() - cache.checkedAt > WORKSPACES_TTL_MS) await refreshWorkspaces();
     await syncActiveTeam();
+    // Teams that aren't open still get edits from here — campaign history, a
+    // contact saved to them from the panel. Push any that are waiting, or they
+    // would sit on this computer until the team was opened again (N9).
+    const active = await getActiveWorkspaceId();
+    for (const w of (await getCachedWorkspaces()).list) {
+      if (w.id === active || w.status !== 'active' || !w.active) continue;
+      if (await isTeamDirty(w.id)) await syncOnce(w.id);
+    }
   }
 
   async function switchTo(id: string): Promise<Ok<{ sync?: TeamSyncResult }> | Err> {
@@ -362,15 +370,22 @@ export function makeTeamService(deps: TeamServiceDeps) {
   }
 
   /** Decline an invite or leave a team. */
-  async function leave(teamId: string): Promise<Ok | Err> {
+  async function leave(teamId: string): Promise<Ok<{ warning?: string }> | Err> {
     const email = await deps.myEmail();
     if (!email) return { ok: false, error: 'Sign in first.' };
+    // Edits made here that haven't reached the team yet go up first: after
+    // leaving, this computer can't upload them any more (N8).
+    if (await isTeamDirty(teamId)) await syncOnce(teamId);
+    const stillDirty = await isTeamDirty(teamId);
     const r = await client.remove(teamId, email);
     if (!r.ok) return r as Err;
     if ((await getActiveWorkspaceId()) === teamId) await switchWorkspace(PERSONAL_WORKSPACE);
-    await forgetTeamCache(teamId);
+    // Couldn't upload them: keep this computer's copy rather than drop them.
+    if (!stillDirty) await forgetTeamCache(teamId);
     await refreshWorkspaces();
-    return { ok: true };
+    return stillDirty
+      ? { ok: true, warning: "Some of your last changes couldn't be uploaded to the team before you left. This computer kept its copy." }
+      : { ok: true };
   }
 
   /**
@@ -407,8 +422,9 @@ export function makeTeamService(deps: TeamServiceDeps) {
    * (`runOn`, an email); without one, and for the daily report, it's the
    * owner's. In Personal every job may run here.
    */
-  async function mayRunScheduledAutomations(job?: { runOn?: string }): Promise<boolean> {
-    const active = await getActiveWorkspaceId();
+  async function mayRunScheduledAutomations(job?: { runOn?: string }, ws?: string): Promise<boolean> {
+    // `ws`: the workspace the job is stored in (default: the open one).
+    const active = ws ?? await getActiveWorkspaceId();
     if (!isTeamWorkspace(active)) return true;
     const info = (await getCachedWorkspaces()).list.find((w) => w.id === active);
     if (!info || info.status !== 'active') return false;

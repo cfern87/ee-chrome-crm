@@ -60,7 +60,7 @@ describe('Ordinary writes stay in the open workspace', () => {
     expect(JSON.stringify(h.team().conversations)).toBe(aBefore);
   });
 
-  bug('N2: that refused whole-store save fires no webhooks (today it diffs two workspaces)', async () => {
+  it('N2: that refused whole-store save fires no webhooks (today it diffs two workspaces)', async () => {
     const h = await boot('personal');
     const loaded = await h.send<Store>({ type: 'GET_STORE' });
     await h.switchTo('acme');
@@ -82,7 +82,7 @@ describe('Ordinary writes stay in the open workspace', () => {
 });
 
 describe('N1 — a refused save is not reported as success', () => {
-  bug('acme read-only: MUTATE_STORE says it failed and fires no webhook', async () => {
+  it('acme read-only: MUTATE_STORE says it failed and fires no webhook', async () => {
     const h = await boot('acme');
     const ws = h.get('crm_workspaces');
     ws.list[0].active = false;
@@ -242,7 +242,7 @@ describe('F18 / F7 — writing into a team this computer never pulled', () => {
     expect(Object.keys(doc.deleted || {})).toEqual([]);
   });
 
-  bug('F16/F7: history for a campaign whose team this computer never pulled is not dropped', async () => {
+  it('F16/F7: history for a campaign whose team this computer never pulled is not dropped', async () => {
     const server = storeOf([conv('x', { tags: ['client'] })]);
     const h = await bootBackground({ personal: storeOf([conv('x')]), teams: { acme: null }, serverTeams: { acme: server }, active: 'personal' });
     const res = await h.send<any>({ type: 'LOG_CAMPAIGN_SEND', payload: { workspace: 'acme', threadId: 'x', message: 'hi', dryRun: false } });
@@ -278,7 +278,7 @@ describe('F12 — "Save to" another workspace from the panel', () => {
     expect(h.team().conversations.newbie).toBeUndefined();
   });
 
-  bug('acme\'s contact.created webhook fires for a contact saved into acme from Personal', async () => {
+  it('acme\'s contact.created webhook fires for a contact saved into acme from Personal', async () => {
     const h = await boot('personal');
     await mutate(h, [{ op: 'upsertContact', threadId: 'newbie', allowCreate: true, name: 'Newbie' }], { target: 'acme' });
     await h.settle(200);

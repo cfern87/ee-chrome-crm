@@ -16,8 +16,7 @@ import {
   QueueState, QueueMode, activeCampaigns, queueDepth,
   pendingRecipientIndex, runnableCampaigns, estimateCompletion, createCampaign,
   campaignMatchesQuery, matchingRecipients, failedRecipients, failureReport,
-  notSentCount, scheduledCampaigns, type CampaignAudience,
-} from '../campaigns';
+  notSentCount, scheduledCampaigns, campaignWorkspace, type CampaignAudience, } from '../campaigns';
 import { resolveAudience, describeAudience } from '../campaignAudience';
 import { pickVariation, countVariations, variationIssue, VARIATION_COUNT_CAP } from '../variations';
 import { isOnline as isDeviceOnline, LEASE_TTL_MS, type DeviceInfo } from '../devices';
@@ -118,6 +117,28 @@ export function SendAsChip({ campaign }: { campaign: Pick<Campaign, 'sendAs' | '
       As a Page{campaign.sendAsPageId ? ` · ${campaign.sendAsPageId}` : ''}
     </span>
   );
+}
+
+/**
+ * Which workspace a campaign belongs to, shown only when that isn't the open
+ * one (F13): the Campaigns list holds every workspace's campaigns, and a team
+ * campaign sends — and files its history — in the team, whatever is open.
+ */
+export function WorkspaceChip({ campaign, openWorkspace }: { campaign: Pick<Campaign, 'workspace' | 'workspaceName'>; openWorkspace?: string }) {
+  const ws = campaignWorkspace(campaign);
+  if (openWorkspace === undefined || ws === (openWorkspace || 'personal')) return null;
+  const label = ws === 'personal' ? 'Personal' : campaign.workspaceName || 'Another team workspace';
+  return (
+    <span title={`Belongs to the ${label} workspace: its contacts, history and webhooks are there, not in the one open now`}
+      style={{ background: color.surface.sunken, color: color.text.secondary, padding: '3px 9px', borderRadius: 12, fontSize: 11, fontWeight: 700 }}>
+      {label}
+    </span>
+  );
+}
+
+/** Whether a campaign's contacts are the ones in `store` (same workspace). */
+function sameWorkspace(campaign: Pick<Campaign, 'workspace'>, store?: Pick<Store, 'workspace'>): boolean {
+  return !!store && campaignWorkspace(campaign) === (store.workspace || 'personal');
 }
 
 export function UnreadGateChip() {
@@ -438,6 +459,9 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
     const res = await sendBg<{ success: boolean; error?: string }>({
       type: 'START_CAMPAIGN',
       payload: {
+        // The workspace this was composed in, so a switch elsewhere before the
+        // background gets the message can't re-home it (F14).
+        workspace: store.workspace || 'personal',
         template,
         ...(draft.name?.trim() ? { name: draft.name.trim() } : {}),
         recipients,
@@ -1332,7 +1356,7 @@ export function ActiveCampaignsView({
     <div style={{ display: 'flex', flexDirection: 'column', gap: space.md, maxWidth: 720 }}>
       <QueueCard campaigns={campaigns} queue={queue} machines={machines} onChanged={onChanged} onViewHistory={onViewHistory} pace={pace} />
       {active.map((c) => (
-        <ActiveCampaignCard key={c.id} campaign={c} queue={queue} isNext={nextUp?.id === c.id} onChanged={onChanged} doneAt={estimate.byCampaign[c.id]} assumesResume={estimate.assumesResume} cut={estimate.cutOff[c.id]} />
+        <ActiveCampaignCard key={c.id} campaign={c} queue={queue} isNext={nextUp?.id === c.id} onChanged={onChanged} doneAt={estimate.byCampaign[c.id]} assumesResume={estimate.assumesResume} cut={estimate.cutOff[c.id]} openWorkspace={store ? store.workspace || 'personal' : undefined} />
       ))}
       {scheduledList}
     </div>
@@ -1349,7 +1373,9 @@ export function ScheduledCampaignCard({ campaign, store, onChanged }: { campaign
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const now = resolveAudienceSafe(campaign, store);
+  // Only previewed from the campaign's own workspace: another workspace's
+  // contacts say nothing about who it will reach (F13).
+  const now = sameWorkspace(campaign, store) ? resolveAudienceSafe(campaign, store) : null;
 
   const call = async (msg: { type: string; payload: Record<string, unknown> }, fallback: string) => {
     setErr(null);
@@ -1745,7 +1771,7 @@ export function QueueCard({ campaigns, queue, machines, onChanged, onViewHistory
   );
 }
 
-export function ActiveCampaignCard({ campaign, queue, isNext, onChanged, doneAt, assumesResume = false, cut = 0 }: { campaign: Campaign; queue: QueueState; isNext: boolean; onChanged: () => void; doneAt?: number; assumesResume?: boolean; cut?: number }) {
+export function ActiveCampaignCard({ campaign, queue, isNext, onChanged, doneAt, assumesResume = false, cut = 0, openWorkspace }: { campaign: Campaign; queue: QueueState; isNext: boolean; onChanged: () => void; doneAt?: number; assumesResume?: boolean; cut?: number; openWorkspace?: string }) {
   const sum = summarize(campaign);
   const pausing = !!(queue.pausedForBatchUntil && queue.pausedForBatchUntil > Date.now());
 
@@ -1777,7 +1803,7 @@ export function ActiveCampaignCard({ campaign, queue, isNext, onChanged, doneAt,
         <div style={{ minWidth: 0 }}>
           <div style={{ fontWeight: 700, fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{campaign.name}</div>
           <MessagePreview campaign={campaign} />
-          <div style={{ marginTop: 4, display: 'flex', gap: 6 }}><StatusBadge status={campaign.status} />{campaign.dryRun && <DryRunChip />}{campaign.skipIfUnread && <UnreadGateChip />}<SendAsChip campaign={campaign} /></div>
+          <div style={{ marginTop: 4, display: 'flex', gap: 6 }}><StatusBadge status={campaign.status} />{campaign.dryRun && <DryRunChip />}{campaign.skipIfUnread && <UnreadGateChip />}<SendAsChip campaign={campaign} /><WorkspaceChip campaign={campaign} openWorkspace={openWorkspace} /></div>
         </div>
         <div style={{ display: 'flex', gap: 6 }}>
           {campaign.status === 'running' && (
@@ -2055,6 +2081,7 @@ export function FailedSendsNotice({ failures, onDismiss, onClear, onReview, onOp
 }
 
 export function CampaignHistoryCard({ campaign, onChanged, store, onViewProfile, onEditProfileUrl, onResendFailed, query = '', focus }: { campaign: Campaign; onChanged: () => void; store: Store; onViewProfile: (threadId: string) => void; onEditProfileUrl: (threadId: string, raw: string) => Promise<string | null>; onResendFailed?: () => void; query?: string; focus?: HistoryFocus | null }) {
+  const own = sameWorkspace(campaign, store);
   const [expanded, setExpanded] = useState(false);
   // A card arrived at from a notification opens itself — the recipient rows
   // don't exist until it does, so the row below can't scroll to anything while
@@ -2140,6 +2167,7 @@ export function CampaignHistoryCard({ campaign, onChanged, store, onViewProfile,
           {campaign.dryRun && <DryRunChip />}
           {campaign.skipIfUnread && <UnreadGateChip />}
           <SendAsChip campaign={campaign} />
+          <WorkspaceChip campaign={campaign} openWorkspace={store.workspace || 'personal'} />
           {campaign.archived && (
             <span title="Filed away — hidden from Past sends by default, and its failures are no longer reported" style={{ background: color.surface.sunken, color: color.text.muted, padding: '3px 9px', borderRadius: 12, fontSize: 11, fontWeight: 700 }}>
               Archived
@@ -2185,7 +2213,7 @@ export function CampaignHistoryCard({ campaign, onChanged, store, onViewProfile,
             )}
             {failed.length > 0 && (
               <CopyButton
-                text={() => failureReport(campaign, (id) => store.conversations[id]?.profileUrl)}
+                text={() => failureReport(campaign, (id) => (own ? store.conversations[id]?.profileUrl : undefined))}
                 label={`Copy ${failed.length} error${failed.length !== 1 ? 's' : ''} + logs`}
                 title="Copy every failed recipient's error and full send log as plain text, for pasting into a bug report"
               />
@@ -2254,9 +2282,11 @@ export function CampaignHistoryCard({ campaign, onChanged, store, onViewProfile,
               <RecipientRow
                 key={r.threadId + i}
                 r={r}
-                conv={store.conversations[r.threadId]}
+                // Another workspace's copy of this person is not this
+                // recipient: shown or edited only from the campaign's own (F13).
+                conv={own ? store.conversations[r.threadId] : undefined}
                 onViewProfile={() => onViewProfile(r.threadId)}
-                onEditProfileUrl={store.conversations[r.threadId] ? (raw) => onEditProfileUrl(r.threadId, raw) : undefined}
+                onEditProfileUrl={own && store.conversations[r.threadId] ? (raw) => onEditProfileUrl(r.threadId, raw) : undefined}
                 onRemove={canRemove && r.status !== 'sending' ? () => removeRecipient(r.threadId) : undefined}
                 onRequeue={r.status === 'error' ? () => requeueRecipient(r.threadId) : undefined}
                 focus={focus?.threadId === r.threadId ? focus : null}

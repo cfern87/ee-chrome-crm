@@ -41,6 +41,8 @@ export interface Harness {
   memberOf: string[];
   /** Every RPC name called, in order. */
   rpcs: string[];
+  /** While true, the team store RPCs answer 503 (server unreachable). */
+  teamServerDown?: boolean;
   /** Runs before a webhook POST is answered — to switch workspace mid-delivery. */
   beforeWebhookReply?: (url: string, body: any) => void | Promise<void>;
   /** Hooks into the fake content script that answers sends. */
@@ -260,6 +262,7 @@ export async function bootBackground(seed: Seed = {}): Promise<Harness> {
     if (url.startsWith(`${SUPABASE}/rest/v1/rpc/`)) {
       const name = url.slice(`${SUPABASE}/rest/v1/rpc/`.length);
       rpcs.push(name);
+      if (harness.teamServerDown && name.startsWith('crm_team_store_')) return json({ message: 'fake server: down' }, 503);
       if (name === 'crm_team_store_get') {
         const doc = server[body.p_team];
         if (!doc) return json([{ version: 0, data: null, active: true }]);

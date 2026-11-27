@@ -4,8 +4,8 @@ Prompted by the bug fixed in `28b322c`: a campaign's queued/sent history was
 written to whichever workspace happened to be open, not the one the campaign
 was started in. This document asks where else the same mistake lives, reviews
 the product from three seats (UX designer, systems architect, senior
-engineer), and proposes a test plan. **Status: the plan has been run, and F1–F4
-are fixed. See §7 for results and new findings.**
+engineer), and proposes a test plan. **Status: the plan has been run. Every
+finding in scope is fixed (the S1s first, then the rest). See §7.**
 Background: [TEAM_WORKSPACES.md](TEAM_WORKSPACES.md),
 [TEAM_UX_REVIEW.md](TEAM_UX_REVIEW.md).
 
@@ -321,9 +321,10 @@ green.
 
 ## 6. Decisions (made 2026-11-27)
 
-1. **Fixes:** only the S1 findings (F1–F4) are fixed. You review the rest.
+1. **Fixes:** the S1 findings first (F1–F4). Then, at your request, F5–F7,
+   F10–F14, F16 and every N finding.
 2. **Removed / left / read-only team with queued campaigns (F10):** pause and
-   notify. Tests assert this; it is not built yet.
+   notify. Built.
 3. **Sending pace (F8):** stays per workspace (by design).
 4. **Read state in teams (F9):** stays shared, as now (by design).
 
@@ -331,9 +332,9 @@ green.
 
 ## 7. Results (run 2026-11-27, v1.3.147 + this change)
 
-`npx vitest run` in `packages/extension`: **74 files, 1,028 passed, 24
-expected-fail (known bugs), 0 failed.** Before: 65 files, 943 tests. The new
-suite (`src/test/`, 105 tests) was run three times with the same result.
+`npx vitest run` in `packages/extension`: **74 files, 1,053 passed, 0
+expected-fail, 0 failed** (two runs). Before: 65 files, 943 tests. The new suite
+is `src/test/`: 106 tests.
 
 Test cases came from three role reviews (UX designer 37, systems architect 39,
 senior engineer 30). They were merged and de-duplicated into the files below.
@@ -350,8 +351,8 @@ senior engineer 30). They were merged and de-duplicated into the files below.
 - **Known bugs** are written as `bug(...)`, which is `it.fails`. Each one tests
   the correct behaviour, so the suite stays green while the bug stands and turns
   red the moment it is fixed (then `bug(` becomes `it(`). `XWS_STRICT=1` runs
-  them as plain tests to show why each fails. All 24 currently fail on their
-  assertion, not on the harness.
+  them as plain tests to show why each fails. None are left: every one was
+  confirmed failing on its assertion first, then fixed and flipped to `it(`.
 - **Ratchets:**
   - `xws.sweep.test.ts` runs 10 write paths × 10 switch points. It must leave
     the other workspace unchanged, apart from a checked-in list of known
@@ -362,7 +363,7 @@ senior engineer 30). They were merged and de-duplicated into the files below.
   
   Both fail on a new entry and on a stale one, so the lists can only shrink.
 
-### Fixed in this change (S1)
+### Fixed, first pass (S1)
 
 | Finding | Fix | Tests |
 | --- | --- | --- |
@@ -378,26 +379,40 @@ senior engineer 30). They were merged and de-duplicated into the files below.
 N6 and N12 were checked against the old `teamService.ts`: both of their tests fail
 there and pass with the fix.
 
-### New findings from the test run (not fixed; for your review)
+### Fixed, second pass (everything else in scope)
 
-| ID | Sev | What the test showed |
-| --- | --- | --- |
-| N1 | S2 | `MUTATE_STORE` reports `success: true` and fires webhooks when the save was refused (read-only team). |
-| N2 | S2 | A refused whole-store save (`SET_STORE` stamped with another workspace) still diffs the two workspaces and posts bogus `contact.*` events. |
-| N3 | S2 | A campaign whose team has no local copy falls back to the shipped default pace (~4 min) instead of its own (20 min in the test). |
-| N5 | S2 | A switch between sending the daily report and logging it sends the report **twice**. |
-| N7 | S3 | A scheduled campaign whose team was deleted starts with 0 recipients instead of failing with a reason. |
-| N8 | S2 | Leaving a team throws away this computer's unsynced edits to it, with no warning. |
-| N9 | S2 | A dirty team that isn't open is never pushed by the minute alarm, so edits written into it (history, Save to) wait until it is opened. |
-| N10 | S2 | Page and popup writes (`MUTATE_STORE`, `ADD_TAG`, `UPDATE_CONVERSATION`, `SET_STORE` via the legacy handlers) carry no expected workspace. A switch before the lock loads sends the edit to the newly open one (8 sweep leaks). |
-| N11 | S2 | Merging campaign lists with a newer copy from an older build (no `workspace` field) moves a team campaign to Personal. |
-| — | note | `processTick` doesn't check `nextSendAt` itself and relies on its callers (alarm, `kickQueue`). It is safe today, but any new caller would skip the pace. |
+| Finding | Fix |
+| --- | --- |
+| F5 "message sent" actions | Triggers carry the workspace they fired in (`queueTriggeredRun(..., ws)`, keyed per workspace). A campaign send fires its own workspace's actions on its own copy. |
+| F6 send-path links | `resolveChatUrl` / `resolveProfileUrl` / `recordChatUrl` / `recordResolvedThread` use the campaign's workspace. |
+| F7, F16 stale or missing team copy | `freshStoreIn(ws)` pulls a team that isn't open before a scheduled start resolves its audience, and before history gives up on a contact. With no copy and no server, a scheduled start waits and retries. |
+| F10 lost team | `lostWorkspace` + `pauseForLostWorkspace`: before the next send (and before a scheduled start), a campaign whose team is gone or read-only is paused, with a notice naming it and the team. Resume = send the rest without history (`workspaceLossAccepted`). "Delete and merge" re-points the team's campaigns to the merge target. Campaigns now keep `workspaceName` for this. |
+| F11 schedules and the report | `runDueAutomations` and `runDailyReportIfDue` go through every workspace this computer may run (`scheduledWorkspaces`). `mayRunScheduledAutomations(job, ws)` checks the job's own workspace. The old "only the open workspace runs" limit is gone. |
+| F12 writes into another workspace | `mutateStoreIn` fires that workspace's webhooks and triggers whether or not it's open. "Save to" goes through it. |
+| F13 campaign cards | `WorkspaceChip` on active and past cards when the campaign isn't the open workspace's. The scheduled preview and the recipient rows (contact, "Edit profile URL", failure report) only use the open store when it's the campaign's workspace. |
+| F14 START_CAMPAIGN | The dashboard composer, the bulk actions and the panel's "Add to campaign" send the workspace they were in. |
+| N1 refused save | `success: false`, no webhooks, no triggers. The dashboard puts the real store back. |
+| N2 refused SET_STORE | No webhook diff, no triggers. |
+| N3 pace, no copy | No copy of the team → the campaign's own config, not the shipped defaults. |
+| N5 report sent twice | The report's numbers and its "sent today" log both go to its own workspace by name. |
+| N7 scheduled start, team gone | Paused with a reason (F10), not started as "sent to nobody". |
+| N8 leave with unsynced edits | They're uploaded first. If that fails, this computer keeps its copy and the reply says so. |
+| N9 dirty team not open | The minute alarm pushes every dirty team, not only the open one. |
+| N10 page/popup writes | `MUTATE_STORE` (panel, dashboard, popup) and `ADVANCE_FUNNEL` say which workspace they were showing, and the background writes there by name. The old popup handlers take a top-level `workspace`. With no stamp (an older page), the fallback is the workspace open when the message arrives. The sweep now has no leaks. |
+| N11 merge with an older build | `mergeCampaign` keeps `workspace` / `workspaceName` when the newer copy lacks them. |
 
-### Still standing from §2 (tests waiting as `bug(...)`)
+### Known limits left (by design or out of scope)
 
-F5, F6, F7, F10 (×5), F11, F12, F13 (×3), F14 (×2), F16, plus N1–N3, N5,
-N8, N9, N11. F17, F18 and F19 have passing tests: behaviour is correct
-today.
+- F8 pace per workspace and F9 shared read state: as decided.
+- The bulk reply check (F9's switch part) still writes to the open workspace.
+  It wasn't in this round, and it's listed in the static guard.
+- Automation run records (`facebook_crm_automation_runs`) and "already running"
+  are keyed by automation id, not workspace. The same id in two workspaces
+  would share one record. Copying a workspace doesn't copy automations, and
+  moving one removes the source, so this shouldn't arise.
+- Note: `processTick` doesn't check `nextSendAt` itself and relies on its
+  callers (alarm, `kickQueue`). It's safe today, but a new caller would skip
+  the pace.
 
 ### Not covered automatically
 

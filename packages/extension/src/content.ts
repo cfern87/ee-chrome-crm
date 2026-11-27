@@ -409,7 +409,9 @@ async function mutate(mutations: Mutation[], opts: MutateOpts = {}): Promise<Sto
   const send = (timeoutMs: number) =>
     sendBg<MutateResponse>({
       type: 'MUTATE_STORE',
-      payload: { mutations, ...(opts.here ? { here: true } : {}), ...(opts.target ? { target: opts.target } : {}) },
+      // The workspace this panel is showing, so a switch made elsewhere while
+      // the edit is in flight can't land it in the other one (N10).
+      payload: { mutations, ...(storeCache?.workspace ? { workspace: storeCache.workspace } : {}), ...(opts.here ? { here: true } : {}), ...(opts.target ? { target: opts.target } : {}) },
     }, timeoutMs);
 
   // A null response means the worker didn't answer in time — it was asleep, or
@@ -1896,6 +1898,7 @@ async function queuePresetCampaign(send: PresetCampaignSend): Promise<{ text: st
   const res = await sendBg<{ success: boolean; error?: string }>({
     type: 'START_CAMPAIGN',
     payload: {
+      ...(storeCache?.workspace ? { workspace: storeCache.workspace } : {}),
       template: send.template,
       recipients: send.recipients,
       skipIfUnread: send.skipIfUnread,

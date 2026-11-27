@@ -47,7 +47,7 @@ describe('Deleting a team', () => {
     expect(h.team('beta').conversations.aonly).toBeUndefined();
   });
 
-  bug('F10: an acme campaign still queued after "delete + merge into Personal" logs its history in Personal', async () => {
+  it('F10: an acme campaign still queued after "delete + merge into Personal" logs its history in Personal', async () => {
     const h = await boot('acme');
     h.set('facebook_crm_send_queue', { ...h.get('facebook_crm_send_queue'), paused: true });
     await startCampaign(h, { recipients: [recipient('aonly')] });
@@ -57,7 +57,7 @@ describe('Deleting a team', () => {
     expect(historyOps(h.personal(), 'aonly')).toContain('m');
   });
 
-  bug('F10: ... and that campaign is paused with a notice rather than sending on', async () => {
+  it('F10: ... and that campaign is paused with a notice rather than sending on', async () => {
     const h = await boot('acme');
     h.set('facebook_crm_send_queue', { ...h.get('facebook_crm_send_queue'), paused: true });
     const c = await startCampaign(h, { recipients: [recipient('aonly')] });
@@ -79,9 +79,10 @@ describe('Deleting a team', () => {
     await h.bg.processTick();
     await h.bg.idle();
     const after = campaigns(h).find((x) => x.id === c.campaignId)!;
-    // Known: it activates with 0 recipients today (N7). Recorded here so the
-    // fix (fail with a reason, or pause) has a test waiting.
-    expect(after.recipients).toHaveLength(0);
+    // N7: paused with a reason, not started as "sent to nobody".
+    expect(after.status).toBe('paused');
+    expect(after.pausedReason).toBe('workspace-lost');
+    expect(JSON.stringify(h.get('crm_workspace_notice'))).toMatch(/paused/);
   });
 });
 
@@ -109,6 +110,24 @@ describe('Creating a team with "move my whole Personal workspace"', () => {
   });
 });
 
+describe('Resuming a campaign whose team was lost (F10)', () => {
+  it('resume sends the rest, without writing their history anywhere', async () => {
+    const h = await boot('personal');
+    h.set('facebook_crm_send_queue', { ...h.get('facebook_crm_send_queue'), paused: true });
+    const c = await startCampaign(h, { recipients: [recipient('x')], workspace: 'acme' });
+    h.set('crm_workspaces', { checkedAt: Date.now(), list: [] });
+    h.set('facebook_crm_send_queue', { ...h.get('facebook_crm_send_queue'), paused: false });
+    for (let i = 0; i < 20 && campaigns(h)[0].status !== 'paused'; i++) { await h.bg.processTick(); await h.settle(100); }
+    expect(campaigns(h)[0].status).toBe('paused');
+    const pBefore = JSON.stringify(h.personal().conversations.x);
+    expect((await h.send<any>({ type: 'RESUME_CAMPAIGN', payload: { campaignId: c.campaignId } })).success).toBe(true);
+    for (let i = 0; i < 40 && campaigns(h)[0].recipients[0].status !== 'sent'; i++) { await h.bg.processTick(); await h.settle(100); }
+    expect(campaigns(h)[0].recipients[0].status).toBe('sent');
+    expect(campaigns(h)[0].workspaceLossAccepted).toBe(true);
+    expect(JSON.stringify(h.personal().conversations.x)).toBe(pBefore);
+  });
+});
+
 describe('Leaving or being removed', () => {
   it('removed while acme is open: moved to Personal with a notice naming the team; unsynced edits kept', async () => {
     const h = await boot('acme', { teamInfo: { acme: { name: 'Acme Inc' } } });
@@ -129,7 +148,7 @@ describe('Leaving or being removed', () => {
     expect(JSON.stringify(h.personal())).toBe(before);
   });
 
-  bug('N8: leaving with unsynced team edits uploads them first (or keeps them), never drops them silently', async () => {
+  it('N8: leaving with unsynced team edits uploads them first (or keeps them), never drops them silently', async () => {
     const h = await boot('acme');
     const team = h.team();
     team.conversations.unsynced = conv('unsynced');
@@ -186,7 +205,7 @@ describe('Switching itself', () => {
     expect(s.conversations.x.tags).toEqual(['lead']);
   });
 
-  bug('N9: a dirty team that is not open is still pushed by the minute alarm', async () => {
+  it('N9: a dirty team that is not open is still pushed by the minute alarm', async () => {
     const h = await boot('personal');
     const team = h.team();
     team.conversations.late = conv('late');

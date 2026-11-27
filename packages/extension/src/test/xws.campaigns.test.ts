@@ -35,6 +35,15 @@ async function twoWorkspaces(active: string, over: { personal?: Partial<Store>; 
 
 const recipient = (id: string, name = id) => ({ threadId: id, participantName: name, chatUrl: `https://www.facebook.com/messages/t/${id}/` });
 
+/** Tick the queue (as its alarm would) until `done`, or give up after a few seconds. */
+async function tickUntil(h: Harness, done: () => boolean) {
+  for (let i = 0; i < 40 && !done(); i++) {
+    await h.bg.processTick();
+    await h.bg.idle();
+    await h.settle(100);
+  }
+}
+
 /** Tick until the first recipient of `id` is sent; returns it. */
 async function firstSent(h: Harness, id: string) {
   for (let i = 0; i < 60; i++) {
@@ -130,7 +139,7 @@ describe('Scheduled start (Phase 1 / F7)', () => {
     expect(historyOps(h.personal(), 'x')).not.toContain('q');
   });
 
-  bug('F7: a scheduled acme campaign on a computer with no local copy of acme does not start with nobody', async () => {
+  it('F7: a scheduled acme campaign on a computer with no local copy of acme does not start with nobody', async () => {
     const h = await twoWorkspaces('acme');
     const res = await startCampaign(h, {
       recipients: [], startAt: Date.now() + 60_000, audience: { kind: 'tags', tagIds: ['client'], match: 'any' },
@@ -202,14 +211,14 @@ describe('F5 — "message sent" actions belong to the campaign workspace', () =>
     expect(await waitTag(h, 'acme', 'a-followed')).toBe(true);
   });
 
-  bug('an acme campaign sent with Personal open runs acme\'s action, never Personal\'s', async () => {
+  it('an acme campaign sent with Personal open runs acme\'s action, never Personal\'s', async () => {
     const h = await twoWorkspaces('personal');
     await sendOne(h, 'acme');
     expect(await waitTag(h, 'acme', 'a-followed')).toBe(true);
     expect(h.personal().conversations.x.tags).not.toContain('p-followed');
   });
 
-  bug('an acme send never runs Personal\'s action on Personal\'s copy (cross-fire)', async () => {
+  it('an acme send never runs Personal\'s action on Personal\'s copy (cross-fire)', async () => {
     const h = await twoWorkspaces('personal');
     await sendOne(h, 'acme');
     await h.settle(400);
@@ -218,7 +227,7 @@ describe('F5 — "message sent" actions belong to the campaign workspace', () =>
 });
 
 describe('F6 — the send uses the campaign workspace\'s chat link', () => {
-  bug('a link corrected in acme is used even while Personal (with an older link) is open', async () => {
+  it('a link corrected in acme is used even while Personal (with an older link) is open', async () => {
     const h = await twoWorkspaces('personal');
     const team = h.team();
     team.conversations.x.chatUrl = 'https://www.facebook.com/messages/e2ee/t/777/';
@@ -239,7 +248,7 @@ describe('F14 — START_CAMPAIGN keeps the workspace it was composed in', () => 
     expect(historyOps(h.personal(), 'x')).not.toContain('q');
   });
 
-  bug('the dashboard sends the workspace it composed in (Campaigns.tsx START_CAMPAIGN payload)', async () => {
+  it('the dashboard sends the workspace it composed in (Campaigns.tsx START_CAMPAIGN payload)', async () => {
     const fs = await import('node:fs');
     const path = await import('node:path');
     const src = fs.readFileSync(path.resolve(__dirname, '../dashboard/Campaigns.tsx'), 'utf8');
@@ -264,13 +273,18 @@ describe('F8 — Sending pace is per workspace (by design)', () => {
     expect(q.nextSendAt - sent!.sentAt!).toBeGreaterThanOrEqual(8.5 * 60_000);
   });
 
-  bug('N3: with no local copy of the workspace the campaign keeps its own pace, not the shipped defaults', async () => {
+  it('N3: with no local copy of the workspace the campaign keeps its own pace, not the shipped defaults', async () => {
     const h = await twoWorkspaces('personal');
+    h.set('facebook_crm_send_queue', { ...h.get('facebook_crm_send_queue'), paused: true });
     const res = await startCampaign(h, {
       recipients: [recipient('x'), recipient('aonly')], workspace: 'acme', paceOverride: false,
       config: { minDelayMs: 20 * 60_000, maxDelayMs: 20 * 60_000, batchSize: 50, pauseMinMs: 60_000, pauseMaxMs: 60_000 },
     });
+    // No copy here, and the server can't be reached to get one: acme's
+    // Settings are unknown.
     delete h.mem['facebook_crm_store@team:acme'];
+    h.teamServerDown = true;
+    h.set('facebook_crm_send_queue', { ...h.get('facebook_crm_send_queue'), paused: false });
     const sent = await firstSent(h, res.campaignId);
     const q = h.get('facebook_crm_send_queue');
     expect(q.nextSendAt - sent.sentAt!).toBeGreaterThanOrEqual(19 * 60_000);
@@ -280,34 +294,37 @@ describe('F8 — Sending pace is per workspace (by design)', () => {
 describe('F10 — losing access to the campaign\'s team: pause and notify (decided)', () => {
   const pausedFor = (h: Harness, id: string) => campaigns(h).find((c) => c.id === id)!;
 
-  bug('removed from acme with a queued campaign → it pauses before the next send', async () => {
+  it('removed from acme with a queued campaign → it pauses before the next send', async () => {
     const h = await twoWorkspaces('personal');
+    h.set('facebook_crm_send_queue', { ...h.get('facebook_crm_send_queue'), paused: true });
     const res = await startCampaign(h, { recipients: [recipient('x')], workspace: 'acme' });
     h.set('crm_workspaces', { checkedAt: Date.now(), list: [] }); // no longer a member
-    await h.bg.processTick();
-    await h.bg.idle();
+    h.set('facebook_crm_send_queue', { ...h.get('facebook_crm_send_queue'), paused: false });
+    await tickUntil(h, () => campaigns(h).some((c) => c.status === 'paused'));
     expect(h.content.sends).toHaveLength(0);
     expect(pausedFor(h, res.campaignId).status).toBe('paused');
   });
 
-  bug('acme read-only (owner\'s plan lapsed) → the campaign pauses', async () => {
+  it('acme read-only (owner\'s plan lapsed) → the campaign pauses', async () => {
     const h = await twoWorkspaces('personal');
+    h.set('facebook_crm_send_queue', { ...h.get('facebook_crm_send_queue'), paused: true });
     const res = await startCampaign(h, { recipients: [recipient('x')], workspace: 'acme' });
     const ws = h.get('crm_workspaces');
     ws.list[0].active = false;
     h.set('crm_workspaces', ws);
-    await h.bg.processTick();
-    await h.bg.idle();
+    h.set('facebook_crm_send_queue', { ...h.get('facebook_crm_send_queue'), paused: false });
+    await tickUntil(h, () => campaigns(h).some((c) => c.status === 'paused'));
     expect(h.content.sends).toHaveLength(0);
     expect(pausedFor(h, res.campaignId).status).toBe('paused');
   });
 
-  bug('a visible notice names the campaign and the team', async () => {
+  it('a visible notice names the campaign and the team', async () => {
     const h = await twoWorkspaces('personal');
+    h.set('facebook_crm_send_queue', { ...h.get('facebook_crm_send_queue'), paused: true });
     await startCampaign(h, { recipients: [recipient('x')], workspace: 'acme' });
     h.set('crm_workspaces', { checkedAt: Date.now(), list: [] });
-    await h.bg.processTick();
-    await h.bg.idle();
+    h.set('facebook_crm_send_queue', { ...h.get('facebook_crm_send_queue'), paused: false });
+    await tickUntil(h, () => campaigns(h).some((c) => c.status === 'paused'));
     const notice = JSON.stringify(h.get('crm_workspace_notice') || h.get('crm_campaign_notice') || '');
     expect(notice).toMatch(/acme/);
   });

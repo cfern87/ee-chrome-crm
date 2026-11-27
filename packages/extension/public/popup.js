@@ -216,7 +216,7 @@ function advanceIcon(c, tag, step) {
     if (icon.dataset.busy) return;
     icon.dataset.busy = '1';
     icon.style.opacity = '0.4';
-    send({ type: 'ADVANCE_FUNNEL', payload: { conversationId: c.id, tagId: tag.id } }, (res) => {
+    send({ type: 'ADVANCE_FUNNEL', payload: { workspace: store && store.workspace, conversationId: c.id, tagId: tag.id } }, (res) => {
       // Repaint from what the background actually saved.
       if (res && res.store) store = res.store;
       renderPinned();
@@ -302,7 +302,7 @@ function pinButton(c, isPinned) {
     btn.disabled = true;
     send({
       type: 'MUTATE_STORE',
-      payload: { mutations: [{ op: 'setPinned', conversationId: c.id, pinned: !isPinned }] },
+      payload: { workspace: store && store.workspace, mutations: [{ op: 'setPinned', conversationId: c.id, pinned: !isPinned }] },
     }, (res) => {
       btn.disabled = false;
       // The response carries the post-mutation store, so the popup repaints
@@ -367,7 +367,7 @@ function renderPinned() {
       unpin.disabled = true;
       send({
         type: 'MUTATE_STORE',
-        payload: { mutations: [{ op: 'setPinned', conversationId: c.id, pinned: false }] },
+        payload: { workspace: store && store.workspace, mutations: [{ op: 'setPinned', conversationId: c.id, pinned: false }] },
       }, (res) => {
         if (res && res.store) store = res.store;
         renderPinned();

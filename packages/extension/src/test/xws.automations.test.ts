@@ -21,11 +21,11 @@ const hotSearch = {
 
 const tagDef = (id: string) => ({ id, name: id, color: '#333', createdAt: 1, updatedAt: 1 });
 
-async function boot(active: string, action: Record<string, unknown>, opts: { teamInfo?: Record<string, any>; personalSettings?: Record<string, unknown>; acmeSettings?: Record<string, unknown> } = {}) {
+async function boot(active: string, action: Record<string, unknown>, opts: { teamInfo?: Record<string, any>; personalSettings?: Record<string, unknown>; acmeSettings?: Record<string, unknown>; personalAction?: Record<string, unknown> } = {}) {
   const base = { id: 'auto1', name: 'Mark done', kind: 'search', savedSearchId: 's1', steps: [{ kind: 'addTag', tagId: 'done' }], ...action };
   const personal = storeOf([conv('x', { tags: ['hot'] })], {
     tags: { done: tagDef('done') } as any, savedSearches: { s1: hotSearch } as any,
-    settings: await actionSettings(opts.personalSettings || {}, [base]) as any,
+    settings: await actionSettings(opts.personalSettings || {}, [{ ...base, ...opts.personalAction }]) as any,
   });
   const acme = storeOf([conv('x', { tags: ['hot'] })], {
     tags: { done: tagDef('done') } as any, savedSearches: { s1: hotSearch } as any,
@@ -96,14 +96,14 @@ describe('Scheduled automations and who runs them', () => {
   });
 
   it('team schedule without "Runs on": the owner\'s computer runs it', async () => {
-    const h = await boot('acme', scheduled, { teamInfo: { acme: { role: 'owner' } } });
+    const h = await boot('acme', scheduled, { personalAction: { everyMinutes: 0 }, teamInfo: { acme: { role: 'owner' } } });
     await h.bg.runDueAutomations();
     await runFinished(h);
     expect(tagged(h.team())).toBe(true);
   });
 
   it('team schedule without "Runs on": a plain member\'s computer does NOT run it', async () => {
-    const h = await boot('acme', scheduled, { teamInfo: { acme: { role: 'member' } } });
+    const h = await boot('acme', scheduled, { personalAction: { everyMinutes: 0 }, teamInfo: { acme: { role: 'member' } } });
     await h.bg.runDueAutomations();
     await h.settle(300);
     expect(h.get(RUNS_KEY)?.auto1).toBeFalsy();
@@ -111,27 +111,27 @@ describe('Scheduled automations and who runs them', () => {
   });
 
   it('team schedule "Runs on" me: my computer runs it even as a plain member', async () => {
-    const h = await boot('acme', { ...scheduled, runOn: 'me@x.y' }, { teamInfo: { acme: { role: 'member' } } });
+    const h = await boot('acme', { ...scheduled, runOn: 'me@x.y' }, { personalAction: { everyMinutes: 0 }, teamInfo: { acme: { role: 'member' } } });
     await h.bg.runDueAutomations();
     await runFinished(h);
     expect(tagged(h.team())).toBe(true);
   });
 
   it('team schedule "Runs on" someone else: not on my computer, even as owner', async () => {
-    const h = await boot('acme', { ...scheduled, runOn: 'sam@x.y' }, { teamInfo: { acme: { role: 'owner' } } });
+    const h = await boot('acme', { ...scheduled, runOn: 'sam@x.y' }, { personalAction: { everyMinutes: 0 }, teamInfo: { acme: { role: 'owner' } } });
     await h.bg.runDueAutomations();
     await h.settle(300);
     expect(tagged(h.team())).toBe(false);
   });
 
   it('a read-only team (owner\'s plan lapsed) runs nothing', async () => {
-    const h = await boot('acme', scheduled, { teamInfo: { acme: { role: 'owner', active: false } } });
+    const h = await boot('acme', scheduled, { personalAction: { everyMinutes: 0 }, teamInfo: { acme: { role: 'owner', active: false } } });
     await h.bg.runDueAutomations();
     await h.settle(300);
     expect(tagged(h.team())).toBe(false);
   });
 
-  bug('known limit → F11/architect §6: a Personal schedule still runs while acme is open', async () => {
+  it('known limit → F11/architect §6: a Personal schedule still runs while acme is open', async () => {
     const h = await boot('acme', scheduled, {
       // acme's copy of the action is NOT scheduled; only Personal's is.
       acmeSettings: {},
@@ -183,7 +183,7 @@ describe('F11 — the daily report belongs to its workspace', () => {
     expect((h.personal().settings as any).dailyReportLog).toBeTruthy();
   });
 
-  bug('configured in Personal, acme open all day → still sent', async () => {
+  it('configured in Personal, acme open all day → still sent', async () => {
     const h = await boot('acme', {}, { personalSettings: reportSettings() });
     await h.bg.runDailyReportIfDue();
     await h.bg.idle();
@@ -201,7 +201,7 @@ describe('F11 — the daily report belongs to its workspace', () => {
     expect(reportsSent(owner)).toHaveLength(1);
   });
 
-  bug('a switch between sending the report and logging it does not leave it "unsent" (no double send)', async () => {
+  it('a switch between sending the report and logging it does not leave it "unsent" (no double send)', async () => {
     const h = await boot('personal', {}, { personalSettings: reportSettings() });
     // Switch the moment the report goes out, before its log is written.
     h.beforeWebhookReply = async (url) => { if (url === REPORT_URL) { h.beforeWebhookReply = undefined; await h.switchTo('acme'); } };

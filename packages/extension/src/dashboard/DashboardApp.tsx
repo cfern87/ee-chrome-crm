@@ -814,10 +814,21 @@ export default function DashboardApp() {
     setStore(predicted);
 
     beginSave();
-    const res = await sendBg<{ success?: boolean; store?: Store }>({
+    const res = await sendBg<{ success?: boolean; store?: Store; result?: { ok: boolean } }>({
       type: 'MUTATE_STORE',
-      payload: { mutations },
+      // The workspace on screen, so a switch elsewhere can't divert it (N10).
+      payload: { mutations, workspace: base.workspace || 'personal' },
     }, 30_000).finally(endSave);
+
+    // Refused (read-only team, signed out, plan limit): the answer is the store
+    // as it really is. Put that back rather than keep showing an edit that
+    // never landed (N1).
+    if (res && res.success === false && res.result && res.result.ok === false && res.store && ticket === storeSeqRef.current) {
+      pendingEditsRef.current.clear();
+      storeRef.current = res.store;
+      setStore(res.store);
+      return res.store;
+    }
 
     // Worker asleep or too slow. The optimistic state stands and the pending
     // overlay keeps it on screen; the next refresh reconciles it. Deliberately
@@ -1324,6 +1335,7 @@ export default function DashboardApp() {
       const res = await sendBg<{ success: boolean; error?: string; queued?: number; alreadyQueued?: number }>({
         type: 'START_CAMPAIGN',
         payload: {
+          workspace: current.workspace || 'personal',
           template: send.template,
           recipients: send.recipients,
           skipIfUnread: send.skipIfUnread,

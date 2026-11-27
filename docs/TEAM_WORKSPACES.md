@@ -165,12 +165,13 @@ edited that contact after it arrived (`guardStaleWrite`).
 - Roles are owner / admin / member (everyone can edit the shared data; see
   "Owners and admins"). Read-only seats would be a small server + UI addition.
 - No realtime push; teammates' edits appear within about a minute.
-- A campaign keeps sending while you switch workspaces; its "last contacted"
-  stamps land on the matching contact in whichever workspace is open.
-- Scheduled automations only run for the workspace that is open in the
-  switcher on that computer. A member whose team automation "runs on" them
-  must have the team open for it to fire; the same goes for Personal
-  automations while a team is open.
+- A campaign keeps sending while you switch workspaces. Its history, stamps,
+  webhooks and "message sent" actions belong to the workspace it was started
+  in. If you lose access to that team, it pauses with a notice (see
+  TEAM_CROSS_WORKSPACE_REVIEW.md).
+- Scheduled automations and the daily report run for every workspace on the
+  computer that runs them (the "Runs on" member, or the owner), whichever
+  workspace is open.
 - Not verified against a live Supabase yet: the server half has to be applied
   first (see the Lovable doc's acceptance checks).
 - The invite email itself is not sent by the extension — the invitee sees the

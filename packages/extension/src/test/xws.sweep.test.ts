@@ -21,22 +21,22 @@ interface Action { name: string; prepare?: (h: Harness) => Promise<unknown>; run
 const automation = { id: 'auto1', name: 'Tag', kind: 'search', steps: [{ kind: 'addTag', tagId: 'client2' }] };
 
 const ACTIONS: Action[] = [
-  { name: 'MUTATE_STORE addTags', run: (h) => h.send({ type: 'MUTATE_STORE', payload: { mutations: [{ op: 'addTags', conversationId: 'x', tagIds: ['client2'] }] } }) },
-  { name: 'MUTATE_STORE here', run: (h) => h.send({ type: 'MUTATE_STORE', payload: { here: true, mutations: [{ op: 'setNote', conversationId: 'x', text: 'acme note' }] } }) },
-  { name: 'MUTATE_STORE create', run: (h) => h.send({ type: 'MUTATE_STORE', payload: { mutations: [{ op: 'upsertContact', threadId: 'newbie', allowCreate: true, name: 'N' }] } }) },
+  { name: 'MUTATE_STORE addTags', run: (h) => h.send({ type: 'MUTATE_STORE', payload: { workspace: 'acme', mutations: [{ op: 'addTags', conversationId: 'x', tagIds: ['client2'] }] } }) },
+  { name: 'MUTATE_STORE here', run: (h) => h.send({ type: 'MUTATE_STORE', payload: { workspace: 'acme', here: true, mutations: [{ op: 'setNote', conversationId: 'x', text: 'acme note' }] } }) },
+  { name: 'MUTATE_STORE create', run: (h) => h.send({ type: 'MUTATE_STORE', payload: { workspace: 'acme', mutations: [{ op: 'upsertContact', threadId: 'newbie', allowCreate: true, name: 'N' }] } }) },
   {
     name: 'SET_STORE',
     prepare: (h) => h.send({ type: 'GET_STORE' }),
     run: (h, loaded) => h.send({ type: 'SET_STORE', payload: { ...loaded, conversations: { ...loaded.conversations, x: { ...loaded.conversations.x, tags: ['client', 'client2'], updatedAt: Date.now() } } } }),
   },
-  { name: 'ADD_TAG (popup)', run: (h) => h.send({ type: 'ADD_TAG', payload: { id: 'client3', name: 'c3', color: '#000', createdAt: 1 } }) },
-  { name: 'UPDATE_CONVERSATION (popup)', run: (h) => h.send({ type: 'UPDATE_CONVERSATION', payload: { id: 'x', updates: { participantName: 'Renamed' } } }) },
-  { name: 'DELETE_TAG (popup)', run: (h) => h.send({ type: 'DELETE_TAG', payload: { tagId: 'client' } }) },
+  { name: 'ADD_TAG (popup)', run: (h) => h.send({ type: 'ADD_TAG', workspace: 'acme', payload: { id: 'client3', name: 'c3', color: '#000', createdAt: 1 } }) },
+  { name: 'UPDATE_CONVERSATION (popup)', run: (h) => h.send({ type: 'UPDATE_CONVERSATION', workspace: 'acme', payload: { id: 'x', updates: { participantName: 'Renamed' } } }) },
+  { name: 'DELETE_TAG (popup)', run: (h) => h.send({ type: 'DELETE_TAG', workspace: 'acme', payload: { tagId: 'client' } }) },
   { name: 'LOG_CAMPAIGN_SEND acme', run: (h) => h.send({ type: 'LOG_CAMPAIGN_SEND', payload: { workspace: 'acme', threadId: 'x', message: 'hi', dryRun: false } }) },
   {
     name: 'START_CAMPAIGN',
     prepare: async (h) => h.set('facebook_crm_send_queue', { ...h.get('facebook_crm_send_queue'), paused: true }),
-    run: (h) => h.send({ type: 'START_CAMPAIGN', payload: { template: 'Hi', recipients: [{ threadId: 'x', participantName: 'x', chatUrl: 'https://www.facebook.com/messages/t/x/' }] } }),
+    run: (h) => h.send({ type: 'START_CAMPAIGN', payload: { workspace: 'acme', template: 'Hi', recipients: [{ threadId: 'x', participantName: 'x', chatUrl: 'https://www.facebook.com/messages/t/x/' }] } }),
   },
   {
     name: 'RUN_AUTOMATION',
@@ -47,23 +47,12 @@ const ACTIONS: Action[] = [
   },
 ];
 
-// action @ step → the finding that explains it (first measured 2026-11-27).
-// N10: page/popup writes carry no expected workspace, so a switch that lands
-//      before the store lock loads sends the edit to the newly open one.
-// F14: START_CAMPAIGN takes the workspace when the message arrives.
-// (Fixed and removed: F15 "queued" history after the lock; F3 automation runs.)
-const KNOWN: Record<string, string> = {
-  'MUTATE_STORE addTags @ 1': 'N10',
-  'MUTATE_STORE addTags @ 2': 'N10',
-  'MUTATE_STORE create @ 1': 'N10',
-  'MUTATE_STORE create @ 2': 'N10',
-  'MUTATE_STORE create @ 3': 'N10',
-  'MUTATE_STORE create @ 4': 'N10',
-  'ADD_TAG (popup) @ 1': 'N10',
-  'UPDATE_CONVERSATION (popup) @ 1': 'N10',
-  'START_CAMPAIGN @ 1': 'F14',
-  'START_CAMPAIGN @ 2': 'F14',
-};
+// action @ step → the finding that explains it. Empty since 2026-11-27: the
+// first run found 16 leaks (N10 page/popup writes, F14 campaign start, F15
+// queued history, F3 automation runs), all fixed. Clients now say which
+// workspace they were showing; a write with no stamp (an older page) still
+// falls back to the workspace open as the message arrives.
+const KNOWN: Record<string, string> = {};
 
 /** Personal's content: an empty history bag added by a no-op save is not a change. */
 function content(raw: any): string {

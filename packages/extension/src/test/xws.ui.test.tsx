@@ -47,14 +47,14 @@ const personal = { ...storeOf([conv('p1', { tags: ['client'] }), conv('p2', { ta
 
 function acmeCampaign(over: Partial<Campaign> = {}): Campaign {
   const c = createCampaign({
-    template: 'Hi', workspace: 'acme', name: 'Follow-up',
+    template: 'Hi', workspace: 'acme', workspaceName: 'acme', name: 'Follow-up',
     recipients: [{ threadId: 'x', participantName: 'Xavier', chatUrl: 'https://www.facebook.com/messages/t/x/' }],
   });
   return { ...c, ...over } as Campaign;
 }
 
 describe('F13 — campaigns from another workspace', () => {
-  bug('a campaign card says which workspace it belongs to', () => {
+  it('a campaign card says which workspace it belongs to', () => {
     const el = render(
       <ActiveCampaignsView
         campaigns={[acmeCampaign()]} queue={defaultQueueState()} machines={null}
@@ -64,7 +64,7 @@ describe('F13 — campaigns from another workspace', () => {
     expect(el.textContent).toMatch(/acme/i);
   });
 
-  bug('a scheduled acme campaign does not preview its audience from the open Personal store', () => {
+  it('a scheduled acme campaign does not preview its audience from the open Personal store', () => {
     const c = createCampaign({
       template: 'Hi', workspace: 'acme', recipients: [],
       startAt: Date.now() + 3_600_000, audience: { kind: 'tags', tagIds: ['client'], match: 'any' },
@@ -75,7 +75,7 @@ describe('F13 — campaigns from another workspace', () => {
     expect(el.textContent).not.toMatch(/4\s*match right now/);
   });
 
-  bug('a past acme send does not offer to edit the Personal contact\'s profile link', () => {
+  it('a past acme send does not offer to edit the Personal contact\'s profile link', () => {
     const c = acmeCampaign();
     c.recipients[0] = { ...c.recipients[0], status: 'error', error: 'boom' } as any;
     const onEdit = vi.fn(async () => null);

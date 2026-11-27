@@ -20,7 +20,7 @@ describe('campaign workspace across computers', () => {
     expect(campaignWorkspace(m)).toBe('acme');
   });
 
-  bug('N11: survives a newer copy from an older build that never wrote `workspace`', () => {
+  it('N11: survives a newer copy from an older build that never wrote `workspace`', () => {
     const c = base();
     const older: Campaign = { ...JSON.parse(JSON.stringify(c)), updatedAt: (c.updatedAt || 0) + 10_000 };
     delete (older as any).workspace;
