@@ -3482,7 +3482,14 @@ function resolveSendThreadId(composer: Element): string | null {
 
 // Stamp lastContactedAt — but only for an already-saved contact. A campaign
 // send passes the text it sent, which goes into the contact's history.
-async function markContacted(threadId: string, sent?: { message: string; dryRun: boolean }, manual = false): Promise<void> {
+async function markContacted(threadId: string, sent?: { message: string; dryRun: boolean }, manual = false, logTo?: string): Promise<void> {
+  // A campaign send: its history belongs to the CAMPAIGN's workspace, which
+  // need not be the one open here. The background files it there.
+  if (sent && logTo) {
+    await sendBg({ type: 'LOG_CAMPAIGN_SEND', payload: { workspace: logTo, threadId, message: sent.message, dryRun: sent.dryRun } }, BG_TIMEOUT_MS * 2);
+    if (panelEl && panelEl.style.display !== 'none') renderPanel();
+    return;
+  }
   const store = await getStore();
   // Saved contacts only — never auto-create one just because a message went
   // out. Resolve through aliases so a profile-added contact still counts.
@@ -5092,6 +5099,8 @@ interface SendOptions {
   // look anything gets — worth keeping rather than throwing away once it has
   // answered this one send's question.
   observeAs?: string;
+  // The campaign's workspace: where the "sent" history goes (see markContacted).
+  logTo?: string;
 }
 
 // Type into `composer`, send, and confirm delivery by watching `scope` (the
@@ -5445,7 +5454,7 @@ async function performAutomatedSend(threadId: string, rawMessage: string, dryRun
 
   // Stamp lastContacted on the saved contact, mirroring manual sends, and log
   // the exact text that went out.
-  try { await markContacted(threadId, { message, dryRun }); } catch { /* non-fatal */ }
+  try { await markContacted(threadId, { message, dryRun }, false, opts.logTo); } catch { /* non-fatal */ }
   // Nothing was actually sent in a dry run, so the thread's read state is still
   // whatever it was — saying 'unread' here would be a lie the next campaign
   // would act on.
@@ -5757,7 +5766,7 @@ async function performDrawerSend(threadId: string, rawMessage: string, dryRun = 
   if (!res.ok) {
     return { ok: false, error: res.error, failureKind: res.failureKind, deliveryStatus: res.deliveryStatus, sentAs: res.sentAs, log };
   }
-  try { await markContacted(threadId, { message, dryRun }); } catch { /* non-fatal */ }
+  try { await markContacted(threadId, { message, dryRun }, false, opts.logTo); } catch { /* non-fatal */ }
   if (!dryRun) noteReadState(threadId, 'unread');
   return { ok: true, deliveryStatus: res.deliveryStatus, sentAs: res.sentAs, log };
 }
@@ -5816,11 +5825,12 @@ function handleCrmRequest(request: any): Promise<unknown> | null {
         pageId: typeof payload.requireSender.pageId === 'string' ? payload.requireSender.pageId : undefined,
       }
     : undefined;
+  const logTo = typeof payload.logTo === 'string' && payload.logTo ? payload.logTo : undefined;
   switch (request?.type) {
     case 'CRM_SEND_MESSAGE':
-      return performAutomatedSend(String(payload.threadId), String(payload.message), !!payload.dryRun, { skipIfDelivered: guard, skipIfUnread, requireSender, observeAs: String(payload.threadId) });
+      return performAutomatedSend(String(payload.threadId), String(payload.message), !!payload.dryRun, { skipIfDelivered: guard, skipIfUnread, requireSender, observeAs: String(payload.threadId), logTo });
     case 'CRM_SEND_VIA_DRAWER':
-      return performDrawerSend(String(payload.threadId), String(payload.message), !!payload.dryRun, { skipIfDelivered: guard, skipIfUnread, requireSender, observeAs: String(payload.threadId) });
+      return performDrawerSend(String(payload.threadId), String(payload.message), !!payload.dryRun, { skipIfDelivered: guard, skipIfUnread, requireSender, observeAs: String(payload.threadId), logTo });
     case 'CRM_GET_SENDER_IDENTITY':
       return Promise.resolve(currentSenderIdentity());
     case 'CRM_RESOLVE_PROFILE':

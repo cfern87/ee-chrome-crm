@@ -315,6 +315,51 @@ async function mutateFromPage(mutations: Mutation[], targetId?: string): Promise
 }
 
 /**
+ * Apply edits to ONE workspace's store, whichever is open. Campaign history
+ * (queued / sent) belongs to the campaign's workspace, and a campaign can be
+ * sending — a scheduled one can even START — while a different workspace is
+ * open in the dashboard; writing to "the open store" would file the entries in
+ * the wrong place, or drop them because the contact isn't there.
+ *
+ * The open workspace goes through mutateStore, with its triggers and webhooks.
+ * Any other is loaded, edited and saved directly under the same lock — the
+ * mutateFromPage pattern. A team we can no longer write to is skipped.
+ */
+async function mutateStoreIn(ws: string, mutations: Mutation[]): Promise<boolean> {
+  const active = await getActiveWorkspaceId();
+  if (!ws || ws === active) {
+    const res = await mutateStore(mutations);
+    return res.success;
+  }
+  const target = await writableTarget(ws, active);
+  if (!target) {
+    console.warn(`[CRM] can't write campaign history into workspace ${ws} (left, or read-only) — skipped`);
+    return false;
+  }
+  const stamped = await withMember(mutations);
+  const result = await withStoreLock(async () => {
+    const other = await loadStoreIn(ws);
+    const { store: next, changed } = applyMutations(other, stamped);
+    return changed ? saveStoreIn(ws, next) : ({ ok: true, pending: 0, itemLimitReached: false } as SaveResult);
+  });
+  if (isTeamWorkspace(ws)) void teamService.syncTeam(ws);
+  return result.ok || result.pending > 0;
+}
+
+/**
+ * A campaign message went out (content script, CRM_SEND_MESSAGE with logTo):
+ * stamp the contact and log the text in the campaign's workspace. Saved
+ * contacts only, resolved through aliases there — same rule as the content
+ * script's own markContacted.
+ */
+async function logCampaignSend(ws: string, threadId: string, message: string, dryRun: boolean): Promise<boolean> {
+  const store = await loadStoreIn(ws);
+  const conv = store.conversations[threadId] || buildThreadIndex(store).get(threadId.toLowerCase());
+  if (!conv) return false;
+  return mutateStoreIn(ws, [{ op: 'markContacted', conversationId: conv.id, message, dryRun }]);
+}
+
+/**
  * Move a contact from the open workspace into another one: copied there (with
  * its history; tags the target doesn't have are dropped, since tag ids are per
  * workspace), then deleted here. Used right after a contact was captured into
@@ -1076,7 +1121,9 @@ type DupGuard = 'sent-only' | 'not-failed';
 // Campaign-level conditions on whether a send is allowed to happen at all, as
 // opposed to how it is performed. Threaded down to the content script, which is
 // the only place that can see the conversation and answer them.
-interface SendGate { skipIfUnread?: boolean; requireSender?: SenderRequirement }
+// logTo: the campaign's workspace — the content script hands the "sent" log
+// back to logCampaignSend for it instead of writing into the open workspace.
+interface SendGate { skipIfUnread?: boolean; requireSender?: SenderRequirement; logTo?: string }
 
 // The campaign's own "Send as" choice (Campaign.sendAs), as the content
 // script's sender check wants it.
@@ -1103,7 +1150,7 @@ const SEND_PORT_TIMEOUT_MS = 180_000;
 async function attemptSend(tabId: number, r: Campaign['recipients'][number], dryRun: boolean, skipIfDelivered: DupGuard | undefined, log: string[], opts: SendGate = {}, reloaded = false): Promise<Attempt> {
   const res = await sendViaPort<SendResult>(tabId, {
     type: 'CRM_SEND_MESSAGE',
-    payload: { threadId: r.threadId, message: r.renderedMessage, dryRun, skipIfDelivered, skipIfUnread: opts.skipIfUnread, requireSender: opts.requireSender },
+    payload: { threadId: r.threadId, message: r.renderedMessage, dryRun, skipIfDelivered, skipIfUnread: opts.skipIfUnread, requireSender: opts.requireSender, logTo: opts.logTo },
   }, SEND_PORT_TIMEOUT_MS);
   if (!res) {
     log.push('send port closed without a response');
@@ -1234,7 +1281,7 @@ async function recoverViaProfile(r: Campaign['recipients'][number], dryRun: bool
   const drawerTabId = tabId;
   const drawer = await sendViaPort<SendResult>(drawerTabId, {
     type: 'CRM_SEND_VIA_DRAWER',
-    payload: { threadId: r.threadId, message: r.renderedMessage, dryRun, skipIfDelivered: guard, skipIfUnread: opts.skipIfUnread, requireSender: opts.requireSender },
+    payload: { threadId: r.threadId, message: r.renderedMessage, dryRun, skipIfDelivered: guard, skipIfUnread: opts.skipIfUnread, requireSender: opts.requireSender, logTo: opts.logTo },
   }, SEND_PORT_TIMEOUT_MS);
   if (drawer) log.push(...(drawer.log || []));
 
@@ -2450,17 +2497,15 @@ async function startDueScheduled(all: Campaign[], now = Date.now()): Promise<boo
     changed = true;
     console.log(`[CRM] Scheduled campaign "${c.name}" started — ${c.recipients.length} recipient(s) of ${res.matched} matched${res.missing ? ` (${res.missing})` : ''}`);
     if (c.recipients.length > 0) {
-      // The same bookkeeping an immediate start does. History lives in the
-      // workspace's store; only the open one can be written from here.
-      if (campaignWorkspace(c) === await getActiveWorkspaceId()) {
-        try {
-          await mutateStore([{
-            op: 'logQueued', at: now, dryRun: c.dryRun,
-            entries: c.recipients.map((r) => ({ conversationId: r.threadId, message: r.renderedMessage })),
-          }]);
-        } catch (e) {
-          console.warn('[CRM] could not log queued messages', e);
-        }
+      // The same bookkeeping an immediate start does, into the campaign's own
+      // workspace whichever one is open right now.
+      try {
+        await mutateStoreIn(campaignWorkspace(c), [{
+          op: 'logQueued', at: now, dryRun: c.dryRun,
+          entries: c.recipients.map((r) => ({ conversationId: r.threadId, message: r.renderedMessage })),
+        }]);
+      } catch (e) {
+        console.warn('[CRM] could not log queued messages', e);
       }
       void dispatchWebhook('campaign.started', {
         campaign: { id: c.id, name: c.name, dryRun: c.dryRun, skipIfUnread: !!c.skipIfUnread },
@@ -2658,7 +2703,7 @@ async function processTick(): Promise<void> {
 
     // Perform the actual send (navigates a tab, types, validates). Minutes can
     // pass in here, so everything below re-reads from storage.
-    const result = await sendToRecipient(r, camp.dryRun, { skipIfUnread: !!camp.skipIfUnread, requireSender: senderRequirementFor(camp) });
+    const result = await sendToRecipient(r, camp.dryRun, { skipIfUnread: !!camp.skipIfUnread, requireSender: senderRequirementFor(camp), logTo: campaignWorkspace(camp) });
 
     q = await loadQueue();
     q.inFlight = undefined;
@@ -2924,7 +2969,7 @@ async function startCampaign(
   // The exact message each recipient will get (variations already rolled),
   // into their history. A log write failing must not undo a queued campaign.
   try {
-    await mutateStore([{
+    await mutateStoreIn(campaignWorkspace(camp), [{
       op: 'logQueued',
       at: camp.startedAt,
       dryRun: camp.dryRun,
@@ -3168,7 +3213,7 @@ async function requeueCampaignRecipient(id: string, threadId: string): Promise<{
   await upsertCampaign(c);
   // Queued again, with the same frozen wording — log it like the first time.
   try {
-    await mutateStore([{
+    await mutateStoreIn(campaignWorkspace(c), [{
       op: 'logQueued', at: Date.now(), dryRun: c.dryRun,
       entries: [{ conversationId: threadId, message: c.recipients[idx].renderedMessage }],
     }]);
@@ -3481,6 +3526,11 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
           sendResponse(request.payload?.here
             ? await mutateStore(pageMutations)
             : await mutateFromPage(pageMutations, typeof request.payload?.target === 'string' ? request.payload.target : undefined));
+          break;
+        }
+        case 'LOG_CAMPAIGN_SEND': {
+          const p = request.payload || {};
+          sendResponse({ ok: await logCampaignSend(String(p.workspace || ''), String(p.threadId || ''), String(p.message || ''), !!p.dryRun) });
           break;
         }
         case 'MOVE_CONTACT': {
