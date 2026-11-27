@@ -67,6 +67,11 @@ export type Mutation =
       // Their chat goes into memberChats rather than over the shared link.
       member?: string;
     }
+  // The user accepted (adopt) or turned down (decline) the panel's suggestion
+  // to use the name the open conversation's header shows. The ONLY way a page
+  // read renames a contact whose stored name is fine — see upsertContact.
+  | { op: 'adoptPageName'; conversationId: string; name: string }
+  | { op: 'declinePageName'; conversationId: string; name: string }
   // Attach a legacy/vanity-keyed contact to the real Messenger thread id.
   | { op: 'bindThread'; conversationId: string; threadId: string; chatUrl?: string }
   // Add a contact seen on a Facebook profile page, reusing an existing record
@@ -296,21 +301,24 @@ function applyOne(store: Store, m: Mutation, now: number): MutationOutcome {
             changed = true;
           }
         }
-        // Names. A hand-set name always wins. Beyond that the rule depends on
-        // how we found this record:
-        //   * direct hit on the store key — this row IS the contact, so keep the
-        //     name in step with what Messenger currently shows;
-        //   * alias hit — the record was captured somewhere better (a profile
-        //     page, a CSV import), so a sidebar row only overwrites a name that
-        //     is damaged (see isDamagedName: chrome, 'Unknown', or one of the
-        //     user's own tag names scraped off our injected chips). Damaged
-        //     names that are name-SHAPED are why this isn't just looksLikeName —
-        //     "FU" would otherwise be defended as a real name forever.
-        const aliasMatch = ownerId !== m.threadId;
+        // Names are written ONCE, when the contact is created (below). After
+        // that a page read may only REPAIR a stored name that is damaged (see
+        // isDamagedName: 'Unknown', page chrome, one of the user's own tag
+        // names scraped off our chips, a post header). A fine name is never
+        // replaced from a read: real name changes go through the panel's
+        // suggestion (adoptPageName), and the user's own edits through
+        // renameContact. A hand-set name is never repaired either.
+        //
+        // This used to keep a direct store-key hit "in step with what Messenger
+        // shows", which gave every read a vote: the panel re-reads on each of
+        // its many renders, so a single bad read ("Draft", off an unsent-draft
+        // preview) renamed the contact, synced to every tab, and the next clean
+        // read renamed it back — while the name reader grew one more special
+        // case per Facebook layout. Write-once makes a bad read at worst a bad
+        // first capture, which the suggestion then offers to fix.
         const mayTakeName =
           !conv.nameManual &&
-          (!aliasMatch ||
-            isDamagedName(conv.participantName, Object.values(store.tags).map((t) => t.name)));
+          isDamagedName(conv.participantName, Object.values(store.tags).map((t) => t.name));
         if (m.name && m.name !== 'Unknown' && mayTakeName && conv.participantName !== m.name) {
           conv.participantName = m.name;
           changed = true;
@@ -562,6 +570,31 @@ function applyOne(store: Store, m: Mutation, now: number): MutationOutcome {
         nameManual: true, // don't let DOM scraping override a hand-set name
         updatedAt: now,
       };
+      return { store: next, changed: true, conversationId: m.conversationId };
+    }
+
+    case 'adoptPageName': {
+      const conv = store.conversations[m.conversationId];
+      if (!conv) return { store, changed: false };
+      const name = m.name.trim();
+      // A hand-set name is the user's; a non-name is never adopted.
+      if (conv.nameManual || !looksLikeName(name) || name === conv.participantName) {
+        return { store, changed: false, conversationId: m.conversationId };
+      }
+      const next = copy(store);
+      const updated: Conversation = { ...conv, participantName: name, updatedAt: now };
+      delete updated.nameDeclined;
+      next.conversations[m.conversationId] = updated;
+      return { store: next, changed: true, conversationId: m.conversationId };
+    }
+
+    case 'declinePageName': {
+      const conv = store.conversations[m.conversationId];
+      if (!conv) return { store, changed: false };
+      const name = m.name.trim();
+      if (!name || conv.nameDeclined === name) return { store, changed: false, conversationId: m.conversationId };
+      const next = copy(store);
+      next.conversations[m.conversationId] = { ...conv, nameDeclined: name, updatedAt: now };
       return { store: next, changed: true, conversationId: m.conversationId };
     }
 

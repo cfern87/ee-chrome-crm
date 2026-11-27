@@ -210,6 +210,32 @@
   color: #065fd4;
 }
 
+/* "Facebook shows X — Use it / Keep": the only way a page read renames a
+   contact whose stored name is fine. */
+.fb-crm-name-suggest {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: -4px 0 10px;
+  padding: 6px 8px;
+  background: #f0f6ff;
+  border: 1px solid #cfe0fb;
+  border-radius: 8px;
+  font-size: 12px;
+  color: #1c1e21;
+}
+.fb-crm-name-suggest-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.fb-crm-name-suggest-use,
+.fb-crm-name-suggest-keep {
+  flex-shrink: 0;
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.fb-crm-name-suggest-use { background: #065fd4; border: 1px solid #065fd4; color: #fff; }
+.fb-crm-name-suggest-keep { background: #fff; border: 1px solid #ccd0d5; color: #65676b; }
+
 /* Inline rename editor, shown in place of .fb-crm-name while editing. */
 .fb-crm-name-row-editing { gap: 6px; }
 

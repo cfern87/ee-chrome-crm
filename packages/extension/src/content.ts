@@ -38,7 +38,8 @@ import { PLATFORM_URL, SESSION_KEY } from './license';
 import { profileKey, normalizeProfileUrl, extractThreadFromProfileUrl, RESERVED_FB_PATHS } from './csv';
 import { buildThreadIndex, isUnboundOrphan, planOrphanBinds, threadAliases } from './contacts';
 import type { ThreadRow } from './contacts';
-import { extractNameFromLink, extractActiveThreadName, extractProfilePageName, looksLikePersonName, isDamagedName, explainNameFromLink, explainActiveThreadName } from './names';
+import { extractNameFromLink, extractActiveThreadName, extractProfilePageName, looksLikePersonName, isDamagedName, explainNameFromLink, explainActiveThreadName, cleanName, looksLikeName } from './names';
+import { headerNameSuggestion } from './nameSuggestion';
 import { normalizeText } from './text';
 import { hasConversationRows, hasConversationListRows, mutationsAddedRows } from './sidebarTargets';
 import {
@@ -707,7 +708,7 @@ function noteNameChange(id: string, before: string, after: string): void {
 function recordNameTrace(entry: NameTraceEntry): void {
   if ((entry.kind === 'write' || entry.kind === 'external') && entry.threadId
       && typeof entry.before === 'string' && typeof entry.after === 'string'
-      && !(Array.isArray(entry.ops) && entry.ops.some((o) => String(o).startsWith('renameContact')))) {
+      && !(Array.isArray(entry.ops) && entry.ops.some((o) => /^(renameContact|adoptPageName)/.test(String(o))))) {
     noteNameChange(entry.threadId, entry.before, entry.after);
   }
   void loadNameTrace().then((list) => {
@@ -798,8 +799,69 @@ const NOT_PROFILE_PATHS = new Set([
  * null when nothing qualifies, and nothing else depends on it being found.
  */
 function openThreadProfile(): ThreadProfile | null {
+  return headerProfileLinks()[0]?.profile ?? null;
+}
+
+/**
+ * The open conversation's own name, from its header only: the text of the
+ * header's profile link (the same links openThreadProfile trusts), else a
+ * heading inside the header strip (group chats have no profile link). Never
+ * the sidebar row, whose text runs the name together with the preview line —
+ * that is where "Draft" came from. '' when the header hasn't rendered.
+ */
+function openThreadHeaderName(): string {
+  for (const { a } of headerProfileLinks()) {
+    for (const raw of [a.getAttribute('aria-label'), a.querySelector('img[alt]')?.getAttribute('alt'), a.textContent]) {
+      const n = cleanName(raw);
+      if (looksLikeName(n)) return n;
+    }
+  }
   const main = document.querySelector<HTMLElement>('[role="main"]');
-  if (!main) return null;
+  if (!main) return '';
+  const top = main.getBoundingClientRect().top;
+  for (const h of Array.from(main.querySelectorAll<HTMLElement>('h1, h2, [role="heading"]'))) {
+    const r = h.getBoundingClientRect();
+    const dy = r.top - top;
+    if (!r.width || dy < -4 || dy > 140) continue;
+    const n = cleanName(h.textContent);
+    if (looksLikeName(n)) return n;
+  }
+  return '';
+}
+
+// The header must give the SAME name on two reads at least this far apart
+// before the panel suggests it, so a header caught mid-render (or still showing
+// the previous chat) can't be offered.
+const HEADER_CONFIRM_MS = 1_000;
+let headerRead: { threadId: string; name: string; at: number } | null = null;
+let headerRecheckTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** The header name once it has held still for HEADER_CONFIRM_MS, else ''. */
+function confirmedHeaderName(threadId: string): string {
+  const name = openThreadHeaderName();
+  if (!name) { headerRead = null; return ''; }
+  const now = Date.now();
+  if (headerRead && headerRead.threadId === threadId && headerRead.name === name) {
+    if (now - headerRead.at >= HEADER_CONFIRM_MS) return name;
+  } else {
+    headerRead = { threadId, name, at: now };
+  }
+  // Not confirmed yet: look again shortly, once, so the suggestion appears
+  // without waiting for something else to re-render the panel.
+  if (!headerRecheckTimer) {
+    headerRecheckTimer = setTimeout(() => {
+      headerRecheckTimer = null;
+      if (panelEl && panelEl.style.display !== 'none' && currentPanelThreadId === threadId) void renderPanel();
+    }, HEADER_CONFIRM_MS + 200);
+  }
+  return '';
+}
+
+/** Header-strip links to a Facebook profile, top to bottom. */
+function headerProfileLinks(): Array<{ a: HTMLAnchorElement; profile: ThreadProfile }> {
+  const out: Array<{ a: HTMLAnchorElement; profile: ThreadProfile }> = [];
+  const main = document.querySelector<HTMLElement>('[role="main"]');
+  if (!main) return out;
   const top = main.getBoundingClientRect().top;
   for (const a of Array.from(main.querySelectorAll<HTMLAnchorElement>('a[href]'))) {
     const r = a.getBoundingClientRect();
@@ -815,15 +877,18 @@ function openThreadProfile(): ThreadProfile | null {
     const seg = u.pathname.split('/').filter(Boolean);
     if (seg[0] === 'profile.php') {
       const id = u.searchParams.get('id');
-      if (id && /^\d+$/.test(id)) return { fbUserId: id, profileUrl: `https://www.facebook.com/profile.php?id=${id}` };
+      if (id && /^\d+$/.test(id)) out.push({ a, profile: { fbUserId: id, profileUrl: `https://www.facebook.com/profile.php?id=${id}` } });
       continue;
     }
     if (seg.length !== 1 || NOT_PROFILE_PATHS.has(seg[0].toLowerCase()) || !/^[A-Za-z0-9.]+$/.test(seg[0])) continue;
-    return /^\d+$/.test(seg[0])
-      ? { fbUserId: seg[0], profileUrl: `https://www.facebook.com/profile.php?id=${seg[0]}` }
-      : { fbUsername: seg[0], profileUrl: `https://www.facebook.com/${seg[0]}` };
+    out.push({
+      a,
+      profile: /^\d+$/.test(seg[0])
+        ? { fbUserId: seg[0], profileUrl: `https://www.facebook.com/profile.php?id=${seg[0]}` }
+        : { fbUsername: seg[0], profileUrl: `https://www.facebook.com/${seg[0]}` },
+    });
   }
-  return null;
+  return out;
 }
 
 async function ensureConversation(threadId: string, link?: HTMLAnchorElement, opts: MutateOpts = {}): Promise<Conversation | null> {
@@ -831,9 +896,18 @@ async function ensureConversation(threadId: string, link?: HTMLAnchorElement, op
   // contact re-asserting its chat URL on the sidebar's 2s pass is the common
   // case by a wide margin, and building a diagnostic for it every time would
   // be pure waste. The mutation drops it when the contact turns out to exist.
-  const knownConv = findConversationForThread(await getStore(), threadId);
+  const storeNow = await getStore();
+  const knownConv = findConversationForThread(storeNow, threadId);
   const known = !!knownConv;
-  const offered = link ? getNameFromLink(link) : pageOfferedName(threadId);
+  // A name is offered only when it could be TAKEN: a first capture, or a
+  // stored name that is damaged and may be repaired. upsertContact writes a
+  // name once and never replaces a fine one from a page read (its comment has
+  // why), so reading the page on every render for a known contact was all risk
+  // and no use. Real name changes come through the header suggestion instead
+  // (see headerNameSuggestion).
+  const wantsName = !knownConv || (!knownConv.nameManual
+    && isDamagedName(knownConv.participantName, Object.values(storeNow.tags).map((t) => t.name)));
+  const offered = !wantsName ? '' : link ? getNameFromLink(link) : pageOfferedName(threadId);
   const nameBefore = knownConv?.participantName;
   // Diagnostic: an offer that differs from what's stored is the interesting
   // case (see NAME_TRACE_KEY). Read the page NOW, at the moment of the offer.
@@ -2513,6 +2587,12 @@ async function renderPanelContent() {
   const presets = readActionButtons(store);
   collapsedSections = applySectionToggles(readCollapsedSections(store));
 
+  // "Facebook now shows X — use it?" Only for the conversation that is open
+  // (the header describes that one and nobody else), and never mid-rename.
+  const suggestedName = editingName === null && !isProfilePage() && threadId === getActiveThreadId()
+    ? headerNameSuggestion(conv, confirmedHeaderName(threadId))
+    : null;
+
   panelEl.innerHTML = `
     <div class="fb-crm-header">
       <span>${PRODUCT_NAME}</span>
@@ -2522,6 +2602,12 @@ async function renderPanelContent() {
       ${strip}
       ${justCreatedThread === threadId.toLowerCase() ? justCreatedHtml(stripData) : ''}
       ${nameRowHtml(conv.participantName, !isProfilePage())}
+      ${suggestedName ? `
+        <div class="fb-crm-name-suggest" role="status">
+          <span class="fb-crm-name-suggest-text">Facebook shows <b>${escapeHtml(suggestedName)}</b></span>
+          <button type="button" class="fb-crm-name-suggest-use" id="fb-crm-name-suggest-use">Use it</button>
+          <button type="button" class="fb-crm-name-suggest-keep" id="fb-crm-name-suggest-keep" title="Keep the current name">Keep</button>
+        </div>` : ''}
       <div class="fb-crm-meta">📨 Last contacted: <strong>${formatRelative(conv.lastContactedAt)}</strong></div>
 
       ${presetActionsHtml(presets, store, presetArmed)}
@@ -2592,6 +2678,17 @@ async function renderPanelContent() {
   // may have adopted this thread onto an existing contact keyed under one of its
   // aliases, and every action below addresses the contact by key.
   wirePanelActions(conv.id);
+  if (suggestedName) {
+    panelEl.querySelector('#fb-crm-name-suggest-use')?.addEventListener('click', () => void panelAction(async () => {
+      await mutate([{ op: 'adoptPageName', conversationId: conv.id, name: suggestedName }]);
+      await renderPanel();
+      await injectSidebarTags();
+    }));
+    panelEl.querySelector('#fb-crm-name-suggest-keep')?.addEventListener('click', () => void panelAction(async () => {
+      await mutate([{ op: 'declinePageName', conversationId: conv.id, name: suggestedName }]);
+      await renderPanel();
+    }));
+  }
   wirePanelFields(conv.id, conv, panelFields);
   wirePanelTasks(conv);
   wirePanelTagSearch();

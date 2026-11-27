@@ -308,6 +308,10 @@ export interface Conversation {
   // Set when the user renames the contact by hand. While true, the content
   // script will not overwrite participantName with a name scraped from the DOM.
   nameManual?: boolean;
+  // A name the open conversation's header showed that the user chose NOT to
+  // switch to (the panel's "Facebook now shows X" suggestion → Keep). The
+  // suggestion stays quiet for exactly this name; a different one asks again.
+  nameDeclined?: string;
   // Values for user-defined custom fields, keyed by CustomFieldDef.id. Stored
   // as strings (numbers/dates serialized) to keep the conversation shard small.
   customFields?: Record<string, string>;
