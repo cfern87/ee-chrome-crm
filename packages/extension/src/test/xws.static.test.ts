@@ -52,7 +52,8 @@ function callText(src: string, at: number): string {
 // Fixed 2026-11-27 and gone from this list: F1 (campaign webhooks), F2 (move),
 // F3 (automation runs), F4 (inbound message.send), F15 (mutateStoreIn); then
 // F5 (message-sent triggers), F6 (send path), F11/N5 (schedules, daily report),
-// F12 (writes into other workspaces), N10 (page/popup writes).
+// F12 (writes into other workspaces), N10 (page/popup writes), and the bulk
+// reply check (F9's switch part).
 const ALLOWED: Record<string, [number, string]> = {
   'dispatchWebhook → loadStore': [1, 'open: when no workspace is given (contact edits); campaign events pass theirs'],
   'sendPresetWebhook → loadStore': [1, 'open: a button on the open workspace; automation runs pass theirs'],
@@ -62,8 +63,6 @@ const ALLOWED: Record<string, [number, string]> = {
   'resolveProfileUrl → loadStore': [1, 'open: only with no workspace given; campaign sends pass theirs (F6 fixed)'],
   'recordResolvedThread → mutateStore': [1, 'open: only with no workspace given; campaign sends pass theirs (F6 fixed)'],
   'recordChatUrl → mutateStore': [1, 'open: only with no workspace given; campaign sends pass theirs (F6 fixed)'],
-  'applyScanReport → mutateStore': [1, 'open: a reply check of a selection in the open workspace (F9 scan pinning not in scope)'],
-  'startReadScan → loadStore': [1, 'open: a reply check of a selection in the open workspace (F9 scan pinning not in scope)'],
   'inboundDeps → loadStore': [1, 'F4 fixed: read once per command, which then runs pinned to it'],
   'case GET_CONVERSATIONS → loadStore': [1, 'open: a page asking what is on screen'],
   'case GET_STORE → loadStore': [1, 'open: a page asking what is on screen'],

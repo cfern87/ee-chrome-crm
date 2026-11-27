@@ -1573,12 +1573,16 @@ function scanThreadIdFor(conv: Store['conversations'][string]): string | null {
  * sleeping twelve seconds after a write that never happened would turn a
  * confirm-everything scan into a quarter of an hour of nothing.
  */
-async function applyScanReport(report: ScanReport): Promise<void> {
+async function applyScanReport(report: ScanReport, ws?: string): Promise<void> {
+  // ws: the workspace the reply check was started in. The scroll runs for
+  // minutes; a switch meanwhile must not send the results to the other
+  // workspace's copy of the same people.
+  const target = ws || await getActiveWorkspaceId();
   const chunks = chunkObservations(report.observations, MAX_READ_STATE_WRITES);
   if (!chunks.length) return;
   const delay = chunkDelayMs(await isDriveEnabled());
   for (let i = 0; i < chunks.length; i++) {
-    const res = await mutateStore([{ op: 'observeReadStates', observations: chunks[i] }]);
+    const res = await mutateStoreIn(target, [{ op: 'observeReadStates', observations: chunks[i] }]);
     if (res.changed && i < chunks.length - 1) await new Promise((r) => setTimeout(r, delay));
   }
 }
@@ -1600,7 +1604,7 @@ async function scanWindowBusy(): Promise<string | null> {
   return null;
 }
 
-async function startReadScan(conversationIds: string[]): Promise<{ success: boolean; error?: string }> {
+async function startReadScan(conversationIds: string[], wsIn?: string): Promise<{ success: boolean; error?: string }> {
   if (scanning) {
     return { success: false, error: runningAutomationId ? 'An automation is running. Try again when it finishes.' : 'A reply check is already running.' };
   }
@@ -1623,7 +1627,10 @@ async function startReadScan(conversationIds: string[]): Promise<{ success: bool
     const busy = await scanWindowBusy();
     if (busy) return { success: false, error: busy };
 
-    const store = await loadStore();
+    // Pinned now: the selection belongs to the workspace it was made in (the
+    // dashboard says which), and its results go back there by name.
+    const ws = wsIn || await getActiveWorkspaceId();
+    const store = await loadStoreIn(ws);
     const targets = new Map<string, string>(); // thread id -> conversation key
     // Every id each contact answers to, asked-about id first, so a row under
     // any of them counts (see scanReadStates).
@@ -1657,7 +1664,7 @@ async function startReadScan(conversationIds: string[]): Promise<{ success: bool
     // message channel open for the whole scroll. From this point the JOB owns
     // the claim and releases it when it finishes.
     handedOff = true;
-    void runReadScan(Array.from(targets.keys()), aliasGroups).finally(() => { scanning = false; });
+    void runReadScan(Array.from(targets.keys()), aliasGroups, ws).finally(() => { scanning = false; });
     return { success: true };
   } catch (e) {
     return { success: false, error: String((e as Error)?.message || e) };
@@ -1668,7 +1675,7 @@ async function startReadScan(conversationIds: string[]): Promise<{ success: bool
   }
 }
 
-async function runReadScan(threadIds: string[], aliasGroups: string[][] = []): Promise<void> {
+async function runReadScan(threadIds: string[], aliasGroups: string[][] = [], ws?: string): Promise<void> {
   const log: string[] = [];
   try {
     // The ordinary feed, NOT a Messenger URL.
@@ -1692,7 +1699,7 @@ async function runReadScan(threadIds: string[], aliasGroups: string[][] = []): P
     if (!report) throw new Error('The Messenger window stopped responding.');
 
     await patchReadScan({ phase: 'saving' });
-    await applyScanReport(report);
+    await applyScanReport(report, ws);
 
     const wanted = new Set(threadIds.map((t) => t.toLowerCase()));
     await patchReadScan({
@@ -4052,7 +4059,7 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
         // so there is nothing for the other machines to be told about. The
         // contact writes it produces sync the ordinary way.
         case 'START_READ_SCAN': {
-          sendResponse(await startReadScan((request.payload?.conversationIds || []) as string[]));
+          sendResponse(await startReadScan((request.payload?.conversationIds || []) as string[], await requestWorkspace(request)));
           break;
         }
         case 'GET_READ_SCAN': {
@@ -4305,7 +4312,7 @@ if (import.meta.env?.MODE === 'test') {
   (globalThis as Record<string, unknown>).__crmBackgroundTest = {
     processTick, startDueScheduled, runDueAutomations, runDailyReportIfDue, startAutomation,
     withStoreLock, mutateStore, mutateStoreIn, moveContact, logCampaignSend, startCampaign,
-    fireMessageSentTriggers, sendInboundMessage, applyScanReport, dispatchWebhook, inboundDeps,
+    fireMessageSentTriggers, sendInboundMessage, applyScanReport, startReadScan, dispatchWebhook, inboundDeps,
     idle: async () => { await storeLock; },
   };
 }

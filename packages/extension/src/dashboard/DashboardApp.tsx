@@ -1214,7 +1214,8 @@ export default function DashboardApp() {
     setReadScanError(null);
     const res = await sendBg<{ success: boolean; error?: string }>({
       type: 'START_READ_SCAN',
-      payload: { conversationIds: Array.from(selectedIds) },
+      // The workspace the selection was made in: the results go back there.
+      payload: { conversationIds: Array.from(selectedIds), workspace: storeRef.current.workspace || 'personal' },
     });
     if (!res?.success) { setReadScanError(res?.error || 'Could not start the check.'); return; }
     await refreshReadScan();

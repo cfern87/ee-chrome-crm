@@ -64,6 +64,10 @@ export interface ContentFake {
   reply: (payload: any) => any;
   /** Every CRM_SEND_MESSAGE / CRM_SEND_VIA_DRAWER payload. */
   sends: any[];
+  /** Answer to a reply check's list scroll (CRM_SCAN_READ_STATES); unset = no answer. */
+  scanReply?: (payload: any) => any;
+  /** Runs while the scroll is "in progress", before its answer — e.g. to switch workspace. */
+  beforeScanReply?: (payload: any) => void | Promise<void>;
   /** Whether the fake hands the "sent" log back (LOG_CAMPAIGN_SEND) like content.ts does. */
   logBack: boolean;
 }
@@ -198,6 +202,10 @@ export async function bootBackground(seed: Seed = {}): Promise<Harness> {
             if (res?.ok && content.logBack && p.logTo) {
               await harness.send({ type: 'LOG_CAMPAIGN_SEND', payload: { workspace: p.logTo, threadId: p.threadId, message: p.message, dryRun: !!p.dryRun } });
             }
+            for (const l of msgL) l(res);
+          } else if (msg?.type === 'CRM_SCAN_READ_STATES' && content.scanReply) {
+            await content.beforeScanReply?.(msg.payload);
+            const res = content.scanReply(msg.payload);
             for (const l of msgL) l(res);
           } else {
             for (const l of msgL) l(null);

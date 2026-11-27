@@ -332,9 +332,9 @@ green.
 
 ## 7. Results (run 2026-11-27, v1.3.147 + this change)
 
-`npx vitest run` in `packages/extension`: **74 files, 1,053 passed, 0
-expected-fail, 0 failed** (two runs). Before: 65 files, 943 tests. The new suite
-is `src/test/`: 106 tests.
+`npx vitest run` in `packages/extension`: **75 files, 1,058 passed, 0
+expected-fail, 0 failed**. Before: 65 files, 943 tests. The new suite
+is `src/test/`: 111 tests.
 
 Test cases came from three role reviews (UX designer 37, systems architect 39,
 senior engineer 30). They were merged and de-duplicated into the files below.
@@ -400,12 +400,11 @@ there and pass with the fix.
 | N9 dirty team not open | The minute alarm pushes every dirty team, not only the open one. |
 | N10 page/popup writes | `MUTATE_STORE` (panel, dashboard, popup) and `ADVANCE_FUNNEL` say which workspace they were showing, and the background writes there by name. The old popup handlers take a top-level `workspace`. With no stamp (an older page), the fallback is the workspace open when the message arrives. The sweep now has no leaks. |
 | N11 merge with an older build | `mergeCampaign` keeps `workspace` / `workspaceName` when the newer copy lacks them. |
+| F9 (switch part) bulk reply check | The dashboard sends the workspace the selection was made in. The check loads that workspace's contacts and writes what it saw back there by name, even if you switch while the list scrolls. Tests: `xws.readscan` (5), and the mid-scroll switch test fails against the old code. |
 
 ### Known limits left (by design or out of scope)
 
 - F8 pace per workspace and F9 shared read state: as decided.
-- The bulk reply check (F9's switch part) still writes to the open workspace.
-  It wasn't in this round, and it's listed in the static guard.
 - Automation run records (`facebook_crm_automation_runs`) and "already running"
   are keyed by automation id, not workspace. The same id in two workspaces
   would share one record. Copying a workspace doesn't copy automations, and
@@ -420,7 +419,4 @@ there and pass with the fix.
   was not built: Drive needs OAuth and a big fake. Covered instead:
   - the empty or stale team copy on the sending computer (F7, F16, N3)
   - `workspace` surviving a campaign merge (N11)
-- **The read-state bulk scan** (F9's switch part): it needs the content
-  script's list scroll faked. The open-workspace write is listed in the
-  static guard.
 - **Phase 7 live checks** with two real accounts, after deploy.
