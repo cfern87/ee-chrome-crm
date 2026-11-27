@@ -20,6 +20,7 @@ import {
 } from './storage';
 import type { Store, Tag, Conversation, CustomFieldDef, TagGroup } from './storage';
 import { bucketTags, showsGroupLabels, tagDisplayOrder, type TagBucket } from './tagGrouping';
+import { quickTagOptions, quickTagPick } from './quickTag';
 import { funnelsFor, hiddenFunnelIds, stageEditsFor, isNoOpStageEdit, describeStage, stagePosition, stageTitle, type FunnelView, removeFromFunnelEdits } from './funnel';
 import {
   stepsFor, describePreset, isDestructive, needsConfirm, campaignSendsFor, webhookSendsFor,
@@ -1573,6 +1574,23 @@ let newTagNameFocused = false;
 let tagSearchQuery = '';
 let tagSearchFocused = false;
 
+// The header's "+ Tag" search (quickTag.ts). Module scope so a redraw — any
+// store write, a message arriving included — puts it back as it was. Closed on
+// moving to another contact and on closing the panel.
+let quickTagOpen = false;
+let quickTagQuery = '';
+/** Index of the highlighted row among the ones that can be picked. */
+let quickTagActive = 0;
+/** Whether the search had focus, and how far its list was scrolled, when a redraw removed it. */
+let quickTagRefocus = false;
+let quickTagListTop = 0;
+/** "Added X", shown over the panel for a few seconds after a pick. */
+let quickTagNotice: { text: string; error: boolean; until: number } | null = null;
+/** The funnel a pick landed in, to scroll to and flash once the panel is redrawn. */
+let quickTagReveal: { groupId: string; until: number; scrolled: boolean } | null = null;
+const QUICK_TAG_NOTICE_MS = 3_000;
+const QUICK_TAG_FLASH_MS = 1_600;
+
 // In-progress custom-field edits, keyed by field id, for the same reason as
 // newTagDraft: any storage change rebuilds the panel, and without this a
 // half-typed value would be replaced by the stored one mid-keystroke. An entry
@@ -1854,7 +1872,7 @@ function funnelBarsHtml(allViews: FunnelView[], hiddenIds: string[]): string {
       : '';
 
     const header = `
-      <div class="fb-crm-section-title-row">
+      <div class="fb-crm-section-title-row" data-funnel-row="${groupId}">
         ${title}
         <span class="fb-crm-funnel__meta">${status}${hideBtn}${removeBtn}</span>
       </div>`;
@@ -1889,7 +1907,7 @@ function funnelBarsHtml(allViews: FunnelView[], hiddenIds: string[]): string {
     }).join('');
 
     return `${header}
-      <div class="fb-crm-funnel" role="group" aria-label="${escapeHtml(describeStage(view))}">${steps}</div>`;
+      <div class="fb-crm-funnel" data-funnel-bar="${groupId}" role="group" aria-label="${escapeHtml(describeStage(view))}">${steps}</div>`;
   }).join('');
 
   return bars;
@@ -2155,6 +2173,7 @@ async function togglePanel() {
     deleteArmed = false; // never leave a delete armed behind a closed panel
     presetArmed = null; presetNotice = null;
     funnelRemoveArmed = null;
+    resetQuickTag();
     panelEl.style.display = 'none';
   }
 }
@@ -2331,6 +2350,7 @@ async function renderPanel(): Promise<void> {
   datePickerOpenedAt = 0;
   await renderPanelContent();
   restorePanelScroll();
+  revealQuickTagFunnel();
   if (panelAnchor) positionPanelAt(panelAnchor);
 }
 
@@ -2358,6 +2378,7 @@ function restorePanelScroll(): void {
 
 async function renderPanelContent() {
   if (!panelEl) return;
+  panelEl.classList.remove('fb-crm-quick-open');
 
   // Nothing but the sign-in prompt until there's an account. This is the whole
   // panel — no contact, no tags, no "save this contact" — because none of it
@@ -2416,6 +2437,7 @@ async function renderPanelContent() {
     taskTitleFocused = false;
     tagSearchQuery = '';
     tagSearchFocused = false;
+    resetQuickTag();
   }
   currentPanelThreadId = threadId;
   lastRenderedThread = threadId;
@@ -2593,9 +2615,19 @@ async function renderPanelContent() {
     ? headerNameSuggestion(conv, confirmedHeaderName(threadId))
     : null;
 
+  // Read before the redraw removes the quick-add search. A redraw that only
+  // follows one already in progress keeps the earlier answer.
+  const openSearch = panelEl.querySelector<HTMLElement>('.fb-crm-quick');
+  if (openSearch) {
+    quickTagRefocus = openSearch.contains(document.activeElement);
+    quickTagListTop = openSearch.querySelector('.fb-crm-quick-list')?.scrollTop ?? 0;
+  }
+
   panelEl.innerHTML = `
     <div class="fb-crm-header">
       <span>${PRODUCT_NAME}</span>
+      <button type="button" class="fb-crm-quick-btn" aria-haspopup="dialog" aria-expanded="${quickTagOpen}"
+        title="Search tags and add one to this contact"><span aria-hidden="true">+</span> Tag</button>
       <button class="fb-crm-close">✕</button>
     </div>
     <div class="fb-crm-body">
@@ -2724,6 +2756,7 @@ async function renderPanelContent() {
       try { el.setSelectionRange(v.length, v.length); } catch { /* ignore */ }
     }
   }
+  wireQuickTag(conv.id, store);
 }
 
 /**
@@ -2780,6 +2813,237 @@ function wirePanelTagSearch(): void {
     try { input.setSelectionRange(input.value.length, input.value.length); } catch { /* ignore */ }
   }
 }
+
+// ---- Quick-add tag ("+ Tag" in the header) ----
+//
+// One click and a few letters, wherever the panel is scrolled and whatever is
+// collapsed. The button lives in the header (which never scrolls), and the
+// search covers the panel body rather than hanging off the button: with
+// sections collapsed the panel is short, and it clips anything that overflows.
+
+function resetQuickTag(): void {
+  quickTagOpen = false;
+  quickTagQuery = '';
+  quickTagActive = 0;
+  quickTagRefocus = false;
+  quickTagListTop = 0;
+  quickTagNotice = null;
+  quickTagReveal = null;
+}
+
+function wireQuickTag(threadId: string, store: Store): void {
+  panelEl?.querySelector('.fb-crm-quick-btn')?.addEventListener('click', () => {
+    if (quickTagOpen) { closeQuickTag(); return; }
+    resetQuickTag();
+    quickTagOpen = true;
+    quickTagRefocus = true;
+    panelEl?.querySelector('.fb-crm-quick-toast')?.remove();
+    mountQuickTag(threadId, store);
+    if (panelAnchor) positionPanelAt(panelAnchor);
+  });
+  if (quickTagOpen) mountQuickTag(threadId, store);
+  showQuickTagNotice();
+}
+
+function closeQuickTag(focusButton = false): void {
+  quickTagOpen = false;
+  quickTagQuery = '';
+  panelEl?.querySelector('.fb-crm-quick')?.remove();
+  panelEl?.classList.remove('fb-crm-quick-open');
+  const btn = panelEl?.querySelector<HTMLButtonElement>('.fb-crm-quick-btn');
+  btn?.setAttribute('aria-expanded', 'false');
+  if (focusButton) btn?.focus({ preventScroll: true });
+  if (panelAnchor) positionPanelAt(panelAnchor);
+}
+
+/** Build the search over the panel body. `store` is the one the panel was drawn from. */
+function mountQuickTag(threadId: string, store: Store): void {
+  const conv = store.conversations[threadId];
+  if (!panelEl || !conv) return;
+  panelEl.querySelector('.fb-crm-quick')?.remove();
+
+  const box = document.createElement('div');
+  box.className = 'fb-crm-quick';
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-label', 'Add a tag');
+  box.innerHTML = `
+    <input type="text" class="fb-crm-quick-input" placeholder="Search tags to add…" autocomplete="off" spellcheck="false"
+      role="combobox" aria-expanded="true" aria-controls="fb-crm-quick-list" aria-autocomplete="list" aria-label="Search tags to add" />
+    <div class="fb-crm-quick-list" id="fb-crm-quick-list" role="listbox" aria-label="Tags"></div>
+    <div class="fb-crm-quick-hint">↑↓ to choose · Enter to add · Esc to close</div>`;
+  panelEl.appendChild(box);
+  panelEl.classList.add('fb-crm-quick-open');
+  panelEl.querySelector('.fb-crm-quick-btn')?.setAttribute('aria-expanded', 'true');
+
+  const input = box.querySelector<HTMLInputElement>('.fb-crm-quick-input')!;
+  const list = box.querySelector<HTMLElement>('.fb-crm-quick-list')!;
+  input.value = quickTagQuery;
+
+  const pickable = () => Array.from(list.querySelectorAll<HTMLElement>('[data-quick-add]'));
+
+  const highlight = (scroll: boolean) => {
+    const rows = pickable();
+    quickTagActive = Math.max(0, Math.min(quickTagActive, rows.length - 1));
+    rows.forEach((row, i) => {
+      row.classList.toggle('fb-crm-quick-row--active', i === quickTagActive);
+      row.setAttribute('aria-selected', String(i === quickTagActive));
+    });
+    const active = rows[quickTagActive];
+    if (!active) { input.removeAttribute('aria-activedescendant'); return; }
+    input.setAttribute('aria-activedescendant', active.id);
+    if (!scroll) return;
+    // By hand: scrollIntoView would scroll the Messenger page behind too.
+    const above = active.offsetTop - list.scrollTop;
+    const below = active.offsetTop + active.offsetHeight - list.scrollTop - list.clientHeight;
+    if (above < 0) list.scrollTop += above;
+    else if (below > 0) list.scrollTop += below;
+  };
+
+  const draw = () => {
+    const options = quickTagOptions(conv, store.tags, store.tagGroups, quickTagQuery);
+    if (!options.length) {
+      list.innerHTML = `<div class="fb-crm-quick-empty">${Object.keys(store.tags).length
+        ? `No tags match “${escapeHtml(quickTagQuery.trim())}”`
+        : 'No tags yet. Add one under “Create new tag”.'}</div>`;
+    } else {
+      list.innerHTML = options.map(({ tag, held, hint }, i) => `
+        <div class="fb-crm-quick-row${held ? ' fb-crm-quick-row--held' : ''}" id="fb-crm-quick-opt-${i}" role="option"
+          aria-selected="false" aria-disabled="${held}"${held ? '' : ` data-quick-add="${escapeAttr(tag.id)}"`}>
+          <span class="${chipClass(tag)}" style="${chipStyle(tag)}" title="${chipTitle(tag)}">${chipHiddenMark(tag)}${escapeHtml(tag.name)}</span>
+          <span class="fb-crm-quick-meta">${held ? '✓ Added' : escapeHtml(hint)}</span>
+        </div>`).join('');
+    }
+    highlight(false);
+  };
+
+  draw();
+  list.scrollTop = quickTagListTop;
+
+  input.addEventListener('input', () => {
+    quickTagQuery = input.value;
+    quickTagActive = 0;
+    draw();
+    list.scrollTop = 0;
+  });
+  // Keys stop at the box, so Messenger's own shortcuts never see them.
+  box.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.isComposing) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const n = pickable().length;
+      if (!n) return;
+      quickTagActive = (quickTagActive + (e.key === 'ArrowDown' ? 1 : n - 1)) % n;
+      highlight(true);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const row = pickable()[quickTagActive];
+      if (row) pickQuickTag(threadId, row.dataset.quickAdd!);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      if (input.value) {
+        input.value = '';
+        input.dispatchEvent(new Event('input'));
+      } else {
+        closeQuickTag(true);
+      }
+    } else if (e.key === 'Tab') {
+      e.preventDefault();
+      closeQuickTag(true);
+    }
+  });
+  // Keeps focus in the search while the list is being clicked.
+  list.addEventListener('mousedown', (e) => e.preventDefault());
+  list.addEventListener('click', (e) => {
+    const row = (e.target as Element).closest<HTMLElement>('[data-quick-add]');
+    if (row) pickQuickTag(threadId, row.dataset.quickAdd!);
+  });
+
+  if (quickTagRefocus) {
+    input.focus({ preventScroll: true });
+    try { input.setSelectionRange(input.value.length, input.value.length); } catch { /* ignore */ }
+  }
+}
+
+/** Add the picked tag. Closes the search first, so the result is in view and nothing can be pressed twice. */
+function pickQuickTag(threadId: string, tagId: string): void {
+  closeQuickTag(true);
+  const pickedOn = lastRenderedThread;
+  void panelAction(async () => {
+    // A fresh read, as for a funnel-stage click: the contact may have changed since the list was drawn.
+    const store = await getStore();
+    const conv = store.conversations[threadId];
+    if (!conv) return;
+    const pick = quickTagPick(conv, tagId, store.tags, store.tagGroups);
+    if (!pick.mutations.length) return;
+    const next = await mutate(pick.mutations);
+    // Nothing to say if the panel moved to another contact while this was saving.
+    if (lastRenderedThread === pickedOn) {
+      const saved = !!next.conversations[threadId]?.tags.includes(tagId);
+      quickTagNotice = {
+        text: saved ? pick.notice : lastSaveRefusal || "Couldn't add that tag. Try again.",
+        error: !saved,
+        until: Date.now() + QUICK_TAG_NOTICE_MS,
+      };
+      if (saved && pick.funnelGroupId) {
+        // A last-stage pick would otherwise collapse the bar to "Completed".
+        expandedFunnels.add(pick.funnelGroupId);
+        quickTagReveal = { groupId: pick.funnelGroupId, until: Date.now() + QUICK_TAG_FLASH_MS, scrolled: false };
+      }
+    }
+    await renderPanel();
+    // The redraw replaced the button focus went back to; give it to the new one,
+    // so adding a second tag from the keyboard is Enter again.
+    if (document.activeElement === document.body) {
+      panelEl?.querySelector<HTMLButtonElement>('.fb-crm-quick-btn')?.focus({ preventScroll: true });
+    }
+    await injectSidebarTags();
+  });
+}
+
+/** The confirmation line: the one sign of a plain tag landing while "Tags on this conversation" is collapsed. */
+function showQuickTagNotice(): void {
+  panelEl?.querySelector('.fb-crm-quick-toast')?.remove();
+  const notice = quickTagNotice;
+  if (!panelEl || !notice || notice.until <= Date.now()) { quickTagNotice = null; return; }
+  const el = document.createElement('div');
+  el.className = `fb-crm-quick-toast${notice.error ? ' fb-crm-quick-toast--error' : ''}`;
+  el.setAttribute('role', 'status');
+  el.textContent = `${notice.error ? '' : '✓ '}${notice.text}`;
+  panelEl.appendChild(el);
+  setTimeout(() => el.remove(), notice.until - Date.now());
+}
+
+/** Bring the funnel a quick-added stage belongs to into view, and flash it. */
+function revealQuickTagFunnel(): void {
+  const reveal = quickTagReveal;
+  if (!reveal) return;
+  if (reveal.until <= Date.now()) { quickTagReveal = null; return; }
+  const body = panelEl?.querySelector<HTMLElement>('.fb-crm-body');
+  const find = (attr: string) => Array.from(body?.querySelectorAll<HTMLElement>(`[${attr}]`) ?? [])
+    .find((el) => el.getAttribute(attr) === reveal.groupId);
+  const row = find('data-funnel-row');
+  if (!body || !row) return;
+  const bar = find('data-funnel-bar');
+  bar?.classList.add('fb-crm-funnel--flash');
+  if (reveal.scrolled) return;
+  reveal.scrolled = true;
+  const view = body.getBoundingClientRect();
+  const top = row.getBoundingClientRect().top;
+  const bottom = (bar ?? row).getBoundingClientRect().bottom;
+  if (top >= view.top && bottom <= view.bottom) return;
+  body.scrollTop += top - view.top - 8;
+  panelScroll = { thread: lastRenderedThread, top: body.scrollTop };
+}
+
+// A press anywhere but the search or its button closes it. Capture phase, so
+// the pressed control's own handler still runs.
+document.addEventListener('pointerdown', (e) => {
+  if (!quickTagOpen) return;
+  const target = e.target as Element | null;
+  if (target?.closest?.('.fb-crm-quick, .fb-crm-quick-btn')) return;
+  closeQuickTag();
+}, true);
 
 /**
  * The only thing the panel shows while no account is signed in. The button
@@ -3169,6 +3433,7 @@ function wireClose() {
     presetArmed = null; presetNotice = null;
     editingName = null;  // ...nor a half-typed rename
     editingNameFocused = false;
+    resetQuickTag();
     if (panelEl) panelEl.style.display = 'none';
   });
 }
