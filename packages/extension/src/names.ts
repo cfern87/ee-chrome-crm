@@ -297,6 +297,16 @@ export function looksLikeName(s: string | null | undefined): boolean {
   return /^[\p{L}][\p{L} .'’\-]*$/u.test(v);
 }
 
+/**
+ * Does this raw row text START with a "Label: message" preview — "You: …",
+ * "Draft: …", "Bob: …"? Leading label up to 40 chars, a colon, then actual
+ * content. A bare trailing "Draft: " (nothing after the colon) is left alone:
+ * it cleans to "Draft:" and looksLikeName already rejects the colon.
+ */
+function isPreviewLine(raw: string): boolean {
+  return /^[^:\n]{1,40}:\s*\S/.test(raw.replace(/\s+/g, ' ').trim());
+}
+
 /** Pick the best name out of a Messenger sidebar conversation row (an <a>). */
 export function extractNameFromLink(link: Element): string {
   // Every read below skips the extension's own injected nodes (see
@@ -315,9 +325,16 @@ export function extractNameFromLink(link: Element): string {
   // 3. Score the visible text nodes: the name is a short, name-shaped span that
   //    usually appears more than once in the nested markup. Prefer the shortest
   //    plausible candidate (the tightest name span beats a longer preview).
+  //    A span that reads "Label: message" is the row's PREVIEW line, never its
+  //    name, and is skipped outright. cleanName's sender-prefix rule cuts it to
+  //    the label, which is short and name-shaped: "Draft: you said you'd do
+  //    your best…" became "Draft" and beat "Angela Langlotz" on length, and a
+  //    group row's "Bob: see you there" would offer "Bob" for the whole group.
   const cands = Array.from(link.querySelectorAll('span, div'))
     .filter((el) => !isOwnUi(el))
-    .map((el) => cleanName(pageTextOf(el)))
+    .map((el) => pageTextOf(el))
+    .filter((raw) => !isPreviewLine(raw))
+    .map((raw) => cleanName(raw))
     .filter((t) => looksLikeName(t));
   if (cands.length) {
     cands.sort((a, b) => a.length - b.length);
@@ -340,14 +357,18 @@ export function explainNameFromLink(link: Element): Record<string, unknown> {
   const rawAlt = img?.getAttribute('alt');
   const rawAria = link.getAttribute('aria-label');
   const seen = new Set<string>();
-  const texts: { raw: string; clean: string; ok: boolean }[] = [];
+  const texts: { raw: string; clean: string; ok: boolean; preview?: true }[] = [];
   for (const el of Array.from(link.querySelectorAll('span, div'))) {
     if (isOwnUi(el)) continue;
     const raw = pageTextOf(el);
     if (!raw || seen.has(raw)) continue;
     seen.add(raw);
     const clean = cleanName(raw);
-    texts.push({ raw: clip(raw) as string, clean: clip(clean) as string, ok: looksLikeName(clean) });
+    const preview = isPreviewLine(raw);
+    texts.push({
+      raw: clip(raw) as string, clean: clip(clean) as string,
+      ok: !preview && looksLikeName(clean), ...(preview ? { preview: true as const } : {}),
+    });
     if (texts.length >= 25) break;
   }
   return {

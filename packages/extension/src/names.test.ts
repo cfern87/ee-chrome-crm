@@ -266,6 +266,28 @@ describe('extractNameFromLink', () => {
     expect(extractNameFromLink(link)).toBe('Isaiah Gibson');
   });
 
+  it('never takes a "Draft:" preview label as the name (live trace, 2026-11-27)', () => {
+    // Real row shape: no img alt, no aria-label, and a preview span whose label
+    // cleans to the short, name-shaped "Draft" — which used to win on length.
+    document.body.innerHTML = `
+      <a href="/messages/t/1285607915">
+        <div><span>Angela Langlotz</span></div>
+        <div><span><div>Unread message:</div><span>Draft: you said you'd do your best. I told you about my project</span></span></div>
+        <span><span>Draft: </span></span>
+        <span> · </span><span>1m</span>
+      </a>`;
+    expect(extractNameFromLink(document.querySelector('a')!)).toBe('Angela Langlotz');
+  });
+
+  it('does not offer a group member’s sender prefix as the group name', () => {
+    document.body.innerHTML = `
+      <a href="/messages/t/555">
+        <span>Weekend trip crew</span>
+        <span>Bob: see you there tomorrow</span>
+      </a>`;
+    expect(extractNameFromLink(document.querySelector('a')!)).toBe('Weekend trip crew');
+  });
+
   it('returns Unknown when nothing on the row looks like a name', () => {
     document.body.innerHTML = `<a href="/messages/t/000"><span>3</span></a>`;
     const link = document.querySelector('a')!;
