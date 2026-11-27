@@ -41,6 +41,22 @@ export function readTileOrder(settings: SettingsBag | undefined): TileOrder | nu
 }
 
 /**
+ * Should a tile order this tab chose still be laid over a store it just read?
+ *
+ * Yes while it hasn't been sent, and after that until a read carries it (or a
+ * newer order made elsewhere) — the write takes seconds to land, and the reads
+ * it triggers on the way still hold the old order. Gives up after `maxAgeMs`,
+ * so a write that failed outright doesn't pin the screen forever.
+ */
+export function keepPendingTileOrder(
+  pending: TileOrder, loaded: TileOrder | null, unsent: boolean, now: number, maxAgeMs: number,
+): boolean {
+  if (unsent) return true;
+  if (loaded && loaded.at >= pending.at) return false;
+  return now - pending.at <= maxAgeMs;
+}
+
+/**
  * `settings` with the tile order set to `ids`, stamped `now`.
  *
  * Resetting writes an empty list rather than deleting the key: a deleted key

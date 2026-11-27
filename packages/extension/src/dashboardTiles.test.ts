@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   DASHBOARD_TILE_ORDER_KEY, arrangeTiles, dropTile, isDefaultOrder, moveTile,
-  readTileOrder, searchTileId, writeTileOrder,
+  keepPendingTileOrder, readTileOrder, searchTileId, writeTileOrder,
 } from './dashboardTiles';
 import { mergeSettings, mergeSettingsWithBase, reconcileCollections } from './settingsMerge';
 
@@ -114,5 +114,31 @@ describe('syncing the order across machines', () => {
     expect(readTileOrder(mergeSettingsWithBase(older, older, newer))?.ids).toEqual(['b', 'a']);
     expect(readTileOrder(mergeSettingsWithBase(older, newer, older))?.ids).toEqual(['b', 'a']);
     expect(readTileOrder(reconcileCollections(older, newer))?.ids).toEqual(['b', 'a']);
+  });
+});
+
+describe('keepPendingTileOrder', () => {
+  const mine = { ids: ['b', 'a'], at: 1_000 };
+  const MAX = 60_000;
+
+  it('keeps an order that has not been sent yet, whatever the read says', () => {
+    expect(keepPendingTileOrder(mine, { ids: ['b', 'a'], at: 1_000 }, true, 2_000, MAX)).toBe(true);
+  });
+
+  // The flicker: the write is on its way, and the refresh it set off read the
+  // store before the new order reached it. Dropping the overlay here is what
+  // put the dragged tile back for ~3 seconds.
+  it('keeps a sent order while reads still carry the older one', () => {
+    expect(keepPendingTileOrder(mine, { ids: ['a', 'b'], at: 500 }, false, 2_000, MAX)).toBe(true);
+    expect(keepPendingTileOrder(mine, null, false, 2_000, MAX)).toBe(true);
+  });
+
+  it('lets go once a read carries it, or a newer order from elsewhere', () => {
+    expect(keepPendingTileOrder(mine, { ids: ['b', 'a'], at: 1_000 }, false, 2_000, MAX)).toBe(false);
+    expect(keepPendingTileOrder(mine, { ids: ['a', 'b'], at: 1_500 }, false, 2_000, MAX)).toBe(false);
+  });
+
+  it('gives up on a write that never lands', () => {
+    expect(keepPendingTileOrder(mine, { ids: ['a', 'b'], at: 500 }, false, 1_000 + MAX + 1, MAX)).toBe(false);
   });
 });

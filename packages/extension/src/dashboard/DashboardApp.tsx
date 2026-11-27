@@ -64,7 +64,7 @@ import { DAILY_REPORT_SECTION_ID } from './DailyReportSettings';
 import { TagFilter, ConvDetail, type TagFilterMode } from './ContactDetail';
 import { TagsPanel, FieldsPanel } from './SchemaPanels';
 import { DashboardPanel } from './DashboardPanel';
-import { DASHBOARD_TILE_ORDER_KEY, readShortname, readTileOrder, writeTileOrder, type TileOrder } from '../dashboardTiles';
+import { DASHBOARD_TILE_ORDER_KEY, keepPendingTileOrder, readShortname, readTileOrder, writeTileOrder, type TileOrder } from '../dashboardTiles';
 import { readRatioTiles, saveRatioTile, deleteRatioTile, tilesUsingSearch, type RatioTile } from '../ratioTiles';
 import { PRODUCT_NAME, PRODUCT_SLUG } from '../product';
 
@@ -146,6 +146,10 @@ function viewSignature(query: QueryGroup, sortBy: SortBy, sortDir: 'asc' | 'desc
 // Long enough to swallow a burst of ↑/↓ clicks into one write, short enough
 // that the reorder is durable by the time the user has looked away.
 const PRESET_ORDER_WRITE_MS = 600;
+// How long a tile reorder keeps being re-applied over reads that don't carry it
+// yet. Far longer than a Drive round-trip; short enough that a write that
+// failed outright doesn't hold the old-looking screen hostage.
+const TILE_ORDER_CONFIRM_MS = 60_000;
 
 /**
  * Progress and result for the on-demand reply check.
@@ -277,8 +281,15 @@ export default function DashboardApp() {
   // order they asked for, and the timer that will write it. See reorderPreset.
   const pendingPresetOrderRef = useRef<string[] | null>(null);
   const presetOrderTimerRef = useRef<number | null>(null);
-  // Same, for the Dashboard's tile order: the stamped value not yet written.
+  // Same, for the Dashboard's tile order: the stamped value this tab chose,
+  // re-applied over every read until a read comes back carrying it (or a newer
+  // one). NOT cleared when the write starts: the write is a whole-store save
+  // that takes seconds to reach Drive, and the onChanged refreshes it sets off
+  // along the way read the old order — clearing early is what made a dropped
+  // tile jump back, then reappear when the write finally landed.
   const pendingTileOrderRef = useRef<TileOrder | null>(null);
+  // Whether that order still has to be sent (the debounce hasn't fired yet).
+  const tileOrderUnsentRef = useRef(false);
   // The workspace the last read came from. When it changes, every "re-apply
   // my recent edit" record above belongs to the OTHER workspace and must go:
   // overlaying them is how a contact saved in Personal showed up in the team
@@ -642,6 +653,7 @@ export default function DashboardApp() {
       pendingEditsRef.current.clear();
       pendingPresetOrderRef.current = null;
       pendingTileOrderRef.current = null;
+      tileOrderUnsentRef.current = false;
     }
     workspaceRef.current = s.workspace;
     // An unwritten reorder is re-applied on top of whatever arrives, so a store
@@ -651,7 +663,16 @@ export default function DashboardApp() {
     const presetsReordered = pendingPresetOrderRef.current
       ? { ...s, savedSearches: applyPresetOrder(s.savedSearches, pendingPresetOrderRef.current) }
       : s;
-    // Same for an unwritten Dashboard tile reorder.
+    // Same for a Dashboard tile reorder that no read has confirmed yet. Once a
+    // read carries it — or a newer order from another machine — it has done
+    // its job; and one that never shows up (the write failed) stops being
+    // forced after a while rather than pinning the screen forever.
+    const pendingTile = pendingTileOrderRef.current;
+    if (pendingTile && !keepPendingTileOrder(
+      pendingTile, readTileOrder(presetsReordered.settings), tileOrderUnsentRef.current, Date.now(), TILE_ORDER_CONFIRM_MS,
+    )) {
+      pendingTileOrderRef.current = null;
+    }
     const reordered = pendingTileOrderRef.current
       ? { ...presetsReordered, settings: { ...presetsReordered.settings, [DASHBOARD_TILE_ORDER_KEY]: pendingTileOrderRef.current } }
       : presetsReordered;
@@ -845,8 +866,9 @@ export default function DashboardApp() {
       window.clearTimeout(tileOrderTimerRef.current);
       tileOrderTimerRef.current = null;
     }
-    if (!pendingTileOrderRef.current) return;
-    pendingTileOrderRef.current = null;
+    if (!tileOrderUnsentRef.current) return;
+    tileOrderUnsentRef.current = false;
+    // pendingTileOrderRef stays set: applyLoaded drops it once a read confirms it.
     void updateStore(storeRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- updateStore closes over refs only
   }, []);
@@ -1644,6 +1666,7 @@ export default function DashboardApp() {
     const next = { ...current, settings };
     storeSeqRef.current++;
     pendingTileOrderRef.current = readTileOrder(settings);
+    tileOrderUnsentRef.current = true;
     storeRef.current = next;
     setStore(next);
 
