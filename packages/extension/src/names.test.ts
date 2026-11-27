@@ -279,6 +279,16 @@ describe('extractNameFromLink', () => {
     expect(extractNameFromLink(document.querySelector('a')!)).toBe('Angela Langlotz');
   });
 
+  it('ignores a wrapper that glues the name onto the "Draft:" preview (live trace, 2026-11-27)', () => {
+    // "Ingrid MoratayaDraft: wait…" cleans to "Ingrid MoratayaDraft", which is
+    // name-shaped on its own; it is a preview line and must not be a candidate.
+    document.body.innerHTML = `
+      <a href="/messages/t/100002241483801">
+        <div><span>Ingrid Morataya</span><span><span>Draft: </span>wait it doesn't make sense inhe</span><span> · </span><span>2m</span></div>
+      </a>`;
+    expect(extractNameFromLink(document.querySelector('a')!)).toBe('Ingrid Morataya');
+  });
+
   it('does not offer a group member’s sender prefix as the group name', () => {
     document.body.innerHTML = `
       <a href="/messages/t/555">
