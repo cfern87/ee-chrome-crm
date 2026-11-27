@@ -12,7 +12,7 @@ import {
   FailedSend, collectUnseenFailures, failureKey,
   noticeAckIn, clearedFailureKeysIn, readLegacyNoticeState, clearLegacyNoticeState,
   writeFailedNoticeAck, writeClearedFailures, type LegacyNoticeState,
-  QueueState, QueueMode, defaultQueueState, activeCampaigns, queueDepth,
+  QueueState, QueueMode, defaultQueueState, activeCampaigns, scheduledCampaigns, queueDepth,
   pendingRecipientIndex, runnableCampaigns, failedRecipients,
 } from '../campaigns';
 import {
@@ -2748,10 +2748,11 @@ export default function DashboardApp() {
               onChange={setCampaignView}
               items={[
                 { id: 'compose', label: 'Compose' },
-                { id: 'active', label: 'Active', count: activeCampaigns(campaigns).length || undefined },
+                // Scheduled campaigns wait on the Active tab, not in Past sends.
+                { id: 'active', label: 'Active', count: (activeCampaigns(campaigns).length + scheduledCampaigns(campaigns).length) || undefined },
                 // Archived campaigns are absent from the list by default, so
                 // counting them here would contradict what the tab opens.
-                { id: 'past', label: 'Past sends', count: campaigns.filter((c) => !c.archived).length || undefined },
+                { id: 'past', label: 'Past sends', count: campaigns.filter((c) => !c.archived && c.status !== 'scheduled').length || undefined },
                 { id: 'templates', label: 'Templates' },
               ]}
             />
@@ -2791,6 +2792,7 @@ export default function DashboardApp() {
                 campaigns={campaigns}
                 queue={queue}
                 pace={readPace(store)}
+                store={store}
                 machines={machines}
                 onChanged={refreshCampaigns}
                 onViewHistory={() => setCampaignView('past')}

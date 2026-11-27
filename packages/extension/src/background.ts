@@ -93,9 +93,12 @@ import {
   expireCampaign,
   pastStopAt,
   notSentCount,
+  dueToStart,
+  activateScheduled,
   type CampaignConfig,
 } from './campaigns';
 import { readPace, paceToConfig, effectivePace } from './pace';
+import { resolveAudience } from './campaignAudience';
 import {
   heartbeat,
   isSendingDevice,
@@ -2419,6 +2422,56 @@ function sweepExpired(all: Campaign[], now = Date.now()): boolean {
   return changed;
 }
 
+// Start every scheduled campaign whose start time has come: resolve its
+// audience against the contacts as they are NOW (that's the whole point of
+// scheduling it rather than queuing it — tags changed in between count) and
+// turn it into an ordinary running campaign at the back of the queue. Sender
+// only, like the sends themselves, so two machines don't each resolve it.
+// Returns whether anything changed; `all` is edited in place.
+async function startDueScheduled(all: Campaign[], now = Date.now()): Promise<boolean> {
+  let changed = false;
+  for (const c of all) {
+    if (!dueToStart(c, now)) continue;
+    if (!c.audience) {
+      // Can't happen through the composer; don't leave it stuck forever.
+      activateScheduled(c, [], 0, now);
+      changed = true;
+      continue;
+    }
+    let store: Store;
+    try {
+      store = await loadStoreIn(campaignWorkspace(c));
+    } catch (e) {
+      console.warn('[CRM] could not load contacts for a scheduled campaign — will retry', e);
+      continue;
+    }
+    const res = resolveAudience(c.audience, store, now);
+    activateScheduled(c, res.recipients, res.matched, now);
+    changed = true;
+    console.log(`[CRM] Scheduled campaign "${c.name}" started — ${c.recipients.length} recipient(s) of ${res.matched} matched${res.missing ? ` (${res.missing})` : ''}`);
+    if (c.recipients.length > 0) {
+      // The same bookkeeping an immediate start does. History lives in the
+      // workspace's store; only the open one can be written from here.
+      if (campaignWorkspace(c) === await getActiveWorkspaceId()) {
+        try {
+          await mutateStore([{
+            op: 'logQueued', at: now, dryRun: c.dryRun,
+            entries: c.recipients.map((r) => ({ conversationId: r.threadId, message: r.renderedMessage })),
+          }]);
+        } catch (e) {
+          console.warn('[CRM] could not log queued messages', e);
+        }
+      }
+      void dispatchWebhook('campaign.started', {
+        campaign: { id: c.id, name: c.name, dryRun: c.dryRun, skipIfUnread: !!c.skipIfUnread },
+        recipientCount: c.recipients.length,
+        scheduled: true,
+      });
+    }
+  }
+  return changed;
+}
+
 async function processTick(): Promise<void> {
   if (processing) return;
   // A read-state scan is scrolling the sender window right now. Navigating it
@@ -2465,6 +2518,7 @@ async function processTick(): Promise<void> {
     if (q.pausedForBatchUntil) q.pausedForBatchUntil = undefined;
 
     const all = await loadCampaigns();
+    await startDueScheduled(all);
     sweepExpired(all);
     sweepFinished(all);
 
@@ -2826,7 +2880,16 @@ async function kickQueue(): Promise<void> {
 async function startCampaign(
   input: NewCampaignInput,
 ): Promise<{ success: boolean; campaignId?: string; error?: string; queued?: number; alreadyQueued?: number }> {
-  if (!input.recipients || input.recipients.length === 0) {
+  const scheduled = input.startAt != null;
+  if (scheduled) {
+    if (!(typeof input.startAt === 'number' && Number.isFinite(input.startAt) && input.startAt > Date.now())) {
+      return { success: false, error: 'The start time has already passed — pick a later one, or send now.' };
+    }
+    if (!input.audience) return { success: false, error: 'A scheduled campaign needs to know who it is for.' };
+    if (input.stopAt != null && !(input.stopAt > input.startAt)) {
+      return { success: false, error: 'The stop time has to be after the start time.' };
+    }
+  } else if (!input.recipients || input.recipients.length === 0) {
     return { success: false, error: 'No recipients selected.' };
   }
   if (!input.template || !input.template.trim()) {
@@ -2834,6 +2897,14 @@ async function startCampaign(
   }
   if (input.stopAt != null && !(typeof input.stopAt === 'number' && input.stopAt > Date.now())) {
     return { success: false, error: 'The stop time has already passed — pick a later one, or leave it blank.' };
+  }
+  if (scheduled) {
+    // Nobody is resolved, logged or messaged yet: that all happens at the
+    // start time, in startDueScheduled. The watchdog keeps the minute.
+    const camp = createCampaign({ ...input, recipients: [], workspace: input.workspace || await getActiveWorkspaceId() });
+    await upsertCampaign(camp);
+    pushQueueSoon();
+    return { success: true, campaignId: camp.id, queued: 0 };
   }
 
   let alreadyQueued = 0;
@@ -2908,6 +2979,35 @@ async function cancelCampaign(id: string): Promise<{ success: boolean }> {
 }
 
 /**
+ * Move a scheduled campaign's start time, or (startAt null) start it now. Its
+ * audience is resolved when it actually starts either way.
+ */
+async function rescheduleCampaign(id: string, startAt: number | null): Promise<{ success: boolean; error?: string }> {
+  const all = await loadCampaigns();
+  const c = all.find((x) => x.id === id);
+  if (!c) return { success: false, error: 'That campaign no longer exists.' };
+  if (c.status !== 'scheduled') return { success: false, error: 'This campaign has already started.' };
+  const now = Date.now();
+  if (startAt !== null) {
+    if (!Number.isFinite(startAt) || startAt <= now) return { success: false, error: 'Pick a time in the future — or use Start now.' };
+    if (c.stopAt && c.stopAt <= startAt) return { success: false, error: 'That is after its stop time. Move the stop time first.' };
+    c.startAt = startAt;
+    await saveCampaigns(all);
+    pushQueueSoon();
+    return { success: true };
+  }
+  if (pastStopAt(c, now)) return { success: false, error: 'Its stop time has already passed.' };
+  c.startAt = now;
+  // Starting is the sender's job (it resolves the audience). If this machine
+  // is the sender, do it right away rather than waiting for the next minute.
+  if (await canSendFromThisMachine()) await startDueScheduled(all, now);
+  await saveCampaigns(all);
+  pushQueueSoon();
+  await kickQueue();
+  return { success: true };
+}
+
+/**
  * Set, move or clear a campaign's stop time (Campaign.stopAt).
  *
  * On a live campaign the new time has to be in the future — "stop now" is
@@ -2925,7 +3025,10 @@ async function setCampaignStopAt(id: string, stopAt: number | null): Promise<{ s
   if (stopAt !== null && stopAt <= Date.now()) {
     return { success: false, error: 'Pick a time in the future — to stop it now, use Cancel.' };
   }
-  const live = c.status === 'running' || c.status === 'paused';
+  if (c.status === 'scheduled' && stopAt !== null && c.startAt && stopAt <= c.startAt) {
+    return { success: false, error: 'The stop time has to be after the start time.' };
+  }
+  const live = c.status === 'running' || c.status === 'paused' || c.status === 'scheduled';
   if (!live && !(c.status === 'cancelled' && c.stoppedAtDeadline)) {
     return { success: false, error: 'This campaign has already finished.' };
   }
@@ -3110,10 +3213,13 @@ async function watchdog(): Promise<void> {
   // is about to write its own outcome back over this list.
   if (!processing && (await canSendFromThisMachine())) {
     const list = await loadCampaigns();
-    if (sweepExpired(list)) {
+    const started = await startDueScheduled(list);
+    const expired = sweepExpired(list);
+    if (started || expired) {
       mirrorQueueClock(list, await loadQueue());
       await saveCampaigns(list);
       pushQueueSoon();
+      if (started) void kickQueue();
     }
   }
 
@@ -3295,7 +3401,7 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
 const QUEUE_MUTATING = new Set([
   'START_CAMPAIGN', 'PAUSE_CAMPAIGN', 'RESUME_CAMPAIGN', 'CANCEL_CAMPAIGN',
   'PAUSE_QUEUE', 'RESUME_QUEUE', 'SET_QUEUE_MODE',
-  'REMOVE_CAMPAIGN_RECIPIENT', 'REQUEUE_CAMPAIGN_RECIPIENT', 'SET_CAMPAIGN_STOP_AT',
+  'REMOVE_CAMPAIGN_RECIPIENT', 'REQUEUE_CAMPAIGN_RECIPIENT', 'SET_CAMPAIGN_STOP_AT', 'RESCHEDULE_CAMPAIGN',
 ]);
 
 chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
@@ -3619,6 +3725,11 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
         case 'SET_CAMPAIGN_STOP_AT': {
           const raw = request.payload?.stopAt;
           sendResponse(await setCampaignStopAt(request.payload.campaignId, raw === null || raw === undefined ? null : Number(raw)));
+          break;
+        }
+        case 'RESCHEDULE_CAMPAIGN': {
+          const raw = request.payload?.startAt;
+          sendResponse(await rescheduleCampaign(request.payload.campaignId, raw === null || raw === undefined ? null : Number(raw)));
           break;
         }
         case 'SET_CAMPAIGN_ARCHIVED': {

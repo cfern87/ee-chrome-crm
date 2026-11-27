@@ -16,8 +16,9 @@ import {
   QueueState, QueueMode, activeCampaigns, queueDepth,
   pendingRecipientIndex, runnableCampaigns, estimateCompletion, createCampaign,
   campaignMatchesQuery, matchingRecipients, failedRecipients, failureReport,
-  notSentCount,
+  notSentCount, scheduledCampaigns, type CampaignAudience,
 } from '../campaigns';
+import { resolveAudience, describeAudience } from '../campaignAudience';
 import { pickVariation, countVariations, variationIssue, VARIATION_COUNT_CAP } from '../variations';
 import { isOnline as isDeviceOnline, LEASE_TTL_MS, type DeviceInfo } from '../devices';
 import { isDisconnected } from '../syncHealth';
@@ -89,6 +90,7 @@ export function statusLabel(s: RecipientStatus): string {
 
 export function StatusBadge({ status, stoppedAtDeadline = false }: { status: Campaign['status']; stoppedAtDeadline?: boolean }) {
   const map: Record<Campaign['status'], { bg: string; fg: string; label: string }> = {
+    scheduled: { bg: '#eef4ff', fg: color.accent.hover, label: '◷ Scheduled' },
     running: { bg: '#e8f5ee', fg: color.success.base, label: '● Running' },
     paused: { bg: color.warning.subtle, fg: color.warning.base, label: '❚❚ Paused' },
     completed: { bg: '#eef2f7', fg: color.text.secondary, label: '✓ Completed' },
@@ -192,6 +194,15 @@ export interface ComposerDraft {
   pace: SendingPace;
   /** Stop time as a datetime-local value ('' or absent = no stop time). */
   stopAt?: string;
+  /** 'later' = hold it as a scheduled campaign until `startAt`. Absent = now. */
+  startMode?: 'now' | 'later';
+  /** Start time as a datetime-local value. */
+  startAt?: string;
+  /** Scheduled only: who it's for, worked out at the start time (CampaignAudience). */
+  audienceKind?: CampaignAudience['kind'];
+  audienceTagIds?: string[];
+  audienceMatch?: 'any' | 'all';
+  audienceSearchId?: string;
   /** Picker narrowed to these ids (see ComposeSeed.restrict), or null for everyone. */
   restrictTo: string[] | null;
   /** Where a narrowed picker came from, shown above it. */
@@ -303,36 +314,68 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
 
   const selectedConvs = conversations.filter((c) => selected.has(c.id));
   const selectedWithUrl = selectedConvs.filter((c) => c.chatUrl);
+
+  // Scheduling. A scheduled campaign is made with a RULE for who gets it
+  // (CampaignAudience), and the sender resolves it at the start time — so a
+  // tag added or removed in between is respected. "Pick contacts" still works:
+  // those people are re-read then (archived since = dropped).
+  const isLater = draft.startMode === 'later';
+  const scheduledStart = isLater ? parseLocalDateTime(draft.startAt) : undefined;
+  const audienceKind: CampaignAudience['kind'] = isLater ? (draft.audienceKind || 'contacts') : 'contacts';
+  const audienceTagIds = draft.audienceTagIds || [];
+  const audienceMatch = draft.audienceMatch || 'any';
+  const draftAudience = useMemo<CampaignAudience | null>(() => {
+    if (audienceKind === 'tags') return audienceTagIds.length ? { kind: 'tags', tagIds: audienceTagIds, match: audienceMatch } : null;
+    if (audienceKind === 'savedSearch') return draft.audienceSearchId ? { kind: 'savedSearch', savedSearchId: draft.audienceSearchId } : null;
+    return selectedWithUrl.length ? { kind: 'contacts', ids: selectedWithUrl.map((c) => c.id) } : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [audienceKind, audienceTagIds.join(','), audienceMatch, draft.audienceSearchId, selectedWithUrl.map((c) => c.id).join(',')]);
+  // "Right now that's N people" for a tag / saved-search audience.
+  const audiencePreview = useMemo(
+    () => (audienceKind !== 'contacts' && draftAudience ? resolveAudience(draftAudience, store) : null),
+    [audienceKind, draftAudience, store],
+  );
+  const readyCount = audiencePreview ? audiencePreview.recipients.length : selectedWithUrl.length;
+
   // "If you start this now": the new campaign dropped into the live queue, so
   // the estimate reflects what's already ahead of it and the queue's mode.
+  // Scheduled: worked out from the start time as if nothing else were queued
+  // then — what will be is unknowable, and the stop-time warning is the part
+  // that matters.
   const composerEta = useMemo(() => {
-    if (selectedWithUrl.length === 0) return null;
+    if (readyCount === 0) return null;
+    if (isLater && !scheduledStart) return null;
     // Campaigns already queued are estimated at the Settings pace; the one
     // being drafted at the pace shown in this composer (which IS the Settings
     // pace unless it has been overridden for this campaign).
     const draftCfg = paceToConfig({ minDelay, maxDelay, batchSize, pauseMin, pauseMax });
     const settingsCfg = paceToConfig(pace);
     const draftStop = parseLocalDateTime(draft.stopAt);
+    const from = scheduledStart ?? Date.now();
     const draftCampaign = {
       ...createCampaign({
         template: '',
-        recipients: selectedWithUrl.map((c) => ({ threadId: c.id, participantName: '' })),
+        recipients: Array.from({ length: readyCount }, (_, i) => ({ threadId: `__p${i}`, participantName: '' })),
         config: draftCfg,
         ...(draftStop ? { stopAt: draftStop } : {}),
       }),
       id: '__composer_preview__',
-      startedAt: Date.now(),
+      startedAt: from,
     };
-    const est = estimateCompletion(campaigns, queue, Date.now(), {
-      extra: draftCampaign,
-      paceFor: (c) => (c.id === draftCampaign.id ? draftCfg : effectivePace(c, settingsCfg)),
-    });
+    const est = scheduledStart
+      ? estimateCompletion([], { ...queue, paused: false, nextSendAt: scheduledStart, inFlight: undefined, pausedForBatchUntil: undefined }, scheduledStart, {
+        extra: draftCampaign, paceFor: () => draftCfg,
+      })
+      : estimateCompletion(campaigns, queue, Date.now(), {
+        extra: draftCampaign,
+        paceFor: (c) => (c.id === draftCampaign.id ? draftCfg : effectivePace(c, settingsCfg)),
+      });
     return {
       text: etaText(est.byCampaign[draftCampaign.id], est.assumesResume),
       cut: est.cutOff[draftCampaign.id] || 0,
-      total: selectedWithUrl.length,
+      total: readyCount,
     };
-  }, [selectedWithUrl.length, minDelay, maxDelay, batchSize, pauseMin, pauseMax, pace, campaigns, queue, draft.stopAt]);
+  }, [readyCount, scheduledStart, minDelay, maxDelay, batchSize, pauseMin, pauseMax, pace, campaigns, queue, draft.stopAt]);
   // The same Settings-pace estimate for the inline queue above the composer.
   const liveEstimate = useMemo(() => {
     const cfg = paceToConfig(pace);
@@ -373,16 +416,25 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
   const start = async () => {
     setError(null);
     if (!template.trim()) { setError('Please type a message template.'); return; }
-    if (selectedWithUrl.length === 0) { setError('Select at least one recipient with a saved chat URL.'); return; }
+    if (isLater) {
+      if (!scheduledStart) { setError('Pick when to start sending.'); return; }
+      if (scheduledStart <= Date.now()) { setError('The start time has already passed — pick a later one, or send now.'); return; }
+      if (!draftAudience) {
+        setError(audienceKind === 'tags' ? 'Pick at least one tag.' : audienceKind === 'savedSearch' ? 'Pick a saved search.' : 'Select at least one recipient with a saved chat URL.');
+        return;
+      }
+    } else if (selectedWithUrl.length === 0) { setError('Select at least one recipient with a saved chat URL.'); return; }
     if (minDelay > maxDelay) { setError('Min delay cannot be greater than max delay.'); return; }
     if (pauseMin > pauseMax) { setError('Min pause cannot be greater than max pause.'); return; }
     if (sendAsInvalid(sendAsValue)) { setError('The Page id must be digits only, or left blank for any Page.'); return; }
     const stopAt = parseLocalDateTime(draft.stopAt);
     if (draft.stopAt && !stopAt) { setError('The stop time is not a valid date and time.'); return; }
     if (stopAt && stopAt <= Date.now()) { setError('The stop time has already passed — pick a later one, or clear it.'); return; }
+    if (stopAt && scheduledStart && stopAt <= scheduledStart) { setError('The stop time has to be after the start time.'); return; }
 
     setStarting(true);
-    const recipients = selectedWithUrl.map((c) => ({ threadId: c.id, participantName: c.participantName, chatUrl: c.chatUrl }));
+    // Scheduled: nobody yet — the background resolves the audience at the start time.
+    const recipients = isLater ? [] : selectedWithUrl.map((c) => ({ threadId: c.id, participantName: c.participantName, chatUrl: c.chatUrl }));
     const res = await sendBg<{ success: boolean; error?: string }>({
       type: 'START_CAMPAIGN',
       payload: {
@@ -397,6 +449,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
         // follows the Settings pace live, including later changes to it.
         ...(describePace(draft.pace) !== describePace(pace) ? { paceOverride: true } : {}),
         ...(stopAt ? { stopAt } : {}),
+        ...(isLater && scheduledStart && draftAudience ? { startAt: scheduledStart, audience: draftAudience } : {}),
         config: {
           minDelayMs: Math.round(minDelay * 60000),
           maxDelayMs: Math.round(maxDelay * 60000),
@@ -564,9 +617,21 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
         {/* Start */}
         <div style={{ background: color.surface.raised, borderRadius: 10, padding: 18, boxShadow: '0 1px 3px rgba(0,0,0,0.08)' }}>
           <div style={{ fontSize: 13, color: color.text.secondary, marginBottom: 10 }}>
-            <strong>{selectedWithUrl.length}</strong> recipient{selectedWithUrl.length !== 1 ? 's' : ''} ready
-            {selectedWithoutUrl.length > 0 && (
-              <span style={{ color: color.warning.base }}> · {selectedWithoutUrl.length} skipped (no chat URL)</span>
+            {audiencePreview ? (
+              <>
+                <strong>{audiencePreview.recipients.length}</strong> contact{audiencePreview.recipients.length !== 1 ? 's' : ''} match right now
+                {audiencePreview.noChatUrl > 0 && (
+                  <span style={{ color: color.warning.base }}> · {audiencePreview.noChatUrl} more without a chat URL</span>
+                )}
+                <span style={{ color: color.text.muted }}> — worked out again when it starts</span>
+              </>
+            ) : (
+              <>
+                <strong>{selectedWithUrl.length}</strong> recipient{selectedWithUrl.length !== 1 ? 's' : ''} ready
+                {selectedWithoutUrl.length > 0 && (
+                  <span style={{ color: color.warning.base }}> · {selectedWithoutUrl.length} skipped (no chat URL)</span>
+                )}
+              </>
             )}
           </div>
           {error && (
@@ -574,7 +639,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
               {error}
             </div>
           )}
-          {selectedAlreadyQueued.length > 0 && (
+          {!audiencePreview && selectedAlreadyQueued.length > 0 && (
             <div style={{ background: color.warning.subtle, color: color.warning.base, borderRadius: 6, padding: '8px 12px', fontSize: 12, marginBottom: 10, lineHeight: 1.5 }}>
               <strong>{selectedAlreadyQueued.length}</strong> selected contact{selectedAlreadyQueued.length !== 1 ? 's are' : ' is'} already
               waiting on a message from another campaign
@@ -583,7 +648,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
               They'll receive both.
             </div>
           )}
-          {active.length > 0 && (
+          {!isLater && active.length > 0 && (
             <div style={{ background: '#eef4ff', color: color.accent.hover, borderRadius: 6, padding: '8px 12px', fontSize: 12, marginBottom: 10, lineHeight: 1.5 }}>
               This joins the existing queue ({active.length} campaign{active.length !== 1 ? 's' : ''} in flight).
               Messages still go out one at a time on the shared pace — nothing sends faster, it just takes turns.
@@ -614,6 +679,42 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
           <div style={{ marginBottom: 10 }}>
             <SendAsPicker value={sendAsValue} onChange={(v) => patch({ sendAs: v.sendAs, sendAsPageId: v.sendAsPageId })} />
           </div>
+          <div style={{ padding: '10px 12px', background: isLater ? '#eef4ff' : color.surface.sunken, borderRadius: 7, marginBottom: 10, border: isLater ? `1px solid ${color.accent.base}` : '1px solid transparent' }}>
+            <div style={{ fontSize: 12, color: color.text.secondary, lineHeight: 1.4 }}>
+              <strong>Start sending</strong>
+            </div>
+            <div style={{ display: 'flex', gap: 14, alignItems: 'center', marginTop: 6, flexWrap: 'wrap', fontSize: 12, color: color.text.secondary }}>
+              <label style={{ display: 'inline-flex', gap: 6, alignItems: 'center', cursor: 'pointer' }}>
+                <input type="radio" name="campaign-start-mode" checked={!isLater} onChange={() => patch({ startMode: 'now' })} />
+                Now
+              </label>
+              <label style={{ display: 'inline-flex', gap: 6, alignItems: 'center', cursor: 'pointer' }}>
+                <input
+                  type="radio"
+                  name="campaign-start-mode"
+                  checked={isLater}
+                  onChange={() => patch({ startMode: 'later', ...(draft.startAt ? {} : { startAt: toLocalDateTime(Date.now() + 3600_000) }) })}
+                />
+                Later, at
+              </label>
+              <input
+                aria-label="Start sending at"
+                type="datetime-local"
+                value={draft.startAt || ''}
+                min={toLocalDateTime(Date.now())}
+                disabled={!isLater}
+                onChange={(e) => patch({ startMode: 'later', startAt: e.target.value })}
+                style={{ padding: '6px 8px', border: `1px solid ${color.border.control}`, borderRadius: 6, fontSize: 13, opacity: isLater ? 1 : 0.5 }}
+              />
+            </div>
+            {isLater && (
+              <div style={{ marginTop: 6, fontSize: 12, color: color.accent.hover, lineHeight: 1.4 }}>
+                Held until then. Who it goes to is worked out <strong>when it starts</strong>, not now — choose the
+                audience under Recipients (by tag or saved search), and anyone tagged or untagged in the meantime is
+                in or out accordingly. It starts on whichever machine is sending at the time.
+              </div>
+            )}
+          </div>
           <div style={{ padding: '10px 12px', background: color.surface.sunken, borderRadius: 7, marginBottom: 10 }}>
             <label htmlFor="campaign-stop-at" style={{ display: 'block', fontSize: 12, color: color.text.secondary, lineHeight: 1.4 }}>
               <strong>Stop sending at</strong> <span style={{ color: color.text.muted }}>(optional)</span> — for time-limited messages
@@ -624,7 +725,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
                 id="campaign-stop-at"
                 type="datetime-local"
                 value={draft.stopAt || ''}
-                min={toLocalDateTime(Date.now())}
+                min={toLocalDateTime(scheduledStart ?? Date.now())}
                 onChange={(e) => patch({ stopAt: e.target.value })}
                 style={{ padding: '6px 8px', border: `1px solid ${color.border.control}`, borderRadius: 6, fontSize: 13 }}
               />
@@ -646,7 +747,9 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
           >
             {starting
               ? 'Queuing…'
-              : `${dryRun ? 'Queue dry run' : active.length > 0 ? 'Add to queue' : 'Start campaign'} → ${selectedWithUrl.length} recipient${selectedWithUrl.length !== 1 ? 's' : ''}`}
+              : isLater
+                ? `${dryRun ? 'Schedule dry run' : 'Schedule'}${scheduledStart ? ` for ${formatDateTime(scheduledStart)}` : ''} → ${audiencePreview ? `${readyCount} matching now` : `${readyCount} recipient${readyCount !== 1 ? 's' : ''}`}`
+                : `${dryRun ? 'Queue dry run' : active.length > 0 ? 'Add to queue' : 'Start campaign'} → ${selectedWithUrl.length} recipient${selectedWithUrl.length !== 1 ? 's' : ''}`}
           </button>
           {composerEta && composerEta.cut > 0 && (
             <div style={{ marginTop: 6, fontSize: 12, color: color.warning.base, textAlign: 'center' }} title={ETA_HINT}>
@@ -658,7 +761,9 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
           {composerEta && composerEta.cut === 0 && composerEta.text && (
             <div style={{ marginTop: 6, fontSize: 12, color: color.text.muted, textAlign: 'center' }} title={ETA_HINT}>
               Would finish {composerEta.text}
-              {active.length > 0 && ` · ${queue.mode === 'sequential' ? 'after the campaigns already queued' : 'interleaved with the campaigns already queued'}`}
+              {isLater
+                ? ' · if nothing else is queued by then'
+                : active.length > 0 && ` · ${queue.mode === 'sequential' ? 'after the campaigns already queued' : 'interleaved with the campaigns already queued'}`}
             </div>
           )}
         </div>
@@ -669,10 +774,50 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
         <div style={{ background: color.surface.raised, borderRadius: 10, padding: 16, boxShadow: '0 1px 3px rgba(0,0,0,0.08)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
             <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700 }}>Recipients</h3>
-            <button onClick={selectAllFiltered} style={{ background: 'none', border: 'none', color: color.accent.base, fontSize: 12, fontWeight: 600, cursor: 'pointer', textDecoration: 'underline' }}>
-              Toggle all shown
-            </button>
+            {audienceKind === 'contacts' && (
+              <button onClick={selectAllFiltered} style={{ background: 'none', border: 'none', color: color.accent.base, fontSize: 12, fontWeight: 600, cursor: 'pointer', textDecoration: 'underline' }}>
+                Toggle all shown
+              </button>
+            )}
           </div>
+          {isLater && (
+            <div role="radiogroup" aria-label="Who it goes to" style={{ display: 'flex', gap: 6, marginBottom: 10, flexWrap: 'wrap' }}>
+              {([
+                ['tags', 'By tag'],
+                ['savedSearch', 'Saved search'],
+                ['contacts', 'Pick contacts'],
+              ] as const).map(([k, label]) => (
+                <button
+                  key={k}
+                  role="radio"
+                  aria-checked={audienceKind === k}
+                  onClick={() => patch({ audienceKind: k })}
+                  style={{ padding: '4px 10px', borderRadius: 12, border: `1px solid ${color.border.control}`, background: audienceKind === k ? color.accent.base : color.surface.raised, color: audienceKind === k ? color.surface.raised : color.text.secondary, fontSize: 12, cursor: 'pointer', fontWeight: 600 }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          {audienceKind !== 'contacts' && (
+            <AudienceRuleEditor
+              kind={audienceKind}
+              store={store}
+              tagBuckets={tagBuckets}
+              showTagBucketLabels={showTagBucketLabels}
+              tagIds={audienceTagIds}
+              match={audienceMatch}
+              searchId={draft.audienceSearchId}
+              preview={audiencePreview}
+              onChange={patch}
+            />
+          )}
+          {audienceKind === 'contacts' && (<>
+          {isLater && (
+            <div style={{ fontSize: 12, color: color.text.muted, marginBottom: 10, lineHeight: 1.4 }}>
+              Exactly these people. They're re-checked when it starts — anyone archived or deleted by then is left out.
+            </div>
+          )}
           {/* A seeded, narrowed picker. Says where the list came from and how
               to get out of it — a filtered picker with no way back would look
               like the rest of the contacts had gone missing. */}
@@ -767,8 +912,100 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
               );
             })}
           </div>
+          </>)}
         </div>
       </div>
+    </div>
+  );
+}
+
+/**
+ * The rule a scheduled campaign's audience is worked out from — tags or a
+ * saved search — and who it matches right now, as a preview.
+ */
+function AudienceRuleEditor({
+  kind, store, tagBuckets, showTagBucketLabels, tagIds, match, searchId, preview, onChange,
+}: {
+  kind: 'tags' | 'savedSearch';
+  store: Store;
+  tagBuckets: ReturnType<typeof bucketTags>;
+  showTagBucketLabels: boolean;
+  tagIds: string[];
+  match: 'any' | 'all';
+  searchId?: string;
+  preview: ReturnType<typeof resolveAudience> | null;
+  onChange: (p: Partial<ComposerDraft>) => void;
+}) {
+  const searches = Object.values(store.savedSearches || {}).sort((a, b) => a.name.localeCompare(b.name));
+  const toggleTag = (id: string) => onChange({ audienceTagIds: tagIds.includes(id) ? tagIds.filter((t) => t !== id) : [...tagIds, id] });
+  const names = preview ? preview.recipients.map((r) => r.participantName || 'Unknown') : [];
+  const chip = (on: boolean): React.CSSProperties => ({ padding: '2px 8px', borderRadius: 10, border: `1px solid ${color.border.control}`, background: on ? color.text.secondary : color.surface.raised, color: on ? color.surface.raised : color.text.secondary, fontSize: 11, cursor: 'pointer', fontWeight: 600 });
+
+  return (
+    <div>
+      {kind === 'tags' && (
+        <>
+          {tagBuckets.length === 0 && <div style={{ fontSize: 12, color: color.text.muted }}>No tags yet.</div>}
+          {tagBuckets.map((b) => (
+            <div key={b.key} style={{ marginTop: 6 }}>
+              {showTagBucketLabels && (
+                <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: 0.4, textTransform: 'uppercase', color: color.text.muted, marginBottom: 3 }}>{b.label}</div>
+              )}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {b.tags.map((t) => {
+                  const on = tagIds.includes(t.id);
+                  return (
+                    <button key={t.id} aria-pressed={on} onClick={() => toggleTag(t.id)} style={{ padding: '3px 9px', borderRadius: 12, border: 'none', background: on ? t.color : t.color + '33', color: on ? color.surface.raised : t.color, fontSize: 11, cursor: 'pointer', fontWeight: 600 }}>
+                      {on ? '✓ ' : ''}{t.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+          {tagIds.length > 1 && (
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 10, fontSize: 12, color: color.text.secondary }}>
+              Has
+              <button style={chip(match === 'any')} onClick={() => onChange({ audienceMatch: 'any' })}>any of them</button>
+              <button style={chip(match === 'all')} onClick={() => onChange({ audienceMatch: 'all' })}>all of them</button>
+            </div>
+          )}
+        </>
+      )}
+      {kind === 'savedSearch' && (
+        searches.length === 0 ? (
+          <div style={{ fontSize: 12, color: color.text.muted, lineHeight: 1.4 }}>
+            No saved searches yet. Build one in Contacts → Advanced search and save it, then pick it here.
+          </div>
+        ) : (
+          <select
+            aria-label="Saved search"
+            value={searchId || ''}
+            onChange={(e) => onChange({ audienceSearchId: e.target.value || undefined })}
+            style={{ width: '100%', padding: '7px 9px', border: `1px solid ${color.border.control}`, borderRadius: 6, fontSize: 13 }}
+          >
+            <option value="">Choose a saved search…</option>
+            {searches.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </select>
+        )
+      )}
+      <div style={{ marginTop: 12, fontSize: 12, color: color.text.muted, lineHeight: 1.4 }}>
+        Worked out again at the start time, so this list can change before then.
+      </div>
+      {preview && (
+        <div style={{ marginTop: 8 }}>
+          <div style={{ fontSize: 11, fontWeight: 600, color: color.text.muted, textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 4 }}>
+            Matching right now ({preview.recipients.length})
+          </div>
+          <div style={{ maxHeight: 360, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 3 }}>
+            {names.length === 0 && <div style={{ fontSize: 12, color: color.text.muted, padding: '8px 0' }}>Nobody, at the moment.</div>}
+            {names.slice(0, 200).map((n, i) => (
+              <div key={i} style={{ fontSize: 13, padding: '5px 9px', borderRadius: 6, background: color.surface.sunken }}>{n}</div>
+            ))}
+            {names.length > 200 && <div style={{ fontSize: 12, color: color.text.muted }}>+{names.length - 200} more</div>}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1048,12 +1285,14 @@ export function SendingFrom({ machines, onChanged }: { machines: MachineView | n
 const ETA_HINT = 'Estimate at your Sending pace in Settings (or a campaign’s own pace, if you changed it when starting that campaign): assumes every send succeeds and uses the middle of each pacing range, in the queue’s current order (Interleave or One at a time). Real sends are randomized, so expect some drift.';
 
 export function ActiveCampaignsView({
-  campaigns, queue, machines, onChanged, onViewHistory, onCompose, pace,
+  campaigns, queue, machines, onChanged, onViewHistory, onCompose, pace, store,
 }: {
   campaigns: Campaign[];
   queue: QueueState;
   /** Settings → Sending pace; the finish estimates are worked out at it. */
   pace?: SendingPace;
+  /** For a scheduled campaign's "matches N right now". */
+  store?: Store;
   machines: MachineView | null;
   onChanged: () => void;
   onViewHistory: () => void;
@@ -1063,6 +1302,19 @@ export function ActiveCampaignsView({
   const nextUp = runnableCampaigns(campaigns)[0] || null;
   const paceCfg = pace ? paceToConfig(pace) : undefined;
   const estimate = estimateCompletion(campaigns, queue, Date.now(), { paceFor: (c) => effectivePace(c, paceCfg) });
+  const scheduled = scheduledCampaigns(campaigns);
+  const scheduledList = scheduled.length > 0 && (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
+      <Text size="micro" tone="muted" style={{ fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.5 }}>
+        Scheduled ({scheduled.length})
+      </Text>
+      {scheduled.map((c) => <ScheduledCampaignCard key={c.id} campaign={c} store={store} onChanged={onChanged} />)}
+    </div>
+  );
+
+  if (active.length === 0 && scheduled.length > 0) {
+    return <div style={{ display: 'flex', flexDirection: 'column', gap: space.md, maxWidth: 720 }}>{scheduledList}</div>;
+  }
 
   if (active.length === 0) {
     return (
@@ -1082,8 +1334,99 @@ export function ActiveCampaignsView({
       {active.map((c) => (
         <ActiveCampaignCard key={c.id} campaign={c} queue={queue} isNext={nextUp?.id === c.id} onChanged={onChanged} doneAt={estimate.byCampaign[c.id]} assumesResume={estimate.assumesResume} cut={estimate.cutOff[c.id]} />
       ))}
+      {scheduledList}
     </div>
   );
+}
+
+/**
+ * A campaign waiting for its start time. Nobody is in it yet: its audience is
+ * resolved by the sending machine when the time comes, so this card can only
+ * say who it WOULD go to right now.
+ */
+export function ScheduledCampaignCard({ campaign, store, onChanged }: { campaign: Campaign; store?: Store; onChanged: () => void }) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const now = resolveAudienceSafe(campaign, store);
+
+  const call = async (msg: { type: string; payload: Record<string, unknown> }, fallback: string) => {
+    setErr(null);
+    setBusy(true);
+    const res = await sendBg<{ success: boolean; error?: string }>(msg);
+    setBusy(false);
+    if (res === null) { setErr(NO_BACKGROUND_ERROR); return false; }
+    if (!res.success) { setErr(res.error || fallback); return false; }
+    onChanged();
+    return true;
+  };
+  const reschedule = async (startAt: number | null) => {
+    if (await call({ type: 'RESCHEDULE_CAMPAIGN', payload: { campaignId: campaign.id, startAt } }, 'Could not change the start time.')) setEditing(false);
+  };
+  const cancel = async () => {
+    if (!window.confirm(`Cancel “${campaign.name}”? Nothing has been sent; it won't start.`)) return;
+    await call({ type: 'CANCEL_CAMPAIGN', payload: { campaignId: campaign.id } }, 'Could not cancel it.');
+  };
+  const link: React.CSSProperties = { background: 'none', border: 'none', color: color.accent.base, fontSize: 12, cursor: 'pointer', textDecoration: 'underline', padding: 0 };
+  const overdue = !!campaign.startAt && campaign.startAt <= Date.now();
+
+  return (
+    <Card>
+      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontWeight: 700, fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{campaign.name}</div>
+          <MessagePreview campaign={campaign} />
+        </div>
+        <StatusBadge status={campaign.status} />
+      </div>
+      <div style={{ marginTop: 8, fontSize: 13, color: color.text.secondary }}>
+        {overdue
+          ? <>Due to start — waiting for the sending machine{campaign.dryRun ? ' (dry run)' : ''}.</>
+          : <>Starts {formatDateTime(campaign.startAt)}{campaign.dryRun ? ' (dry run)' : ''} · in <Countdown to={campaign.startAt} /></>}
+      </div>
+      <div style={{ marginTop: 4, fontSize: 12, color: color.text.muted }}>
+        {campaign.audience && store ? describeAudience(campaign.audience, store) : 'Audience'}
+        {now && (
+          <>
+            {' '}· <strong>{now.recipients.length}</strong> match right now
+            {now.noChatUrl > 0 && `, ${now.noChatUrl} more without a chat URL`}
+            {now.missing && <span style={{ color: color.warning.base }}> · {now.missing}</span>}
+          </>
+        )}
+        {' '}— worked out again when it starts.
+      </div>
+      {!editing ? (
+        <div style={{ display: 'flex', gap: 12, marginTop: 10, flexWrap: 'wrap', alignItems: 'baseline' }}>
+          <Button size="sm" disabled={busy} onClick={() => reschedule(null)}>Start now</Button>
+          <button style={link} disabled={busy} onClick={() => { setValue(toLocalDateTime(campaign.startAt && campaign.startAt > Date.now() ? campaign.startAt : Date.now() + 3600_000)); setErr(null); setEditing(true); }}>
+            Change start time
+          </button>
+          <button style={{ ...link, color: color.danger.base }} disabled={busy} onClick={cancel}>Cancel</button>
+        </div>
+      ) : (
+        <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap', alignItems: 'center', fontSize: 12 }}>
+          <span>Start sending at</span>
+          <input
+            type="datetime-local"
+            value={value}
+            min={toLocalDateTime(Date.now())}
+            onChange={(e) => setValue(e.target.value)}
+            style={{ padding: '4px 6px', border: `1px solid ${color.border.control}`, borderRadius: 6, fontSize: 12 }}
+          />
+          <Button size="sm" disabled={busy || !parseLocalDateTime(value)} onClick={() => reschedule(parseLocalDateTime(value) ?? null)}>Save</Button>
+          <button style={link} onClick={() => setEditing(false)}>Cancel</button>
+        </div>
+      )}
+      {err && <div style={{ marginTop: 6, fontSize: 12, color: color.danger.base }}>{err}</div>}
+      <StopAtControl campaign={campaign} onChanged={onChanged} />
+    </Card>
+  );
+}
+
+function resolveAudienceSafe(c: Campaign, store?: Store) {
+  if (!c.audience || !store) return null;
+  try { return resolveAudience(c.audience, store); } catch { return null; }
 }
 
 /**
@@ -1506,6 +1849,9 @@ export function HistoryPanel({ campaigns, onChanged, store, onViewProfile, onEdi
   const [showArchived, setShowArchived] = useState(false);
   const [page, setPage] = useState(0);
 
+  // Scheduled campaigns haven't sent anything yet; they wait on the Active tab.
+  const campaignsAll = campaigns;
+  campaigns = useMemo(() => campaignsAll.filter((c) => c.status !== 'scheduled'), [campaignsAll]);
   const archivedCount = campaigns.filter((c) => c.archived).length;
 
   const visible = useMemo(() => campaigns

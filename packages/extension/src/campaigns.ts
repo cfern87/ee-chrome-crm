@@ -67,7 +67,10 @@ export const DEFAULTS = {
 };
 
 export type RecipientStatus = 'pending' | 'sending' | 'sent' | 'error';
-export type CampaignStatus = 'running' | 'paused' | 'completed' | 'cancelled';
+// 'scheduled': made with a start time in the future (Campaign.startAt). It has
+// no recipients yet — only an `audience` — and sends nothing until the sender
+// resolves that audience at the start time and turns it 'running'.
+export type CampaignStatus = 'scheduled' | 'running' | 'paused' | 'completed' | 'cancelled';
 
 // Why a send failed, when the content script could actually diagnose it.
 // 'unavailable' means Facebook told us the recipient can't be messaged at all
@@ -223,6 +226,89 @@ export interface Campaign {
   // Set when the campaign was ended by `stopAt` rather than by hand, so History
   // can say why it stopped short.
   stoppedAtDeadline?: boolean;
+  // Scheduled start: the campaign is held as 'scheduled' until this time, then
+  // `audience` is resolved against the contacts AS THEY ARE THEN and becomes
+  // the recipient list. Resolving late (not when it was made) is the point: a
+  // contact tagged or untagged in between is in or out accordingly. Kept after
+  // it starts, as a record of when it was meant to go.
+  startAt?: number;
+  // Who a scheduled campaign goes to, worked out at `startAt`. See
+  // CampaignAudience. Set at creation and never changed.
+  audience?: CampaignAudience;
+  // When the audience was resolved, and how many contacts it matched (before
+  // dropping those with no chat link). Lets History say "matched 40 at 9:00".
+  audienceResolvedAt?: number;
+  audienceMatched?: number;
+}
+
+/**
+ * Who a scheduled campaign is for, as a RULE rather than a list:
+ * - 'tags': contacts carrying any (or all) of these tags at the start time;
+ * - 'savedSearch': whoever that saved search matches at the start time;
+ * - 'contacts': the people picked by hand. Their membership can't change, but
+ *   they are still re-read then — someone archived or deleted since is dropped,
+ *   and names and chat links are the current ones.
+ */
+export type CampaignAudience =
+  | { kind: 'tags'; tagIds: string[]; match: 'any' | 'all' }
+  | { kind: 'savedSearch'; savedSearchId: string }
+  | { kind: 'contacts'; ids: string[] };
+
+/** A scheduled campaign whose start time has come. */
+export function dueToStart(c: Pick<Campaign, 'status' | 'startAt'>, now = Date.now()): boolean {
+  return c.status === 'scheduled' && (typeof c.startAt !== 'number' || now >= c.startAt);
+}
+
+export function scheduledCampaigns(all: Campaign[]): Campaign[] {
+  return all.filter((c) => c.status === 'scheduled').sort((a, b) => (a.startAt || 0) - (b.startAt || 0));
+}
+
+function newRecipient(r: { threadId: string; participantName: string; chatUrl?: string }, template: string): CampaignRecipient {
+  return {
+    threadId: r.threadId,
+    participantName: r.participantName,
+    chatUrl: r.chatUrl,
+    status: 'pending' as RecipientStatus,
+    // Rolled per recipient, not once for the campaign: {a|b} exists so that
+    // fifty people don't all get the identical message, which only works if
+    // the dice are thrown for each of them. The result is FROZEN onto the
+    // recipient here — a requeue re-sends the same wording rather than
+    // rolling again, so what the history shows is what actually went out.
+    renderedMessage: renderTemplate(pickVariation(template), r.participantName),
+    attempts: 0,
+  };
+}
+
+/**
+ * Turn a due scheduled campaign into a running one with these recipients (the
+ * audience as resolved right now). Pure; returns whether it changed. It joins
+ * the queue behind whatever is already in it (startedAt = now). If nobody
+ * matched it is finished on the spot, so it lands in History rather than
+ * sitting in the queue with nothing to do.
+ */
+export function activateScheduled(
+  c: Campaign,
+  recipients: Array<{ threadId: string; participantName: string; chatUrl?: string }>,
+  matched: number,
+  now = Date.now(),
+): boolean {
+  if (!dueToStart(c, now)) return false;
+  const removed = c.removedRecipients || {};
+  const seen = new Set<string>();
+  c.recipients = recipients
+    .filter((r) => !removed[r.threadId] && !seen.has(r.threadId) && seen.add(r.threadId))
+    .map((r) => newRecipient(r, c.template));
+  c.cursor = 0;
+  c.startedAt = now;
+  c.audienceResolvedAt = now;
+  c.audienceMatched = matched;
+  if (c.recipients.length === 0) {
+    c.status = 'completed';
+    c.completedAt = now;
+  } else {
+    c.status = 'running';
+  }
+  return true;
 }
 
 /** Has this campaign's stop time passed? No new send may start once it has. */
@@ -334,6 +420,9 @@ export interface NewCampaignInput {
   paceOverride?: boolean;
   /** No send starts at or after this time (Campaign.stopAt). */
   stopAt?: number;
+  /** Hold until this time, then resolve `audience` (Campaign.startAt). Both or neither. */
+  startAt?: number;
+  audience?: CampaignAudience;
   // Drop anyone already waiting in a live campaign with this SAME template.
   // Not stored on the campaign — it only shapes who is in it. Quick actions set
   // it, so pressing "Add to campaign" twice doesn't message someone twice.
@@ -356,6 +445,7 @@ export function withoutAlreadyQueued<R extends { threadId: string }>(all: Campai
 export function createCampaign(input: NewCampaignInput): Campaign {
   const cfg = defaultConfig(input.config);
   const now = Date.now();
+  const scheduled = typeof input.startAt === 'number' && input.startAt > now && !!input.audience;
   return {
     id: 'camp_' + now.toString(36) + Math.random().toString(36).slice(2, 7),
     name: (input.name && input.name.trim()) || shortName(input.template),
@@ -367,21 +457,11 @@ export function createCampaign(input: NewCampaignInput): Campaign {
     ...campaignSendAsFields(input),
     ...(input.paceOverride ? { paceOverride: true } : {}),
     ...(typeof input.stopAt === 'number' && input.stopAt > 0 ? { stopAt: input.stopAt } : {}),
+    ...(scheduled ? { startAt: input.startAt, audience: input.audience } : {}),
     createdAt: now,
-    status: 'running',
-    recipients: input.recipients.map((r) => ({
-      threadId: r.threadId,
-      participantName: r.participantName,
-      chatUrl: r.chatUrl,
-      status: 'pending' as RecipientStatus,
-      // Rolled per recipient, not once for the campaign: {a|b} exists so that
-      // fifty people don't all get the identical message, which only works if
-      // the dice are thrown for each of them. The result is FROZEN onto the
-      // recipient here — a requeue re-sends the same wording rather than
-      // rolling again, so what the history shows is what actually went out.
-      renderedMessage: renderTemplate(pickVariation(input.template), r.participantName),
-      attempts: 0,
-    })),
+    status: scheduled ? 'scheduled' : 'running',
+    // Scheduled: nobody yet — the audience is resolved at the start time.
+    recipients: scheduled ? [] : input.recipients.map((r) => newRecipient(r, input.template)),
     cursor: 0,
     config: cfg,
     batches: [],
@@ -514,6 +594,7 @@ function campaignScalars(c: Campaign): string {
     removedRecipients: c.removedRecipients || {},
     archived: !!c.archived,
     stopAt: c.stopAt ?? null, stoppedAtDeadline: !!c.stoppedAtDeadline,
+    startAt: c.startAt ?? null, audienceResolvedAt: c.audienceResolvedAt ?? null, audienceMatched: c.audienceMatched ?? null,
   });
 }
 
