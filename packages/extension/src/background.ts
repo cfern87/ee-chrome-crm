@@ -25,7 +25,7 @@
 // periodic watchdog alarm self-heals any stall (e.g. if the worker was killed
 // mid-step).
 
-import { loadStore, saveStore, flushDriveIfDirty, syncDriveNow, isDriveEnabled, DRIVE_SYNC_ALARM, DRIVE_SYNC_PERIOD_MINUTES, removeTagsFrom, isStoreChangeKey, loadStoreIn, saveStoreIn, readPersonalCache, readTeamCache, myActorKey } from './storage';
+import { EMPTY_STORE, loadStore, saveStore, flushDriveIfDirty, syncDriveNow, isDriveEnabled, DRIVE_SYNC_ALARM, DRIVE_SYNC_PERIOD_MINUTES, removeTagsFrom, isStoreChangeKey, loadStoreIn, saveStoreIn, readPersonalCache, readTeamCache, myActorKey } from './storage';
 import type { Store, SaveResult, Conversation } from './storage';
 import { applyMutations } from './mutations';
 import type { Mutation } from './mutations';
@@ -315,35 +315,55 @@ async function mutateFromPage(mutations: Mutation[], targetId?: string): Promise
 }
 
 /**
- * Apply edits to ONE workspace's store, whichever is open. Campaign history
- * (queued / sent) belongs to the campaign's workspace, and a campaign can be
- * sending — a scheduled one can even START — while a different workspace is
- * open in the dashboard; writing to "the open store" would file the entries in
- * the wrong place, or drop them because the contact isn't there.
+ * Apply edits to ONE named workspace's store, whichever is open. Campaign
+ * history (queued / sent), a move's delete, an automation run: each belongs to
+ * a workspace decided when it STARTED, and a switch can happen while it waits
+ * for the lock — a scheduled campaign can even start while another workspace is
+ * open. Writing to "the open store" would file the edit in the wrong place.
  *
- * The open workspace goes through mutateStore, with its triggers and webhooks.
- * Any other is loaded, edited and saved directly under the same lock — the
- * mutateFromPage pattern. A team we can no longer write to is skipped.
+ * The workspace is resolved INSIDE the lock and the store is loaded and saved
+ * by name (loadStoreIn / saveStoreIn), so a switch at any moment can't divert
+ * the write: at worst it lands in the right workspace after that workspace
+ * stopped being the open one. An empty id is Personal, as for campaigns
+ * (campaignWorkspace). When the workspace is the open one, the write sets off
+ * its triggers and webhooks as mutateStore does; otherwise it is pushed (team)
+ * and fires nothing (F12). A team we can no longer write to is skipped.
  */
-async function mutateStoreIn(ws: string, mutations: Mutation[]): Promise<boolean> {
-  const active = await getActiveWorkspaceId();
-  if (!ws || ws === active) {
-    const res = await mutateStore(mutations);
-    return res.success;
-  }
-  const target = await writableTarget(ws, active);
-  if (!target) {
-    console.warn(`[CRM] can't write campaign history into workspace ${ws} (left, or read-only) — skipped`);
-    return false;
-  }
-  const stamped = await withMember(mutations);
-  const result = await withStoreLock(async () => {
-    const other = await loadStoreIn(ws);
-    const { store: next, changed } = applyMutations(other, stamped);
-    return changed ? saveStoreIn(ws, next) : ({ ok: true, pending: 0, itemLimitReached: false } as SaveResult);
+async function mutateStoreIn(ws: string, input: Mutation[], opts: { triggerDepth?: number } = {}): Promise<MutateResponse & { skipped?: boolean }> {
+  const target = ws || PERSONAL_WORKSPACE;
+  const mutations = await withMember(input);
+  const depth = opts.triggerDepth ?? 0;
+  let open = false;
+  const res = await withStoreLock(async (): Promise<MutateResponse & { skipped?: boolean }> => {
+    open = target === await getActiveWorkspaceId();
+    if (!open && !(await writableTarget(target, ''))) {
+      console.warn(`[CRM] can't write into workspace ${target} (left, or read-only) — skipped`);
+      return { success: false, changed: false, store: { ...EMPTY_STORE }, skipped: true, error: 'That workspace is read-only, or you are no longer in it.' };
+    }
+    const store = await loadStoreIn(target);
+    const { store: next, changed, conversationId } = applyMutations(store, mutations);
+    if (open) {
+      fireRunActionSteps(mutations, next, depth);
+      fireManualSendTriggers(mutations);
+    }
+    if (!changed) return { success: true, changed: false, store, conversationId };
+    const result = await saveStoreIn(target, next);
+    if (open) {
+      void fireContactWebhooks(store, next);
+      fireTagTriggers(store, next, depth);
+      fireMessageReadTriggers(store, next);
+    }
+    return { success: true, changed: true, store: next, conversationId, result };
   });
-  if (isTeamWorkspace(ws)) void teamService.syncTeam(ws);
-  return result.ok || result.pending > 0;
+  // The open team pushes itself (onStoreChanged); any other is pushed now.
+  if (!open && res.changed && isTeamWorkspace(target)) void teamService.syncTeam(target);
+  return res;
+}
+
+/** Whether a mutateStoreIn write actually reached storage (or is queued to). */
+function wrote(res: MutateResponse & { skipped?: boolean }): boolean {
+  if (res.skipped || !res.success) return false;
+  return !res.result || res.result.ok || res.result.pending > 0;
 }
 
 /**
@@ -353,25 +373,31 @@ async function mutateStoreIn(ws: string, mutations: Mutation[]): Promise<boolean
  * script's own markContacted.
  */
 async function logCampaignSend(ws: string, threadId: string, message: string, dryRun: boolean): Promise<boolean> {
-  const store = await loadStoreIn(ws);
+  const store = await loadStoreIn(ws || PERSONAL_WORKSPACE);
   const conv = store.conversations[threadId] || buildThreadIndex(store).get(threadId.toLowerCase());
   if (!conv) return false;
-  return mutateStoreIn(ws, [{ op: 'markContacted', conversationId: conv.id, message, dryRun }]);
+  return wrote(await mutateStoreIn(ws, [{ op: 'markContacted', conversationId: conv.id, message, dryRun }]));
 }
 
 /**
  * Move a contact from the open workspace into another one: copied there (with
  * its history; tags the target doesn't have are dropped, since tag ids are per
- * workspace), then deleted here. Used right after a contact was captured into
- * the wrong workspace.
+ * workspace), then deleted from where it came from. Used right after a contact
+ * was captured into the wrong workspace.
+ *
+ * "Where it came from" is fixed when the move starts. The panel offers "Switch
+ * to <target>" right after a save, and a switch mid-move used to send the
+ * delete to whatever was open by then — the target — deleting the copy just
+ * made, or a teammate's existing record, and tombstoning it team-wide (F2).
  */
 async function moveContact(conversationId: string, toId: string): Promise<{ ok: boolean; error?: string; savedTo?: SavedTo }> {
-  const target = await writableTarget(toId, await getActiveWorkspaceId());
+  const from = await getActiveWorkspaceId();
+  const target = await writableTarget(toId, from);
   if (!target) return { ok: false, error: "That workspace can't take contacts (it's read-only, or you're not in it)." };
-  const current = await loadStore();
-  const conv = current.conversations[conversationId];
-  if (!conv) return { ok: false, error: 'That contact is no longer here.' };
-  const saved = await withStoreLock(async () => {
+  const saved = await withStoreLock(async (): Promise<SaveResult | 'gone'> => {
+    const current = await loadStoreIn(from);
+    const conv = current.conversations[conversationId];
+    if (!conv) return 'gone';
     const other = await loadStoreIn(target.workspaceId);
     if (other.conversations[conv.id] || buildThreadIndex(other).has(conv.id.toLowerCase())) {
       return { ok: true, pending: 0, itemLimitReached: false } as SaveResult; // already there
@@ -387,9 +413,10 @@ async function moveContact(conversationId: string, toId: string): Promise<{ ok: 
     };
     return saveStoreIn(target.workspaceId, next);
   });
+  if (saved === 'gone') return { ok: false, error: 'That contact is no longer here.' };
   if (!saved.ok && saved.pending === 0) return { ok: false, error: saved.reason || 'Could not save it there.' };
-  if (isTeamWorkspace(target.workspaceId)) void teamService.syncTeam(target.workspaceId);
-  await mutateStore([{ op: 'deleteContact', conversationId }]);
+  if (isTeamWorkspace(target.workspaceId) && target.workspaceId !== await getActiveWorkspaceId()) void teamService.syncTeam(target.workspaceId);
+  await mutateStoreIn(from, [{ op: 'deleteContact', conversationId }]);
   return { ok: true, savedTo: target };
 }
 
@@ -596,9 +623,14 @@ async function dispatchWebhook(
   // When provided, the receipts are pushed here instead of being written
   // immediately — the caller is dispatching a batch and will record once.
   collect?: DeliveryRecord[],
+  // Whose webhooks these are. Campaign and message events belong to the
+  // CAMPAIGN's workspace, which needn't be the open one: a Personal campaign
+  // sending while a team is open must not post Personal contacts to the
+  // team's shared endpoint, nor skip its own (F1). Absent = the open one.
+  ws?: string,
 ): Promise<void> {
   try {
-    const subscribers = subscribersOf(hooks ?? readWebhooks(await loadStore()), event);
+    const subscribers = subscribersOf(hooks ?? readWebhooks(ws ? await loadStoreIn(ws) : await loadStore()), event);
     if (subscribers.length === 0) return;
 
     const results = await Promise.all(
@@ -606,7 +638,7 @@ async function dispatchWebhook(
     );
 
     if (collect) collect.push(...results);
-    else await recordDeliveries(results);
+    else await recordDeliveries(results, ws);
   } catch (e) {
     console.warn('[CRM] webhook dispatch failed', e);
   }
@@ -638,11 +670,12 @@ interface PresetWebhookResult {
  * have already happened and must not be reported as failed because the
  * bookkeeping hiccupped.
  */
-async function sendPresetWebhook(url: string, presetLabel: string, conversationIds: string[], batch = false): Promise<PresetWebhookResult> {
+async function sendPresetWebhook(url: string, presetLabel: string, conversationIds: string[], batch = false, ws?: string): Promise<PresetWebhookResult> {
   const result: PresetWebhookResult = { success: true, sent: 0, failed: 0 };
   const reasons = new Map<string, number>();
   try {
-    const store = await loadStore();
+    // ws: an automation run's workspace (see AutomationRunOptions.workspace).
+    const store = ws ? await loadStoreIn(ws) : await loadStore();
     const contacts = conversationIds.map((id) => store.conversations[id]).filter((c): c is Conversation => !!c);
     const invalid = isValidWebhookUrl(url);
     const hook = presetHook(url, presetLabel);
@@ -667,7 +700,7 @@ async function sendPresetWebhook(url: string, presetLabel: string, conversationI
         const logs: Mutation[] = contacts.slice(start, start + PRESET_WEBHOOK_LOG_CHUNK).map((conv): Mutation => ({
           op: 'logWebhook', conversationId: conv.id, ok: delivery.ok, at: delivery.at, arg,
         }));
-        try { await mutateStore(logs); } catch (e) { console.warn('[CRM] could not log webhook results', e); }
+        try { await (ws ? mutateStoreIn(ws, logs) : mutateStore(logs)); } catch (e) { console.warn('[CRM] could not log webhook results', e); }
       }
       console.info(`[CRM] Preset "${presetLabel}" batch webhook (${contacts.length} contacts): ${delivery.ok ? 'sent' : `failed (${why})`}`);
       return result;
@@ -704,7 +737,7 @@ async function sendPresetWebhook(url: string, presetLabel: string, conversationI
         }
       };
       await Promise.all(Array.from({ length: Math.min(PRESET_WEBHOOK_CONCURRENCY, chunk.length) }, worker));
-      try { await mutateStore(logs); } catch (e) { console.warn('[CRM] could not log webhook results', e); }
+      try { await (ws ? mutateStoreIn(ws, logs) : mutateStore(logs)); } catch (e) { console.warn('[CRM] could not log webhook results', e); }
     }
   } catch (e) {
     console.warn('[CRM] preset webhook run failed', e);
@@ -726,10 +759,16 @@ async function sendPresetWebhook(url: string, presetLabel: string, conversationI
  * a batch only the LAST receipt per webhook is kept — that's what the field
  * means, and it's the one the user is shown.
  */
-async function recordDeliveries(results: DeliveryRecord[]): Promise<void> {
+async function recordDeliveries(results: DeliveryRecord[], ws?: string): Promise<void> {
   if (results.length === 0) return;
+  let pushTeam: string | null = null;
   await withStoreLock(async () => {
-    const store = await loadStore();
+    // The receipt goes on the webhook that fired, in ITS workspace (see
+    // dispatchWebhook's `ws`), resolved inside the lock so a switch can't move it.
+    const active = await getActiveWorkspaceId();
+    const target = ws || active;
+    if (target !== active && !(await writableTarget(target, ''))) return;
+    const store = await loadStoreIn(target);
     const hooks = readWebhooks(store);
     let touched = false;
     const next = hooks.map((h) => {
@@ -746,8 +785,10 @@ async function recordDeliveries(results: DeliveryRecord[]): Promise<void> {
     // read as an EDIT to the webhook: writeWebhooks leaves the revision alone
     // for a change that is only `lastDelivery`, so this machine's receipt can't
     // outrank a configuration change made on another one.
-    await saveStore({ ...store, settings: writeWebhooks(store.settings, next) });
+    await saveStoreIn(target, { ...store, settings: writeWebhooks(store.settings, next) });
+    if (target !== active && isTeamWorkspace(target)) pushTeam = target;
   });
+  if (pushTeam) void teamService.syncTeam(pushTeam);
 }
 
 /**
@@ -1740,6 +1781,14 @@ interface AutomationRunOptions {
   source?: string;
   /** How many tag triggers deep this run is (see fireTagTriggers). Absent = 0. */
   triggerDepth?: number;
+  /**
+   * The workspace the run belongs to: the one open when it STARTED. Every
+   * read and write of the run goes there by name, so switching workspace while
+   * it runs (an unread scan scrolls for minutes) can't move its edits, or its
+   * message campaign, onto the other workspace's copy of the same people (F3).
+   * Set by startAutomation; callers leave it out.
+   */
+  workspace?: string;
 }
 
 /** How a run is written into each touched contact's history (history.ts, 'a' events). */
@@ -1752,13 +1801,18 @@ interface RunLogContext {
   alwaysLog?: string[];
   /** Passed to this run's writes, so tag triggers they set off know how deep they are. */
   triggerDepth?: number;
+  /** The run's workspace (AutomationRunOptions.workspace). */
+  workspace: string;
 }
 
-async function startAutomation(id: string, trigger: AutomationRun['trigger'], opts: AutomationRunOptions = {}): Promise<{ success: boolean; error?: string }> {
+async function startAutomation(id: string, trigger: AutomationRun['trigger'], runOpts: AutomationRunOptions = {}): Promise<{ success: boolean; error?: string }> {
+  // Pinned now: the run belongs to the workspace open when it was started.
+  const ws = runOpts.workspace || await getActiveWorkspaceId();
+  const opts: AutomationRunOptions = { ...runOpts, workspace: ws };
   // A saved-search automation is pure CRM work: no Facebook window, so it
   // neither needs nor takes the `scanning` claim, and can run alongside a
   // reply check or the send queue. Same for any run given explicit contacts.
-  const peek = readActions(await loadStore()).find((a) => a.id === id);
+  const peek = readActions(await loadStoreIn(ws)).find((a) => a.id === id);
   if (peek?.kind === 'search' || opts.ids) return startSearchAutomation(id, trigger, opts);
 
   if (scanning) {
@@ -1773,7 +1827,7 @@ async function startAutomation(id: string, trigger: AutomationRun['trigger'], op
     const busy = await scanWindowBusy();
     if (busy) return { success: false, error: busy };
 
-    const store = await loadStore();
+    const store = await loadStoreIn(ws);
     const automation = readActions(store).find((a) => a.id === id);
     if (!automation) return { success: false, error: 'That automation no longer exists.' };
     const why = whyNotRunnable(automation, store);
@@ -1812,7 +1866,7 @@ async function startSearchAutomation(id: string, trigger: AutomationRun['trigger
   let handedOff = false;
   try {
     if (!(await isSignedIn())) return { success: false, error: 'Sign in to run automations.' };
-    const store = await loadStore();
+    const store = await loadStoreIn(opts.workspace || await getActiveWorkspaceId());
     const automation = readActions(store).find((a) => a.id === id);
     if (!automation) return { success: false, error: 'That automation no longer exists.' };
     const why = whyNotRunnable(automation, store);
@@ -1836,7 +1890,8 @@ async function startSearchAutomation(id: string, trigger: AutomationRun['trigger
 async function runSearchAutomationJob(id: string, trigger: AutomationRun['trigger'], opts: AutomationRunOptions = {}): Promise<void> {
   try {
     const startedAt = Date.now();
-    const store = await loadStore();
+    const ws = opts.workspace || await getActiveWorkspaceId();
+    const store = await loadStoreIn(ws);
     const found = readActions(store).find((a) => a.id === id);
     if (!found) throw new Error('The automation was deleted while it was running.');
     const stored = withResolvedMessage(found, store);
@@ -1849,7 +1904,7 @@ async function runSearchAutomationJob(id: string, trigger: AutomationRun['trigge
       ids = matchSavedSearch(search, store).map((c) => c.id);
     }
     const result = await applyAutomationActions(automation, ids, {
-      trigger, source: opts.source, startedAt, triggerDepth: opts.triggerDepth,
+      trigger, source: opts.source, startedAt, triggerDepth: opts.triggerDepth, workspace: ws,
       // Contacts a webhook named explicitly are logged even when nothing
       // changed, so "did my request reach them?" has an answer.
       ...(opts.ids ? { alwaysLog: ids } : {}),
@@ -1898,7 +1953,7 @@ async function noteAutomationMessaged(automationId: string, threadIds: string[])
  */
 async function applyAutomationActions(automation: Automation, allIds: string[], ctx: RunLogContext): Promise<Partial<AutomationRun>> {
   // "Only run if...": everyone else is left out of the steps AND the message.
-  const ids = automation.when ? contactsPassingCondition(automation, allIds, await loadStore()) : allIds;
+  const ids = automation.when ? contactsPassingCondition(automation, allIds, await loadStoreIn(ctx.workspace)) : allIds;
   // Who this run touched, and the changes history has no event of its own for.
   // Written to each of them as one 'a' event at the end — in `finally`, so a
   // run that fails half-way still shows on the contacts it did reach.
@@ -1911,14 +1966,14 @@ async function applyAutomationActions(automation: Automation, allIds: string[], 
   for (const id of ctx.alwaysLog || []) touch(id);
   let failed = false;
   try {
-    return await applyAutomationActionsInner(automation, ids, touch, ctx.triggerDepth ?? 0);
+    return await applyAutomationActionsInner(automation, ids, touch, ctx.triggerDepth ?? 0, ctx.workspace);
   } catch (e) {
     failed = true;
     throw e;
   } finally {
     if (touched.size) {
       try {
-        await mutateStore([{
+        await mutateStoreIn(ctx.workspace, [{
           op: 'logAutomationRun',
           at: ctx.startedAt,
           run: {
@@ -1943,8 +1998,9 @@ async function applyAutomationActionsInner(
   ids: string[],
   touch: (id: string, changes?: AutomationChange[]) => void,
   triggerDepth = 0,
+  ws = PERSONAL_WORKSPACE,
 ): Promise<Partial<AutomationRun>> {
-  const store = await loadStore();
+  const store = await loadStoreIn(ws);
   const plan = planActions(automation, ids, store);
 
   // "Send to webhook" steps, read from the same pre-edit snapshot as the
@@ -1956,7 +2012,7 @@ async function applyAutomationActionsInner(
   const hookTally = { sent: 0, failed: 0 };
   const sendHooks = async () => {
     for (const h of hooks) {
-      const r = await sendPresetWebhook(h.url, automation.name, h.conversationIds, !!h.batch);
+      const r = await sendPresetWebhook(h.url, automation.name, h.conversationIds, !!h.batch, ws);
       hookTally.sent += r.sent;
       hookTally.failed += r.failed;
       for (const id of h.conversationIds) touch(id);
@@ -1973,7 +2029,7 @@ async function applyAutomationActionsInner(
   // reason — see chunkDelayMs.
   const delay = chunkDelayMs(await isDriveEnabled());
   for (let i = 0; i < chunks.length; i++) {
-    const res = await mutateStore(chunks[i].mutations, { triggerDepth });
+    const res = await mutateStoreIn(ws, chunks[i].mutations, { triggerDepth });
     for (let g = chunks[i].start; g < Math.min(chunks[i].start + MAX_READ_STATE_WRITES, plan.groups.length); g++) {
       touch(plan.groupIds[g], automationChangesOf(plan.groups[g]));
     }
@@ -1985,7 +2041,7 @@ async function applyAutomationActionsInner(
 
   const message = automation.message;
   if (message && message.template.trim()) {
-    const after = await loadStore();
+    const after = await loadStoreIn(ws);
     const campaigns = await loadCampaigns();
     // Messaged before = this machine's record plus every recipient of this
     // automation's campaigns on any machine — minus anyone whose send ended in
@@ -2018,6 +2074,7 @@ async function applyAutomationActionsInner(
         sendAsPageId: message.sendAsPageId,
         automationId: automation.id,
         name: `${automation.name} (automation)`,
+        workspace: ws,
       });
       if (!res.success) throw new Error(res.error || 'Could not queue the message.');
       out.messaged = mp.recipients.length;
@@ -2065,7 +2122,8 @@ async function runAutomationJob(automation: Automation, trigger: AutomationRun['
     // Planned against a store loaded NOW, not when the run started: the scroll
     // can take minutes, and in that time the automation may have been edited or
     // deleted, or contacts tagged by hand.
-    const store = await loadStore();
+    const ws = opts.workspace || await getActiveWorkspaceId();
+    const store = await loadStoreIn(ws);
     const found = readActions(store).find((a) => a.id === id);
     if (!found) throw new Error('The automation was deleted while it was running.');
     const stored = withResolvedMessage(found, store);
@@ -2076,10 +2134,10 @@ async function runAutomationJob(automation: Automation, trigger: AutomationRun['
     // "Added to CRM" falls inside the run's window, so it's grouped under it.
     const actionsStartedAt = Date.now();
     for (let i = 0; i < resolved.creates.length; i += MAX_READ_STATE_WRITES) {
-      await mutateStore(resolved.creates.slice(i, i + MAX_READ_STATE_WRITES));
+      await mutateStoreIn(ws, resolved.creates.slice(i, i + MAX_READ_STATE_WRITES));
     }
     const result = await applyAutomationActions(current, [...resolved.ownerIds, ...resolved.createdIds], {
-      trigger, source: opts.source, startedAt: actionsStartedAt, alwaysLog: resolved.createdIds,
+      trigger, source: opts.source, startedAt: actionsStartedAt, alwaysLog: resolved.createdIds, workspace: ws,
     });
 
     await patchAutomationRun(id, {
@@ -2186,9 +2244,12 @@ function ensureInboundAlarm(): void {
 }
 
 /** Run an (already overridden) automation for a webhook and wait for its run record. */
-async function runInboundAutomation(overridden: Automation, ids: string[] | undefined, source?: string): Promise<AutomationRun> {
+async function runInboundAutomation(overridden: Automation, ids: string[] | undefined, source?: string, workspace?: string): Promise<AutomationRun> {
   let job = null as Promise<void> | null;
   const res = await startAutomation(overridden.id, 'webhook', {
+    // The workspace the command was checked against (inbound.ts), not
+    // whichever is open by the time it starts.
+    ...(workspace ? { workspace } : {}),
     // Applied to the automation as loaded when the job runs: its current steps,
     // with the request's message overrides.
     transform: (stored) => ({ ...stored, message: overridden.message }),
@@ -2211,8 +2272,16 @@ async function runInboundAutomation(overridden: Automation, ids: string[] | unde
  * same person both go out, one after the other. The server's idempotencyKey is
  * what stops a retried request from sending twice.
  */
-async function sendInboundMessage(input: { contactId: string; message: string; dryRun: boolean; source: string }): Promise<SendMessageQueued> {
-  const store = await loadStore();
+async function sendInboundMessage(input: { contactId: string; message: string; dryRun: boolean; source: string; workspace?: string }): Promise<SendMessageQueued> {
+  // The workspace the command found the contact in (inbound.ts). Called
+  // without one (tests, older callers): the open one, or else the one other
+  // workspace that has them — never a guess between several.
+  let ws = input.workspace || await getActiveWorkspaceId();
+  let store = await loadStoreIn(ws);
+  if (!input.workspace && !store.conversations[input.contactId]) {
+    const hits = (await inboundOtherStores()).filter((o) => o.store.conversations[input.contactId]);
+    if (hits.length === 1) { ws = hits[0].workspace; store = hits[0].store; }
+  }
   const conv = store.conversations[input.contactId];
   if (!conv) throw new Error('That contact is not in the CRM.');
   const name = conv.participantName || 'contact';
@@ -2225,6 +2294,7 @@ async function sendInboundMessage(input: { contactId: string; message: string; d
     }],
     dryRun: input.dryRun,
     name: `${input.source} → ${name}`,
+    workspace: ws,
   });
   if (!res.success || !res.campaignId) throw new Error(res.error || 'Could not queue the message.');
   const camp = await getCampaign(res.campaignId);
@@ -2235,8 +2305,23 @@ async function sendInboundMessage(input: { contactId: string; message: string; d
 /** Token labels, cached for a minute so a poll with several requests lists them once. */
 let tokenLabels: { at: number; byId: Map<string, string> } | null = null;
 
+/** Every workspace other than the open one that this computer can write to, with its local copy. */
+async function inboundOtherStores(): Promise<Array<{ workspace: string; name: string; store: Store }>> {
+  const active = await getActiveWorkspaceId();
+  const teams = (await getCachedWorkspaces()).list.filter((w) => w.status === 'active' && w.active);
+  const candidates = [{ id: PERSONAL_WORKSPACE, name: 'Personal' }, ...teams.map((w) => ({ id: w.id, name: w.name }))]
+    .filter((w) => w.id !== active);
+  const out: Array<{ workspace: string; name: string; store: Store }> = [];
+  for (const w of candidates) {
+    const s = await loadStoreIn(w.id);
+    if (Object.keys(s.conversations || {}).length) out.push({ workspace: w.id, name: w.name, store: s });
+  }
+  return out;
+}
+
 const inboundDeps: InboundDeps = {
   loadStore,
+  otherStores: inboundOtherStores,
   getSettings: async () => readInboundSettings(await loadStore()),
   isSignedIn,
   isSender: canSendFromThisMachine,
@@ -2464,7 +2549,7 @@ function sweepExpired(all: Campaign[], now = Date.now()): boolean {
       failed: tally.errors,
       stoppedAtDeadline: true,
       notSent,
-    });
+    }, undefined, undefined, campaignWorkspace(c));
   }
   return changed;
 }
@@ -2511,7 +2596,7 @@ async function startDueScheduled(all: Campaign[], now = Date.now()): Promise<boo
         campaign: { id: c.id, name: c.name, dryRun: c.dryRun, skipIfUnread: !!c.skipIfUnread },
         recipientCount: c.recipients.length,
         scheduled: true,
-      });
+      }, undefined, undefined, campaignWorkspace(c));
     }
   }
   return changed;
@@ -2621,7 +2706,7 @@ async function processTick(): Promise<void> {
             contact: { id: fr.threadId, name: fr.participantName, chatUrl: fr.chatUrl },
             message: fr.renderedMessage,
             dryRun: fc.dryRun,
-          });
+          }, undefined, undefined, campaignWorkspace(fc));
           if (!fc.dryRun) void fireMessageSentTriggers(fr.threadId, fc.automationId);
         } else {
           fr.status = 'error';
@@ -2742,7 +2827,7 @@ async function processTick(): Promise<void> {
           error: rr.error || '',
           reason: 'wrong-sender',
           skipped: true,
-        });
+        }, undefined, undefined, campaignWorkspace(after));
         await saveCampaigns(all2);
         await saveQueue(q);
         if (await isDriveEnabled()) await announceQueueNow();
@@ -2764,7 +2849,7 @@ async function processTick(): Promise<void> {
           contact: { id: rr.threadId, name: rr.participantName, chatUrl: rr.chatUrl },
           message: rr.renderedMessage,
           dryRun: after.dryRun,
-        });
+        }, undefined, undefined, campaignWorkspace(after));
         // A dry run typed but never sent: nothing to react to.
         if (!after.dryRun) void fireMessageSentTriggers(rr.threadId, after.automationId);
       } else {
@@ -2784,7 +2869,7 @@ async function processTick(): Promise<void> {
           reason: rr.errorKind || 'unconfirmed',
           // Tells a receiver "held back on purpose" apart from "went wrong".
           skipped: rr.errorKind === 'unread',
-        });
+        }, undefined, undefined, campaignWorkspace(after));
       }
       // The cursor tracks position, and the recipient list can have shifted
       // under us, so re-derive it from where this recipient actually sits now.
@@ -2858,7 +2943,7 @@ function finishCampaign(c: Campaign): void {
     total: tally.total,
     sent: tally.sent,
     failed: tally.errors,
-  });
+  }, undefined, undefined, campaignWorkspace(c));
 }
 
 /**
@@ -2981,7 +3066,7 @@ async function startCampaign(
   void dispatchWebhook('campaign.started', {
     campaign: { id: camp.id, name: camp.name, dryRun: camp.dryRun, skipIfUnread: !!camp.skipIfUnread },
     recipientCount: camp.recipients.length,
-  });
+  }, undefined, undefined, campaignWorkspace(camp));
   await kickQueue();
   return { success: true, campaignId: camp.id, queued: camp.recipients.length, alreadyQueued };
 }
@@ -4034,4 +4119,19 @@ try {
   });
 } catch (e) {
   console.warn('[CRM] external messaging unavailable:', e);
+}
+
+// ---- test seam ----
+// Internals the cross-workspace suite (src/test/*.test.ts) drives directly:
+// alarm-driven jobs whose promise the alarm listener drops, and the store lock
+// a test holds to force a race. Not an export: this file is built as an IIFE
+// (which can't have exports), and MODE is 'test' only under vitest, so the
+// production bundle drops the whole block.
+if (import.meta.env?.MODE === 'test') {
+  (globalThis as Record<string, unknown>).__crmBackgroundTest = {
+    processTick, startDueScheduled, runDueAutomations, runDailyReportIfDue, startAutomation,
+    withStoreLock, mutateStore, mutateStoreIn, moveContact, logCampaignSend, startCampaign,
+    fireMessageSentTriggers, sendInboundMessage, applyScanReport, dispatchWebhook, inboundDeps,
+    idle: async () => { await storeLock; },
+  };
 }

@@ -301,14 +301,14 @@ describe('executeInboundCommand', () => {
   it('runs the automation on its own source when no contacts are given', async () => {
     const d = deps(storeWith());
     const out = await executeInboundCommand(row('automation.run', { automation: 'a1' }), d);
-    expect(d.runAutomation).toHaveBeenCalledWith(expect.objectContaining({ id: 'a1' }), undefined, 'Incoming webhook');
+    expect(d.runAutomation).toHaveBeenCalledWith(expect.objectContaining({ id: 'a1' }), undefined, 'Incoming webhook', 'personal');
     expect(out).toMatchObject({ status: 'done', result: { automationId: 'a1', matched: 2, tagged: 2 } });
   });
 
   it('names the webhook by its token label for contact history', async () => {
     const d = deps(storeWith(), { tokenLabel: vi.fn(async (id: string) => (id === 't1' ? 'Zapier' : undefined)) });
     await executeInboundCommand({ ...row('automation.run', { automation: 'a1' }), token_id: 't1' }, d);
-    expect(d.runAutomation).toHaveBeenCalledWith(expect.objectContaining({ id: 'a1' }), undefined, 'Zapier');
+    expect(d.runAutomation).toHaveBeenCalledWith(expect.objectContaining({ id: 'a1' }), undefined, 'Zapier', 'personal');
   });
 
   it('runs on exactly the matched contacts and reports the unmatched ones', async () => {
@@ -316,7 +316,7 @@ describe('executeInboundCommand', () => {
     const out = await executeInboundCommand(row('automation.run', {
       automation: 'a1', contacts: [{ id: '222' }, { id: '999' }],
     }), d);
-    expect(d.runAutomation).toHaveBeenCalledWith(expect.objectContaining({ id: 'a1' }), ['222'], 'Incoming webhook');
+    expect(d.runAutomation).toHaveBeenCalledWith(expect.objectContaining({ id: 'a1' }), ['222'], 'Incoming webhook', 'personal');
     expect(out.result).toMatchObject({ notFound: [{ id: '999' }] });
   });
 
@@ -460,7 +460,7 @@ describe('message.send execution', () => {
     const d = deps(storeWith({ convs, allowMessages: true }), { tokenLabel: async () => 'Zapier' });
     const out = await executeInboundCommand(
       { ...row('message.send', { contact: { profileUrl: 'https://www.facebook.com/jane.doe/' }, message: 'Your order shipped' }), token_id: 't1' }, d);
-    expect(d.sendMessage).toHaveBeenCalledWith({ contactId: '100', message: 'Your order shipped', dryRun: false, source: 'Zapier' });
+    expect(d.sendMessage).toHaveBeenCalledWith({ contactId: '100', message: 'Your order shipped', dryRun: false, source: 'Zapier', workspace: 'personal' });
     expect(out).toEqual({
       status: 'done',
       result: { queued: true, messageId: 'camp_1', contact: { id: '100', name: 'Person 100' }, message: 'Your order shipped', dryRun: false },

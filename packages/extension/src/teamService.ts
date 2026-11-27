@@ -5,8 +5,8 @@
 // handler, the alarm, and the "a save happened" listener.
 
 import {
-  forgetTeamCache, isTeamDirty, loadStore, readPersonalCache, readTeamBase, readTeamCache,
-  replaceTeamCache, saveStore, setTeamDirty, switchWorkspace, writeTeamBase, EMPTY_STORE,
+  forgetTeamCache, isTeamDirty, loadStoreIn, saveStoreIn, readPersonalCache, readTeamBase, readTeamCache,
+  replaceTeamCache, setTeamDirty, switchWorkspace, writeTeamBase, EMPTY_STORE,
   type SaveResult, type Store,
 } from './storage';
 import { normalizeStoreShape } from './drive';
@@ -250,12 +250,16 @@ export function makeTeamService(deps: TeamServiceDeps) {
     return { ok: true, id, ...(moved ? { moved } : {}), ...(warning ? { warning } : {}) };
   }
 
-  /** Empty Personal after its contents moved to a team. */
+  /**
+   * Empty Personal after its contents moved to a team. Personal BY NAME: this
+   * tombstones every contact, so a switch landing mid-way (the user clicking
+   * the new team) must not point it at the team instead.
+   */
   async function clearPersonalAfterMove(): Promise<boolean> {
     if ((await getActiveWorkspaceId()) !== PERSONAL_WORKSPACE) await switchWorkspace(PERSONAL_WORKSPACE);
     return deps.withStoreLock(async () => {
-      const store = await loadStore();
-      return !saveFailed(await saveStore(personalAfterMove(store)));
+      const store = await loadStoreIn(PERSONAL_WORKSPACE);
+      return !saveFailed(await saveStoreIn(PERSONAL_WORKSPACE, personalAfterMove(store)));
     });
   }
 
@@ -273,13 +277,15 @@ export function makeTeamService(deps: TeamServiceDeps) {
     } else {
       await switchWorkspace(PERSONAL_WORKSPACE);
     }
+    // Into the target BY NAME: the switch above opens it, but the user can
+    // switch again before the lock is ours, and the merge must not follow (N6).
     const saved = await deps.withStoreLock(async () => {
-      const store = await loadStore();
-      return saveStore(foldWorkspaceInto(store, source));
+      const store = await loadStoreIn(targetId);
+      return saveStoreIn(targetId, foldWorkspaceInto(store, source));
     });
     if (saveFailed(saved)) return { ok: false, error: saved.reason || 'The merge could not be saved.' };
     if (isTeamWorkspace(targetId)) {
-      const up = await syncActiveTeam();
+      const up = await syncOnce(targetId);
       if (!up.ok) return { ok: false, error: `Merged on this computer, but the upload failed: ${(up as { error: string }).error}` };
     }
     return { ok: true };

@@ -335,12 +335,18 @@ export interface InboundDeps {
    * record. `ids` undefined = its own source. `source` names the webhook for
    * the contacts' history. May throw.
    */
-  runAutomation(automation: Automation, ids: string[] | undefined, source?: string): Promise<AutomationRun>;
+  runAutomation(automation: Automation, ids: string[] | undefined, source?: string, workspace?: string): Promise<AutomationRun>;
   /**
    * `message.send`: queue `message` to one contact (a store id) on the normal
-   * send queue. Resolves once it is QUEUED, not sent. May throw.
+   * send queue. Resolves once it is QUEUED, not sent. May throw. `workspace`:
+   * the workspace the contact was found in, which the message belongs to.
    */
-  sendMessage(input: { contactId: string; message: string; dryRun: boolean; source: string }): Promise<SendMessageQueued>;
+  sendMessage(input: { contactId: string; message: string; dryRun: boolean; source: string; workspace?: string }): Promise<SendMessageQueued>;
+  /**
+   * The other workspaces this computer can write to, for a `message.send`
+   * whose contact isn't in the open one. Optional (older wiring: open only).
+   */
+  otherStores?(): Promise<Array<{ workspace: string; name: string; store: Store }>>;
   /** The label of the token a request came in with, for contact history. Optional; never throws. */
   tokenLabel?(tokenId: string): Promise<string | undefined>;
   saveStatus(s: InboundStatus): Promise<void>;
@@ -355,7 +361,11 @@ export async function executeInboundCommand(row: InboundCommandRow, deps: Inboun
       return { status: 'done', result: { pong: true, device: await deps.deviceId(), version: deps.version, at: deps.now() } };
     }
 
+    // One workspace for the whole command, read once: the store it is checked
+    // against is the one it runs in, however long it waits (F4). The open one,
+    // unless a message.send's contact is only elsewhere (below).
     const store = await deps.loadStore();
+    const openWs = store.workspace || 'personal';
 
     // The token's label names the webhook in contact history and the queue.
     const tokenSource = async () => {
@@ -367,12 +377,25 @@ export async function executeInboundCommand(row: InboundCommandRow, deps: Inboun
     };
 
     if (parsed.command === 'message.send') {
-      if (!readInboundSettings(store).allowMessages) {
+      // Where the contact is: the open workspace first; else the one other
+      // workspace that has them. That workspace's settings and history apply.
+      let home = { workspace: openWs, store };
+      let r = resolveContactRefs(store, [parsed.contact]);
+      if (!r.ids.length && deps.otherStores) {
+        const hits = (await deps.otherStores()).filter((o) => resolveContactRefs(o.store, [parsed.contact]).ids.length);
+        if (hits.length > 1) {
+          return { status: 'failed', error: `That contact is in more than one workspace (${hits.map((h) => h.name).join(', ')}). Open the one you mean on the sending computer.` };
+        }
+        if (hits.length === 1) {
+          home = { workspace: hits[0].workspace, store: hits[0].store };
+          r = resolveContactRefs(home.store, [parsed.contact]);
+        }
+      }
+      if (!r.ids.length) return { status: 'failed', error: 'That contact is not in the CRM.', result: { notFound: r.notFound } };
+      if (!readInboundSettings(home.store).allowMessages) {
         return { status: 'failed', error: 'Sending messages from webhooks is off. Turn it on in Settings → Incoming webhooks.' };
       }
-      const r = resolveContactRefs(store, [parsed.contact]);
-      if (!r.ids.length) return { status: 'failed', error: 'That contact is not in the CRM.', result: { notFound: r.notFound } };
-      const queued = await deps.sendMessage({ contactId: r.ids[0], message: parsed.message, dryRun: parsed.dryRun, source: await tokenSource() });
+      const queued = await deps.sendMessage({ contactId: r.ids[0], message: parsed.message, dryRun: parsed.dryRun, source: await tokenSource(), workspace: home.workspace });
       return { status: 'done', result: { queued: true, ...queued, dryRun: parsed.dryRun } };
     }
 
@@ -388,7 +411,7 @@ export async function executeInboundCommand(row: InboundCommandRow, deps: Inboun
       notFound = r.notFound;
     }
 
-    const run = await deps.runAutomation(withInboundOverrides(found.automation, parsed), ids, await tokenSource());
+    const run = await deps.runAutomation(withInboundOverrides(found.automation, parsed), ids, await tokenSource(), openWs);
     const { running: _r, phase: _p, ...summary } = run;
     const result: Record<string, unknown> = { ...summary, automationName: found.automation.name, dryRun: parsed.dryRun };
     if (parsed.contacts) result.notFound = notFound;
