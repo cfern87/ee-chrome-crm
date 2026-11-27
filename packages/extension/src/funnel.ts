@@ -16,6 +16,7 @@
 // or the content-script build breaks.
 
 import type { Conversation, Tag, TagGroup } from './storage';
+import type { Mutation } from './mutations';
 import { tagDisplayOrder } from './tagGrouping';
 
 /** A funnel group, its stages in order, and where one contact sits in it. */
@@ -108,6 +109,25 @@ export function hiddenFunnelIds(conv: Conversation, tagGroups: Record<string, Ta
   return Object.values(tagGroups)
     .filter((g) => g.funnel && isFunnelHiddenFor(conv, g))
     .map((g) => g.id);
+}
+
+/**
+ * Take a contact out of a funnel: every tag of that group they hold comes off.
+ * One that is hidden by default but shown for this contact goes back to hidden
+ * (same rule as the "Remove from funnel" action).
+ */
+export function removeFromFunnelEdits(
+  conv: Conversation,
+  groupId: string,
+  tags: Record<string, Tag>,
+  tagGroups: Record<string, TagGroup>
+): Mutation[] {
+  const remove = conv.tags.filter((t) => tags[t]?.groupId === groupId);
+  const out: Mutation[] = remove.length ? [{ op: 'removeTags', conversationId: conv.id, tagIds: remove }] : [];
+  if (tagGroups[groupId]?.funnelHiddenByDefault && conv.shownFunnels?.includes(groupId)) {
+    out.push({ op: 'resetFunnelVisibility', conversationId: conv.id, groupId });
+  }
+  return out;
 }
 
 /** The tag ids to add and to remove to move a contact to a given stage. */

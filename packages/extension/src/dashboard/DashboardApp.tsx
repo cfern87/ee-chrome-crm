@@ -25,7 +25,7 @@ import { mergeConversations, findDuplicateGroups, cleanStoredNames, pickPrimary,
 import { applyMutations, type Mutation } from '../mutations';
 import type { ReadScanState } from '../readScan';
 import { notePendingEdits, overlayPendingEdits, type PendingEdits } from './pendingEdits';
-import { stageEditsFor, isNoOpStageEdit, type FunnelView } from '../funnel';
+import { stageEditsFor, isNoOpStageEdit, removeFromFunnelEdits, type FunnelView } from '../funnel';
 import { isDriveConfigured, getDriveStatus, getDriveAuthState, connectDrive, disconnectDrive, getAuthRedirectUri, readStore as driveReadStore, writeStore as driveWriteStore, DriveStatus, DriveAuthState } from '../drive';
 import { isOnline as isDeviceOnline, LEASE_TTL_MS, type DeviceInfo, type DeviceOverview } from '../devices';
 import { isDisconnected, getSyncHealth, type SyncStatusView, type SendHoldReason } from '../syncHealth';
@@ -402,6 +402,12 @@ export default function DashboardApp() {
   const [bulkPresetResult, setBulkPresetResult] = useState<string | null>(null);
   // The result includes a failure (a webhook that didn't take), so it reads as a warning.
   const [bulkPresetWarn, setBulkPresetWarn] = useState(false);
+
+  // The same, for an action pressed on the open contact's detail.
+  const [detailAction, setDetailAction] = useState<{
+    convId: string; armedId: string | null; running: boolean; result: { text: string; warn: boolean } | null;
+  } | null>(null);
+  useEffect(() => { setDetailAction(null); }, [selectedConv?.id, store.workspace]);
 
   // Pagination of the contact list. `pageSize === 0` means "show everything".
   const [page, setPage] = useState(0);
@@ -1264,64 +1270,95 @@ export default function DashboardApp() {
     setBulkDeleteConfirm(false);
   };
 
-  // Quick actions (presets.ts) on the whole selection. Each contact gets its
-  // own stepsFor — the same mutations one press in the Messenger panel would
-  // produce for them — so "only if" conditions are checked per contact and a
-  // funnel step follows each contact's own tags. Built from storeRef, the
-  // freshest store, then sent as ONE batch.
-  const handleBulkPreset = async (presetId: string) => {
-    const current = storeRef.current;
-    const preset = readActionButtons(current).find((p) => p.id === presetId);
-    setBulkPresetArmed(null);
-    if (!preset) return;
+  // Quick actions (presets.ts) on a set of contacts: the bulk selection, or the
+  // one open in the detail pane. Each contact gets its own stepsFor — the same
+  // mutations one press in the Messenger panel would produce for them — so
+  // "only if" conditions are checked per contact and a funnel step follows each
+  // contact's own tags. Built from storeRef, the freshest store, then sent as
+  // ONE batch.
+  const runPreset = async (
+    preset: PresetAction, ids: Iterable<string>, onSendingWebhook: () => void, onWarn: () => void,
+  ): Promise<{ changed: number; skipped: number; notes: string[] }> => {
+    const targets = Array.from(ids);
     // Asked first, while this click still counts as a user gesture — Chrome
     // only shows the host-permission prompt from one.
     const hookUrls = [...new Set(preset.steps.flatMap((s) => (s.kind === 'sendWebhook' && s.url.trim() ? [s.url.trim()] : [])))];
     await Promise.all(hookUrls.map((u) => ensureHostPermission(u)));
+    const current = storeRef.current;
     const now = Date.now();
     const mutations: Mutation[] = [];
     const convs: Conversation[] = [];
     let changed = 0;
     let skipped = 0;
-    for (const id of selectedIds) {
+    for (const id of targets) {
       const conv = current.conversations[id];
       if (!conv) continue;
       convs.push(conv);
       const m = stepsFor(preset, conv, current, now);
       if (m.length) { mutations.push(...m); changed++; } else skipped++;
     }
-    // "Add to campaign" steps: ONE campaign per step for the whole selection,
-    // built from the same pre-press snapshot the edits were, so a condition
-    // reads the same contact for both. Started before the edits land so a
-    // preset that also deletes still has everyone to message.
+    // "Add to campaign" steps: ONE campaign per step for all of them, built
+    // from the same pre-press snapshot the edits were, so a condition reads the
+    // same contact for both. Started before the edits land so a preset that
+    // also deletes still has everyone to message.
     const campaignNotes = await startPresetCampaigns(preset, convs, current, now);
     // Webhooks go after the edits so the edits show at once rather than after
     // every POST — except when the preset deletes, where the contacts have to
     // still exist to be sent and to have the outcome logged on them.
     const hooks = webhookSendsFor(preset, convs, current, now);
     const deletes = isDestructive(preset);
-    setBulkPresetWarn(false);
-    if (hooks.length) setBulkPresetResult(`Sending to webhook…`);
+    if (hooks.length) onSendingWebhook();
     let webhookNotes: string[] = [];
-    if (deletes) webhookNotes = await sendPresetWebhooks(preset, hooks);
+    if (deletes) webhookNotes = await sendPresetWebhooks(preset, hooks, onWarn);
     if (mutations.length) await mutateStore(mutations);
-    if (!deletes) webhookNotes = await sendPresetWebhooks(preset, hooks);
-    console.info(`[CRM][bulk] Applied preset "${preset.label}" to ${changed} contacts (${skipped} unchanged)`);
-    const editsOnly = preset.steps.some((s) => s.kind !== 'addToCampaign' && s.kind !== 'sendWebhook');
+    if (!deletes) webhookNotes = await sendPresetWebhooks(preset, hooks, onWarn);
+    console.info(`[CRM] Applied preset "${preset.label}" to ${changed} contacts (${skipped} unchanged)`);
+    return { changed, skipped, notes: [...campaignNotes, ...webhookNotes] };
+  };
+
+  const hasEditSteps = (preset: PresetAction) =>
+    preset.steps.some((s) => s.kind !== 'addToCampaign' && s.kind !== 'sendWebhook');
+
+  const handleBulkPreset = async (presetId: string) => {
+    const preset = readActionButtons(storeRef.current).find((p) => p.id === presetId);
+    setBulkPresetArmed(null);
+    if (!preset) return;
+    setBulkPresetWarn(false);
+    const { changed, skipped, notes } = await runPreset(
+      preset, selectedIds, () => setBulkPresetResult('Sending to webhook…'), () => setBulkPresetWarn(true),
+    );
     setBulkPresetResult(
       [
-        editsOnly
+        hasEditSteps(preset)
           ? `“${preset.label}” applied to ${changed} contact${changed === 1 ? '' : 's'}` +
             (skipped ? ` · ${skipped} left unchanged (conditions not met, or nothing to change)` : '')
           : '',
-        ...campaignNotes,
-        ...webhookNotes,
+        ...notes,
       ].filter(Boolean).join(' · '),
     );
     if (isDestructive(preset)) {
       if (selectedConv && selectedIds.has(selectedConv.id)) setSelectedConv(null);
       setSelectedIds(new Set());
     }
+  };
+
+  const handleDetailPreset = async (convId: string, preset: PresetAction) => {
+    // Dropped if another contact has been opened since the press.
+    const show = (running: boolean, result: { text: string; warn: boolean } | null) =>
+      setDetailAction((cur) => (cur?.convId === convId ? { ...cur, running, result } : cur));
+    setDetailAction({ convId, armedId: null, running: true, result: null });
+    let warn = false;
+    const { changed, notes } = await runPreset(
+      preset, [convId],
+      () => show(true, { text: 'Sending to webhook…', warn: false }),
+      () => { warn = true; },
+    );
+    const edit = !hasEditSteps(preset) ? ''
+      : changed ? `“${preset.label}” applied`
+      : `“${preset.label}” changed nothing (conditions not met, or nothing to change)`;
+    const text = [edit, ...notes].filter(Boolean).join(' · ');
+    show(false, text ? { text, warn } : null);
+    if (isDestructive(preset)) setSelectedConv((cur) => (cur?.id === convId ? null : cur));
   };
 
   // Queue the campaigns a preset's "Add to campaign" steps call for, returning
@@ -1361,7 +1398,7 @@ export default function DashboardApp() {
   // POST each "Send to webhook" step's contacts. The background never throws
   // and logs every outcome on the contact; a failure here only ever becomes a
   // line in the notice, never an error that stops the rest of the preset.
-  const sendPresetWebhooks = async (preset: PresetAction, sends: PresetWebhookSend[]): Promise<string[]> => {
+  const sendPresetWebhooks = async (preset: PresetAction, sends: PresetWebhookSend[], onWarn: () => void): Promise<string[]> => {
     const notes: string[] = [];
     for (const send of sends) {
       let host = send.url;
@@ -1374,11 +1411,11 @@ export default function DashboardApp() {
         payload: { url: send.url, presetLabel: preset.label, conversationIds: send.conversationIds, batch: !!send.batch },
       }, timeout);
       if (!res) {
-        setBulkPresetWarn(true);
+        onWarn();
         notes.push(`webhook ${host}: no answer from the background yet — results will appear in each contact's history`);
         continue;
       }
-      if (res.failed) setBulkPresetWarn(true);
+      if (res.failed) onWarn();
       notes.push(
         `webhook ${host}: ${res.sent} sent` +
         (res.failed ? `, ${res.failed} failed${res.error ? ` (${res.error})` : ''} — logged in each contact's history` : ''),
@@ -2045,6 +2082,11 @@ export default function DashboardApp() {
     if (selectedConv?.id === conv.id) setSelectedConv(updated);
   };
 
+  // The open contact as it is NOW. `selectedConv` is the snapshot taken when it
+  // was clicked: an edit built from it would write that old copy back, dropping
+  // whatever has been added since (a follow-up or tag from the Messenger panel).
+  const openConv = selectedConv ? store.conversations[selectedConv.id] ?? selectedConv : null;
+
   // --- Stats ---
   const totalConvs = conversations.length;
   const totalTagged = conversations.filter((c) => c.tags.length > 0).length;
@@ -2572,31 +2614,55 @@ export default function DashboardApp() {
                   onClear={clearBulkSelection}
                   onManageActions={() => go('automations')}
                 />
-              ) : selectedConv ? (
+              ) : openConv ? (
                 <ConvDetail
-                  // The live record, not the snapshot taken when it was
-                  // selected: task edits go through mutateStore, which updates
-                  // the store optimistically but not `selectedConv`.
-                  conv={store.conversations[selectedConv.id] ?? selectedConv}
+                  conv={openConv}
                   store={store}
                   tags={tags}
                   fieldDefs={fieldDefs}
                   grouped={tagsGrouped}
                   taskHandlers={taskHandlers}
+                  quickActions={{
+                    actions: bulkPresets,
+                    armedId: detailAction?.convId === openConv.id ? detailAction.armedId : null,
+                    running: detailAction?.convId === openConv.id && detailAction.running,
+                    result: detailAction?.convId === openConv.id ? detailAction.result : null,
+                    onAction: (p) => {
+                      const armed = detailAction?.convId === openConv.id && detailAction.armedId === p.id;
+                      if (needsConfirm(p) && !armed) {
+                        setDetailAction({ convId: openConv.id, armedId: p.id, running: false, result: null });
+                        return;
+                      }
+                      void handleDetailPreset(openConv.id, p);
+                    },
+                    onCancel: () => setDetailAction(null),
+                  }}
+                  onSetFunnelHidden={(groupId, hidden) => void mutateStore([{ op: 'setFunnelHidden', conversationId: openConv.id, groupId, hidden }])}
+                  onRemoveFromFunnel={(groupId) => void mutateStore(removeFromFunnelEdits(openConv, groupId, store.tags, store.tagGroups))}
+                  onCreateTag={(name, tagColor) => {
+                    const ts = Date.now();
+                    const tag: Tag = { id: ts.toString(36) + Math.random().toString(36).slice(2, 8), name, color: tagColor, createdAt: ts, updatedAt: ts };
+                    void mutateStore([{ op: 'createTag', tag, attachTo: openConv.id }]);
+                  }}
+                  onMoved={(id) => {
+                    pendingEditsRef.current.delete(id);
+                    setSelectedConv(null);
+                    void refresh(true);
+                  }}
                   deleteConfirm={deleteConfirm}
                   deleteConfirm2={deleteConfirm2}
                   onClose={() => setSelectedConv(null)}
-                  onDelete={() => deleteConversation(selectedConv.id)}
-                  onArchive={() => toggleArchive(selectedConv)}
-                  onOpen={() => markOpened([selectedConv.id])}
-                  onRemoveTag={(tagId) => removeTagFromConv(selectedConv, tagId)}
-                  onAddTag={(tagId) => addTagToConv(selectedConv, tagId)}
-                  onSetChoice={(groupId, tagId) => setChoiceOnConv(selectedConv, groupId, tagId)}
-                  onSetStage={(view, index) => setConvStage(selectedConv, view, index)}
-                  onSetCustomField={(fieldId, value) => setCustomField(selectedConv, fieldId, value)}
-                  onRename={(name) => renameConversation(selectedConv, name)}
-                  onSetProfileUrl={(raw) => setContactProfileUrl(selectedConv, raw)}
-                  onStartDelete={() => { setDeleteConfirm(selectedConv.id); setDeleteConfirm2(false); }}
+                  onDelete={() => deleteConversation(openConv.id)}
+                  onArchive={() => toggleArchive(openConv)}
+                  onOpen={() => markOpened([openConv.id])}
+                  onRemoveTag={(tagId) => removeTagFromConv(openConv, tagId)}
+                  onAddTag={(tagId) => addTagToConv(openConv, tagId)}
+                  onSetChoice={(groupId, tagId) => setChoiceOnConv(openConv, groupId, tagId)}
+                  onSetStage={(view, index) => setConvStage(openConv, view, index)}
+                  onSetCustomField={(fieldId, value) => setCustomField(openConv, fieldId, value)}
+                  onRename={(name) => renameConversation(openConv, name)}
+                  onSetProfileUrl={(raw) => setContactProfileUrl(openConv, raw)}
+                  onStartDelete={() => { setDeleteConfirm(openConv.id); setDeleteConfirm2(false); }}
                   onConfirmDelete1={() => setDeleteConfirm2(true)}
                   onCancelDelete={() => { setDeleteConfirm(null); setDeleteConfirm2(false); }}
                 />

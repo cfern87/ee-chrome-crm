@@ -18,7 +18,8 @@ import { useLocalPref } from '../ui/prefs';
 import {
   HIDDEN_TAG_TITLE, bucketTags, showsGroupLabels, formatRelativeTime, ProfileUrlEditor, ReadStateChip,
 } from './shared';
-import { funnelsFor, describeStage, stagePosition, stageTitle, type FunnelView } from '../funnel';
+import { funnelsFor, hiddenFunnelIds, describeStage, stagePosition, stageTitle, type FunnelView } from '../funnel';
+import { ContactQuickActions, ContactWorkspace, NewTagRow, type QuickActionsState } from './ContactExtras';
 import { ContactTasks, type TaskHandlers } from './TasksPanel';
 import {
   displayHistory, groupHistory, messageFromArg, actorEmail,
@@ -43,7 +44,16 @@ export const TAG_FILTER_VISIBLE = 12;
  * take a detour through the tag chips below would be the kind of asymmetry
  * people work around by never using the bar.
  */
-function FunnelBar({ view, onSetStage }: { view: FunnelView; onSetStage: (index: number) => void }) {
+function FunnelBar({ view, onSetStage, onHide, onRemove }: {
+  view: FunnelView;
+  onSetStage: (index: number) => void;
+  /** Hide this funnel for this contact (tags kept). */
+  onHide: () => void;
+  /** Take the contact out of the funnel (its tags come off). */
+  onRemove: () => void;
+}) {
+  const [armed, setArmed] = useState(false);
+  const heldNames = view.stages.filter((_, i) => view.held[i]).map((s) => s.name);
   const accent = view.group.color || color.accent.base;
   const { stages, currentIndex } = view;
 
@@ -57,7 +67,30 @@ function FunnelBar({ view, onSetStage }: { view: FunnelView; onSetStage: (index:
         <span style={{ fontSize: 11, color: currentIndex < 0 ? color.text.muted : color.text.secondary, fontWeight: currentIndex < 0 ? 400 : 600 }}>
           {stagePosition(view)}
         </span>
+        <span style={{ marginLeft: 'auto', display: 'inline-flex', gap: space.sm }}>
+          <Button size="sm" variant="link" onClick={onHide} title={`Hide ${view.group.name} for this contact (its tags are kept)`}>
+            Hide
+          </Button>
+          {/* Only with a stage to clear — on an untouched funnel it would do nothing. */}
+          {heldNames.length > 0 && (
+            <Button size="sm" variant="link" onClick={() => setArmed(!armed)} aria-expanded={armed} title={`Remove this contact from ${view.group.name} (clears its tags)`}>
+              Remove
+            </Button>
+          )}
+        </span>
       </div>
+
+      {armed && heldNames.length > 0 && (
+        <div role="alertdialog" aria-label={`Remove from ${view.group.name}?`} style={{ marginBottom: 6 }}>
+          <Stack direction="row" gap="sm" align="center" wrap>
+            <Text size="small" tone="danger" weight="semibold">
+              Remove from {view.group.name}? This clears {heldNames.length === 1 ? 'the tag' : `${heldNames.length} tags`}: {heldNames.join(', ')}.
+            </Text>
+            <Button size="sm" variant="danger" onClick={() => { setArmed(false); onRemove(); }}>Remove from funnel</Button>
+            <Button size="sm" variant="secondary" onClick={() => setArmed(false)}>Cancel</Button>
+          </Stack>
+        </div>
+      )}
 
       {/* Wraps rather than truncating, so a long funnel in a narrow pane still
           names every stage. */}
@@ -435,9 +468,16 @@ export interface ConvDetailProps {
   grouped: boolean;
   /** Add / edit / complete / delete this contact's follow-up tasks. */
   taskHandlers: TaskHandlers;
+  quickActions: QuickActionsState;
+  onSetFunnelHidden: (groupId: string, hidden: boolean) => void;
+  onRemoveFromFunnel: (groupId: string) => void;
+  /** Make a new tag and put it on this contact. */
+  onCreateTag: (name: string, tagColor: string) => void;
+  /** This contact was moved to another workspace, so it is gone from here. */
+  onMoved: (conversationId: string) => void;
 }
 
-export function ConvDetail({ conv, store, tags, fieldDefs, deleteConfirm, deleteConfirm2, grouped, taskHandlers, onClose, onDelete, onArchive, onOpen, onRemoveTag, onAddTag, onSetChoice, onSetStage, onSetCustomField, onRename, onSetProfileUrl, onStartDelete, onConfirmDelete1, onCancelDelete }: ConvDetailProps) {
+export function ConvDetail({ conv, store, tags, fieldDefs, deleteConfirm, deleteConfirm2, grouped, taskHandlers, onClose, onDelete, onArchive, onOpen, onRemoveTag, onAddTag, onSetChoice, onSetStage, onSetCustomField, onRename, onSetProfileUrl, onStartDelete, onConfirmDelete1, onCancelDelete, quickActions, onSetFunnelHidden, onRemoveFromFunnel, onCreateTag, onMoved }: ConvDetailProps) {
   // Single-choice groups get their own dropdown (below the funnels), so their
   // tags aren't offered again in "add tag". Applied ones still show as chips.
   const isChoiceTag = (t: Tag) => !!t.groupId && tagGroupMode(store.tagGroups[t.groupId]) === 'single';
@@ -455,6 +495,7 @@ export function ConvDetail({ conv, store, tags, fieldDefs, deleteConfirm, delete
     })
     .filter((c) => c.options.length > 0);
   const [addingTag, setAddingTag] = useState(false);
+  const [tagSearch, setTagSearch] = useState('');
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState('');
 
@@ -473,13 +514,17 @@ export function ConvDetail({ conv, store, tags, fieldDefs, deleteConfirm, delete
   // faster way to reach the same tags, not a replacement for them, so removing
   // a stage chip by hand keeps working exactly as it did.
   const funnels = funnelsFor(conv, store.tags, store.tagGroups);
+  const hiddenFunnels = new Set(hiddenFunnelIds(conv, store.tagGroups));
+  const needle = tagSearch.trim().toLowerCase();
+  const matchingTags = availableTags.filter((t) => !needle || t.name.toLowerCase().includes(needle));
   const appliedBuckets = bucketTags(appliedTags, store.tagGroups, grouped);
-  const availableBuckets = bucketTags(availableTags, store.tagGroups, grouped);
+  const availableBuckets = bucketTags(matchingTags, store.tagGroups, grouped);
+  const pickTag = (tagId: string) => { onAddTag(tagId); setAddingTag(false); setTagSearch(''); };
   const showAppliedLabels = showsGroupLabels(appliedBuckets);
   const showAvailableLabels = showsGroupLabels(availableBuckets);
 
   // Reset rename editor whenever a different contact is shown.
-  useEffect(() => { setEditingName(false); }, [conv.id]);
+  useEffect(() => { setEditingName(false); setAddingTag(false); setTagSearch(''); }, [conv.id]);
 
   const startRename = () => { setNameDraft(conv.participantName || ''); setEditingName(true); };
   const commitRename = () => { onRename(nameDraft); setEditingName(false); };
@@ -513,7 +558,7 @@ export function ConvDetail({ conv, store, tags, fieldDefs, deleteConfirm, delete
           )}
           <div style={{ fontSize: 12, color: color.text.muted, marginTop: 4 }}>
             Last activity: {conv.updatedAt ? formatRelativeTime(conv.updatedAt) : 'unknown'}
-            {conv.lastContactedAt ? ` · 📨 Last contacted: ${formatRelativeTime(conv.lastContactedAt)}` : ''}
+            {` · 📨 Last contacted: ${conv.lastContactedAt ? formatRelativeTime(conv.lastContactedAt) : 'never'}`}
             {conv.lastOpenedAt ? ` · Last opened: ${formatRelativeTime(conv.lastOpenedAt)}` : ''}
           </div>
         </div>
@@ -581,6 +626,10 @@ export function ConvDetail({ conv, store, tags, fieldDefs, deleteConfirm, delete
         )}
       </div>
 
+      <ContactWorkspace conv={conv} onMoved={onMoved} />
+
+      <ContactQuickActions store={store} name={conv.participantName || 'this contact'} state={quickActions} />
+
       {/* Follow-ups — right under the actions, because "what do I owe this
           person next" is the other question you open a contact to answer. */}
       <ContactTasks conv={conv} handlers={taskHandlers} />
@@ -600,8 +649,26 @@ export function ConvDetail({ conv, store, tags, fieldDefs, deleteConfirm, delete
           answer, and the chips below are the detail behind it. */}
       {funnels.length > 0 && (
         <div style={{ marginBottom: 18 }}>
-          {funnels.map((view) => (
-            <FunnelBar key={view.group.id} view={view} onSetStage={(i) => onSetStage(view, i)} />
+          {funnels.filter((v) => !hiddenFunnels.has(v.group.id)).map((view) => (
+            <FunnelBar
+              // Per contact, so an armed "remove" never carries to someone else.
+              key={`${conv.id}-${view.group.id}`}
+              view={view}
+              onSetStage={(i) => onSetStage(view, i)}
+              onHide={() => onSetFunnelHidden(view.group.id, true)}
+              onRemove={() => onRemoveFromFunnel(view.group.id)}
+            />
+          ))}
+          {/* Hidden for this contact, listed only so they can be brought back. */}
+          {funnels.filter((v) => hiddenFunnels.has(v.group.id)).map((view) => (
+            <div key={view.group.id} style={{ display: 'flex', alignItems: 'center', gap: space.sm, marginBottom: 4 }}>
+              <Text size="small" tone="muted">
+                {view.group.name} — hidden{view.currentIndex >= 0 ? ` · ${stagePosition(view)}` : ''}
+              </Text>
+              <Button size="sm" variant="link" style={{ marginLeft: 'auto' }} onClick={() => onSetFunnelHidden(view.group.id, false)} title={`Show ${view.group.name} for this contact again`}>
+                Unhide
+              </Button>
+            </div>
           ))}
         </div>
       )}
@@ -678,7 +745,21 @@ export function ConvDetail({ conv, store, tags, fieldDefs, deleteConfirm, delete
             {addingTag && (
               // Grouped the same way as the chips above, so picking a tag means
               // looking in the same place you'd expect to find it.
-              <div style={{ position: 'absolute', top: '100%', left: 0, zIndex: layer.popover, background: color.surface.raised, border: `1px solid ${color.border.subtle}`, borderRadius: 8, boxShadow: '0 4px 12px rgba(0,0,0,0.12)', padding: 8, minWidth: 180, maxHeight: 320, overflowY: 'auto', marginTop: 4 }}>
+              <div style={{ position: 'absolute', top: '100%', left: 0, zIndex: layer.popover, background: color.surface.raised, border: `1px solid ${color.border.subtle}`, borderRadius: 8, boxShadow: '0 4px 12px rgba(0,0,0,0.12)', padding: 8, minWidth: 220, maxHeight: 320, overflowY: 'auto', marginTop: 4 }}>
+                <Input
+                  autoFocus
+                  type="search"
+                  value={tagSearch}
+                  onChange={(e) => setTagSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && needle && availableBuckets[0]) { e.preventDefault(); pickTag(availableBuckets[0].tags[0].id); }
+                    if (e.key === 'Escape') { e.preventDefault(); if (tagSearch) setTagSearch(''); else setAddingTag(false); }
+                  }}
+                  placeholder="Search tags…"
+                  aria-label="Search tags"
+                  style={{ width: '100%', boxSizing: 'border-box', marginBottom: 4 }}
+                />
+                {matchingTags.length === 0 && <Text as="div" size="small" tone="muted">No tags match</Text>}
                 {availableBuckets.map((bucket) => (
                   <div key={bucket.key}>
                     {showAvailableLabels && (
@@ -699,7 +780,7 @@ export function ConvDetail({ conv, store, tags, fieldDefs, deleteConfirm, delete
                           fill={tag.color}
                           hidden={tag.hideInSidebar}
                           title={tag.hideInSidebar ? HIDDEN_TAG_TITLE : undefined}
-                          onClick={() => { onAddTag(tag.id); setAddingTag(false); }}
+                          onClick={() => pickTag(tag.id)}
                         />
                       ))}
                     </div>
@@ -709,6 +790,8 @@ export function ConvDetail({ conv, store, tags, fieldDefs, deleteConfirm, delete
             )}
           </div>
         )}
+
+        <NewTagRow key={conv.id} onCreate={onCreateTag} />
       </div>
 
       {/* Custom fields */}

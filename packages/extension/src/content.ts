@@ -20,7 +20,7 @@ import {
 } from './storage';
 import type { Store, Tag, Conversation, CustomFieldDef, TagGroup } from './storage';
 import { bucketTags, showsGroupLabels, tagDisplayOrder, type TagBucket } from './tagGrouping';
-import { funnelsFor, hiddenFunnelIds, stageEditsFor, isNoOpStageEdit, describeStage, stagePosition, stageTitle, type FunnelView } from './funnel';
+import { funnelsFor, hiddenFunnelIds, stageEditsFor, isNoOpStageEdit, describeStage, stagePosition, stageTitle, type FunnelView, removeFromFunnelEdits } from './funnel';
 import {
   stepsFor, describePreset, isDestructive, needsConfirm, campaignSendsFor, webhookSendsFor,
   type PresetAction, type PresetCampaignSend, type PresetWebhookSend,
@@ -3285,13 +3285,7 @@ function wirePanelActions(threadId: string) {
       const store = await getStore();
       const conv = store.conversations[threadId];
       if (!conv) return;
-      const remove = conv.tags.filter((t) => store.tags[t]?.groupId === groupId);
-      const edits: Mutation[] = remove.length ? [{ op: 'removeTags', conversationId: threadId, tagIds: remove }] : [];
-      // Hidden by default but shown for this contact: out of the funnel, it
-      // goes back to hidden (same rule as the "Remove from funnel" action).
-      if (store.tagGroups[groupId]?.funnelHiddenByDefault && conv.shownFunnels?.includes(groupId)) {
-        edits.push({ op: 'resetFunnelVisibility', conversationId: threadId, groupId });
-      }
+      const edits = removeFromFunnelEdits(conv, groupId, store.tags, store.tagGroups);
       if (edits.length) await mutate(edits);
       expandedFunnels.delete(groupId);
       await renderPanel();
