@@ -115,6 +115,33 @@ describe('dueToStart / activateScheduled', () => {
   });
 });
 
+describe('a linked saved template', () => {
+  const audience: CampaignAudience = { kind: 'contacts', ids: ['1'] };
+  const linked = () => createCampaign({ template: 'Old {{name}}', recipients: [], startAt: LATER, audience, templateId: 'mt1' });
+  const ann = [{ threadId: '1', participantName: 'Ann' }];
+
+  it('is kept on a scheduled campaign only', () => {
+    expect(linked().templateId).toBe('mt1');
+    const immediate = createCampaign({ template: 'x', recipients: ann, templateId: 'mt1' });
+    expect(immediate.templateId).toBeUndefined();
+  });
+
+  it('the text given at the start replaces the saved copy, and syncs as a campaign change', () => {
+    const [prev] = stampCampaigns([], [linked()], 100);
+    const c = { ...prev };
+    activateScheduled(c, ann, 1, LATER, 'New {{name}}');
+    expect(c.template).toBe('New {{name}}');
+    expect(c.recipients[0].renderedMessage).toBe('New Ann');
+    expect(stampCampaigns([prev], [c], 300)[0].updatedAt).toBe(300);
+  });
+
+  it('is left alone before the start time', () => {
+    const c = linked();
+    activateScheduled(c, ann, 1, LATER - 1, 'New');
+    expect(c.template).toBe('Old {{name}}');
+  });
+});
+
 describe('resolveAudience — who it goes to is decided at the start time', () => {
   it('by tag: the tagging at resolve time counts, not at creation', () => {
     let store = storeWith([conv('1', { tags: ['vip'] }), conv('2'), conv('3', { tags: ['vip'] })]);

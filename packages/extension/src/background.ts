@@ -99,6 +99,7 @@ import {
 } from './campaigns';
 import { readPace, paceToConfig, effectivePace } from './pace';
 import { resolveAudience } from './campaignAudience';
+import { resolveMessage } from './templates';
 import {
   heartbeat,
   isSendingDevice,
@@ -2669,7 +2670,9 @@ async function startDueScheduled(all: Campaign[], now = Date.now()): Promise<boo
       store = { ...EMPTY_STORE };
     }
     const res = resolveAudience(c.audience, store, now);
-    activateScheduled(c, res.recipients, res.matched, now);
+    // A linked saved template is read now, from the same copy of the workspace
+    // as the contacts.
+    activateScheduled(c, res.recipients, res.matched, now, resolveMessage(store, c.templateId, c.template));
     changed = true;
     console.log(`[CRM] Scheduled campaign "${c.name}" started — ${c.recipients.length} recipient(s) of ${res.matched} matched${res.missing ? ` (${res.missing})` : ''}`);
     if (c.recipients.length > 0) {

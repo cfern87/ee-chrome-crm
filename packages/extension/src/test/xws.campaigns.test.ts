@@ -10,6 +10,7 @@ import {
   campaigns, startCampaign, drainCampaign, hooksFor, bug, type Harness,
 } from './bgHarness';
 import type { Store } from '../storage';
+import { writeTemplates, newTemplate } from '../templates';
 
 vi.setConfig({ testTimeout: 30_000 });
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -156,6 +157,38 @@ describe('Scheduled start (Phase 1 / F7)', () => {
     const c = campaigns(h).find((x) => x.id === res.campaignId)!;
     // Either it pulled acme first and found x, or it is still waiting to start.
     expect(c.status === 'scheduled' || c.recipients.some((r) => r.threadId === 'x')).toBe(true);
+  });
+});
+
+describe('Scheduled start with a linked saved template', () => {
+  const template = (body: string) => ({ ...newTemplate('Check-in', body, 0), id: 'mt1' });
+
+  /** Schedule in acme, change acme's templates to `after`, switch away, start. */
+  async function run(after: ReturnType<typeof template>[]) {
+    const h = await twoWorkspaces('acme');
+    const res = await startCampaign(h, {
+      template: 'As scheduled', templateId: 'mt1', recipients: [],
+      startAt: Date.now() + 60_000, audience: { kind: 'tags', tagIds: ['client'], match: 'any' },
+    });
+    expect(res.success).toBe(true);
+    const store = h.team();
+    const settings = writeTemplates(writeTemplates(store.settings as any, [template('Earlier')], 1), after, 2);
+    h.set('facebook_crm_store@team:acme', { ...h.mem['facebook_crm_store@team:acme'], settings });
+    const all = campaigns(h);
+    all[0].startAt = Date.now() - 1;
+    h.set('facebook_crm_campaigns', all);
+    return drainCampaign(h, res.campaignId);
+  }
+
+  it('sends the template as it reads at the start time, from the campaign workspace', async () => {
+    const c = await run([template('Edited since, {{name}}')]);
+    expect(c.template).toBe('Edited since, {{name}}');
+    expect(c.recipients[0].renderedMessage).toBe('Edited since, Xavier A');
+  });
+
+  it('sends the copy saved when it was scheduled if the template is gone', async () => {
+    const c = await run([]);
+    expect(c.recipients[0].renderedMessage).toBe('As scheduled');
   });
 });
 

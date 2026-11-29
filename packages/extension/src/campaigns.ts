@@ -243,6 +243,12 @@ export interface Campaign {
   // Who a scheduled campaign goes to, worked out at `startAt`. See
   // CampaignAudience. Set at creation and never changed.
   audience?: CampaignAudience;
+  // Scheduled campaigns only: a saved message template (templates.ts) whose
+  // text AT THE START TIME is what gets sent. Until then `template` holds the
+  // copy taken when it was scheduled, which is what goes out if the template
+  // has been deleted (or by an older build, which doesn't know this field).
+  // On starting, `template` is overwritten with the text actually used.
+  templateId?: string;
   // When the audience was resolved, and how many contacts it matched (before
   // dropping those with no chat link). Lets History say "matched 40 at 9:00".
   audienceResolvedAt?: number;
@@ -292,15 +298,18 @@ function newRecipient(r: { threadId: string; participantName: string; chatUrl?: 
  * audience as resolved right now). Pure; returns whether it changed. It joins
  * the queue behind whatever is already in it (startedAt = now). If nobody
  * matched it is finished on the spot, so it lands in History rather than
- * sitting in the queue with nothing to do.
+ * sitting in the queue with nothing to do. `template` replaces the campaign's
+ * text first — the linked saved template as it reads now.
  */
 export function activateScheduled(
   c: Campaign,
   recipients: Array<{ threadId: string; participantName: string; chatUrl?: string }>,
   matched: number,
   now = Date.now(),
+  template?: string,
 ): boolean {
   if (!dueToStart(c, now)) return false;
+  if (template) c.template = template;
   const removed = c.removedRecipients || {};
   const seen = new Set<string>();
   c.recipients = recipients
@@ -433,6 +442,8 @@ export interface NewCampaignInput {
   /** Hold until this time, then resolve `audience` (Campaign.startAt). Both or neither. */
   startAt?: number;
   audience?: CampaignAudience;
+  /** Scheduled only: read this saved template's text at the start (Campaign.templateId). */
+  templateId?: string;
   // Drop anyone already waiting in a live campaign with this SAME template.
   // Not stored on the campaign — it only shapes who is in it. Quick actions set
   // it, so pressing "Add to campaign" twice doesn't message someone twice.
@@ -469,6 +480,7 @@ export function createCampaign(input: NewCampaignInput): Campaign {
     ...(input.paceOverride ? { paceOverride: true } : {}),
     ...(typeof input.stopAt === 'number' && input.stopAt > 0 ? { stopAt: input.stopAt } : {}),
     ...(scheduled ? { startAt: input.startAt, audience: input.audience } : {}),
+    ...(scheduled && input.templateId ? { templateId: input.templateId } : {}),
     createdAt: now,
     status: scheduled ? 'scheduled' : 'running',
     // Scheduled: nobody yet — the audience is resolved at the start time.

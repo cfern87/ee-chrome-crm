@@ -6,7 +6,8 @@
 //
 // Bulk sends COPY a template into the composer — a one-off send is edited
 // freely before it goes. Quick actions and automations LINK to one by id
-// (`templateId`), so editing the template changes what they send from then on.
+// (`templateId`), so editing the template changes what they send from then on;
+// a scheduled campaign can too, and reads it once, when it starts.
 // They also keep a copy of the text in their own `template` field, written
 // when they're saved: older builds, which don't know templates, send that, and
 // so does this one if the template is deleted.

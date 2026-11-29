@@ -96,15 +96,18 @@ export function SaveAsTemplate({ store, updateStore, body }: { store: Store; upd
 }
 
 /**
- * The message source for a quick action or automation: type one in, or link a
- * saved template. Linked = the template's current text is sent each time, so
+ * The message source for a quick action, automation or scheduled campaign: type
+ * one in, or link a saved template. Linked = the template's current text is sent each time, so
  * the text box is replaced by a read-only preview.
  */
-export function LinkedTemplateSelect({ store, templateId, onChange }: {
+export function LinkedTemplateSelect({ store, templateId, onChange, missingText, linkedHint }: {
   store: Store;
   templateId?: string;
   /** Picked a template (its id and current text), or switched back to typing (null). */
   onChange: (template: MessageTemplate | null) => void;
+  /** Wording for a deleted link, and under a live one, where the default doesn't fit. */
+  missingText?: string;
+  linkedHint?: string;
 }) {
   const templates = readTemplates(store);
   const linked = templateId ? templates.find((t) => t.id === templateId) : undefined;
@@ -125,7 +128,7 @@ export function LinkedTemplateSelect({ store, templateId, onChange }: {
       </Select>
       {templateId && !linked && (
         <Text size="micro" tone="danger">
-          The linked template was deleted. The last copy of its text is still sent; pick another or type one.
+          {missingText || 'The linked template was deleted. The last copy of its text is still sent; pick another or type one.'}
         </Text>
       )}
       {linked && (
@@ -138,7 +141,7 @@ export function LinkedTemplateSelect({ store, templateId, onChange }: {
           {linked.body || <em>This template is empty.</em>}
         </div>
       )}
-      {linked && <Text size="micro" tone="muted">Edit it in Campaigns → Templates.</Text>}
+      {linked && <Text size="micro" tone="muted">{linkedHint || 'Edit it in Campaigns → Templates.'}</Text>}
     </Stack>
   );
 }
@@ -205,7 +208,7 @@ export function MessageTemplatesPanel({ store, updateStore, onUse }: {
         />
         <Text size="micro" tone="muted">
           {'{{firstName}}'} and {'{{name}}'} are filled in; {'{option a|option b}'} picks one at random per person.
-          Quick actions and automations that use this template send the new text from now on.
+          Quick actions, automations and scheduled campaigns linked to this template send the new text from now on.
         </Text>
         <Stack direction="row" gap="sm">
           <Button variant="primary" disabled={!draftName.trim() || !draftBody.trim()} onClick={() => void save()}>Save template</Button>
@@ -222,8 +225,8 @@ export function MessageTemplatesPanel({ store, updateStore, onUse }: {
           <div style={{ flex: 1, minWidth: 260 }}>
             <Text as="h2" size="strong" weight="bold" style={{ margin: 0 }}>Message templates</Text>
             <Text as="p" size="small" tone="muted" leading="relaxed" style={{ margin: `${space.xs}px 0 0` }}>
-              Messages you send often. Insert one into a bulk send, or pick one in a quick action’s or an
-              automation’s message — those always send the template’s latest text.
+              Messages you send often. Insert one into a bulk send, or link one to a quick action, an automation
+              or a scheduled campaign — those send the template’s latest text.
             </Text>
           </div>
           <Button variant="primary" onClick={() => startEdit(null)} disabled={editing !== null || templates.length >= MAX_TEMPLATES}>

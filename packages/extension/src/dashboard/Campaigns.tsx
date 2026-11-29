@@ -35,7 +35,8 @@ import { bucketTags, showsGroupLabels } from '../tagGrouping';
 import { useSearchTagGrouping } from './SearchBuilder';
 import { SendAsPicker, sendAsInvalid, type SendAsValue } from './SendAsPicker';
 import type { SendAsMode } from '../campaigns';
-import { TemplateInsertPicker, SaveAsTemplate } from './MessageTemplates';
+import { TemplateInsertPicker, SaveAsTemplate, LinkedTemplateSelect } from './MessageTemplates';
+import { readTemplates, resolveMessage } from '../templates';
 import { effectivePace } from '../pace';
 
 // Inline code sample in the composer's help text.
@@ -219,6 +220,9 @@ export interface ComposerDraft {
   startMode?: 'now' | 'later';
   /** Start time as a datetime-local value. */
   startAt?: string;
+  /** Scheduled only: send this saved template as it reads at the start time
+   *  (Campaign.templateId). `template` keeps what was typed. */
+  templateId?: string;
   /** Scheduled only: who it's for, worked out at the start time (CampaignAudience). */
   audienceKind?: CampaignAudience['kind'];
   audienceTagIds?: string[];
@@ -271,6 +275,11 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
   const patch = (p: Partial<ComposerDraft>) => onDraftChange({ ...draft, ...p });
 
   const { template, dryRun, skipIfUnread } = draft;
+  // A scheduled campaign can link a saved template instead of carrying its own
+  // text. `message` is what would be sent if the template stayed as it is now.
+  const templateId = draft.startMode === 'later' ? draft.templateId : undefined;
+  const linkedTemplate = templateId ? readTemplates(store).find((t) => t.id === templateId) : undefined;
+  const message = linkedTemplate ? linkedTemplate.body : template;
   const sendAsValue: SendAsValue = { sendAs: draft.sendAs === 'page' ? 'page' : 'profile', sendAsPageId: draft.sendAsPageId };
   const { minDelay, maxDelay, batchSize, pauseMin, pauseMax } = draft.pace;
   const setPace = (p: Partial<SendingPace>) => patch({ pace: { ...draft.pace, ...p } });
@@ -307,7 +316,8 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
     onDraftChange({
       ...draft,
       selected: seed.threadIds,
-      ...(seed.template !== undefined ? { template: seed.template } : {}),
+      // A seeded message is the one to send, so it replaces a linked template.
+      ...(seed.template !== undefined ? { template: seed.template, templateId: undefined } : {}),
       restrictTo: seed.restrict ? seed.threadIds : null,
       note: seed.note || null,
     });
@@ -425,18 +435,19 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
   // {a|b} groups, then substitute {{name}} — so what's on screen is a message
   // that could actually go out, not an approximation of one.
   const preview = useMemo(
-    () => (template ? renderTemplate(pickVariation(template), previewName) : ''),
+    () => (message ? renderTemplate(pickVariation(message), previewName) : ''),
     // previewRoll is the re-roll button; it belongs in the deps precisely
     // because it doesn't appear in the body.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [template, previewName, previewRoll]
+    [message, previewName, previewRoll]
   );
-  const variationCount = useMemo(() => (template ? countVariations(template) : 1), [template]);
-  const variationWarning = useMemo(() => (template ? variationIssue(template) : null), [template]);
+  const variationCount = useMemo(() => (message ? countVariations(message) : 1), [message]);
+  const variationWarning = useMemo(() => (message ? variationIssue(message) : null), [message]);
 
   const start = async () => {
     setError(null);
-    if (!template.trim()) { setError('Please type a message template.'); return; }
+    if (templateId && !linkedTemplate) { setError('The linked template was deleted — pick another, or choose “Type the message here”.'); return; }
+    if (!message.trim()) { setError(linkedTemplate ? 'The linked template is empty.' : 'Please type a message template.'); return; }
     if (isLater) {
       if (!scheduledStart) { setError('Pick when to start sending.'); return; }
       if (scheduledStart <= Date.now()) { setError('The start time has already passed — pick a later one, or send now.'); return; }
@@ -462,8 +473,11 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
         // The workspace this was composed in, so a switch elsewhere before the
         // background gets the message can't re-home it (F14).
         workspace: store.workspace || 'personal',
-        template,
-        ...(draft.name?.trim() ? { name: draft.name.trim() } : {}),
+        template: message,
+        ...(linkedTemplate ? { templateId: linkedTemplate.id } : {}),
+        // A linked campaign is named for its template: the first line of the
+        // message may be different by the time it goes.
+        ...(draft.name?.trim() ? { name: draft.name.trim() } : linkedTemplate ? { name: linkedTemplate.name } : {}),
         recipients,
         dryRun,
         skipIfUnread,
@@ -537,7 +551,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
             id="campaign-name"
             value={draft.name || ''}
             onChange={(e) => patch({ name: e.target.value })}
-            placeholder="Defaults to the first line of the message"
+            placeholder={linkedTemplate ? 'Defaults to the template’s name' : 'Defaults to the first line of the message'}
             maxLength={80}
             style={{ ...inputStyle, marginBottom: 14 }}
           />
@@ -550,20 +564,35 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
             the options at random, and they nest:{' '}
             <code style={codeStyle}>{'{Hope you\'re {well|good}|How are you}'}</code>.
           </p>
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
-            <TemplateInsertPicker
-              store={store}
-              onPick={(body) => patch({ template: template.trim() ? `${template.replace(/\s+$/, '')}\n\n${body}` : body })}
-            />
-            {updateStore && <SaveAsTemplate store={store} updateStore={updateStore} body={template} />}
-          </div>
-          <textarea
-            value={template}
-            onChange={(e) => patch({ template: e.target.value })}
-            placeholder="Hi {{firstName}}, just wanted to reach out…"
-            rows={6}
-            style={{ ...inputStyle, resize: 'vertical', fontFamily: 'inherit', lineHeight: 1.5 }}
-          />
+          {isLater && (
+            <div style={{ marginBottom: 8 }}>
+              <LinkedTemplateSelect
+                store={store}
+                templateId={templateId}
+                onChange={(t) => patch({ templateId: t?.id })}
+                missingText="The linked template was deleted. Pick another, or type the message."
+                linkedHint="Read when the campaign starts, so edits made before then are included. Edit it in Campaigns → Templates."
+              />
+            </div>
+          )}
+          {!linkedTemplate && (
+            <>
+              <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
+                <TemplateInsertPicker
+                  store={store}
+                  onPick={(body) => patch({ template: template.trim() ? `${template.replace(/\s+$/, '')}\n\n${body}` : body })}
+                />
+                {updateStore && <SaveAsTemplate store={store} updateStore={updateStore} body={template} />}
+              </div>
+              <textarea
+                value={template}
+                onChange={(e) => patch({ template: e.target.value })}
+                placeholder="Hi {{firstName}}, just wanted to reach out…"
+                rows={6}
+                style={{ ...inputStyle, resize: 'vertical', fontFamily: 'inherit', lineHeight: 1.5 }}
+              />
+            </>
+          )}
           {variationWarning && (
             <div style={{ marginTop: 10 }}>
               {/* A warning, not a block. "}" is a character people legitimately
@@ -709,7 +738,14 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
             </div>
             <div style={{ display: 'flex', gap: 14, alignItems: 'center', marginTop: 6, flexWrap: 'wrap', fontSize: 12, color: color.text.secondary }}>
               <label style={{ display: 'inline-flex', gap: 6, alignItems: 'center', cursor: 'pointer' }}>
-                <input type="radio" name="campaign-start-mode" checked={!isLater} onChange={() => patch({ startMode: 'now' })} />
+                <input
+                  type="radio"
+                  name="campaign-start-mode"
+                  checked={!isLater}
+                  // Sending now has no linked template: if nothing was typed,
+                  // its text moves into the box rather than vanishing.
+                  onChange={() => patch({ startMode: 'now', ...(linkedTemplate && !template.trim() ? { template: linkedTemplate.body } : {}) })}
+                />
                 Now
               </label>
               <label style={{ display: 'inline-flex', gap: 6, alignItems: 'center', cursor: 'pointer' }}>
@@ -735,7 +771,8 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
               <div style={{ marginTop: 6, fontSize: 12, color: color.accent.hover, lineHeight: 1.4 }}>
                 Held until then. Who it goes to is worked out <strong>when it starts</strong>, not now — choose the
                 audience under Recipients (by tag or saved search), and anyone tagged or untagged in the meantime is
-                in or out accordingly. It starts on whichever machine is sending at the time.
+                in or out accordingly. It starts on whichever machine is sending at the time. The message is kept as
+                written now, unless you link a saved template under Compose template.
               </div>
             )}
           </div>
@@ -1376,6 +1413,10 @@ export function ScheduledCampaignCard({ campaign, store, onChanged }: { campaign
   // Only previewed from the campaign's own workspace: another workspace's
   // contacts say nothing about who it will reach (F13).
   const now = sameWorkspace(campaign, store) ? resolveAudienceSafe(campaign, store) : null;
+  // A linked template shows as it reads now — likewise only from its own workspace.
+  const own = store && sameWorkspace(campaign, store) ? store : undefined;
+  const linked = own && campaign.templateId ? readTemplates(own).find((t) => t.id === campaign.templateId) : undefined;
+  const message = own ? resolveMessage(own, campaign.templateId, campaign.template) : campaign.template;
 
   const call = async (msg: { type: string; payload: Record<string, unknown> }, fallback: string) => {
     setErr(null);
@@ -1402,10 +1443,19 @@ export function ScheduledCampaignCard({ campaign, store, onChanged }: { campaign
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontWeight: 700, fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{campaign.name}</div>
-          <MessagePreview campaign={campaign} />
+          <MessagePreview campaign={{ ...campaign, template: message }} />
         </div>
         <StatusBadge status={campaign.status} />
       </div>
+      {campaign.templateId && (
+        <div style={{ marginTop: 6, fontSize: 12, color: color.text.muted }}>
+          {linked?.body.trim()
+            ? <>Sends the template <strong>{linked.name}</strong> as it reads when it starts.</>
+            : own
+              ? <span style={{ color: color.warning.base }}>Its template was {linked ? 'emptied' : 'deleted'} — the message saved when you scheduled it will be sent.</span>
+              : 'Sends its saved template as it reads when it starts.'}
+        </div>
+      )}
       <div style={{ marginTop: 8, fontSize: 13, color: color.text.secondary }}>
         {overdue
           ? <>Due to start — waiting for the sending machine{campaign.dryRun ? ' (dry run)' : ''}.</>
