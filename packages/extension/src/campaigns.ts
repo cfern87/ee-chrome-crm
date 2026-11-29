@@ -253,6 +253,27 @@ export interface Campaign {
   // dropping those with no chat link). Lets History say "matched 40 at 9:00".
   audienceResolvedAt?: number;
   audienceMatched?: number;
+  // How the recipients were chosen, in words, as it was when they were picked
+  // (campaignSource.ts) — so a one-off send can be built again. Written when the
+  // campaign is made, or for a scheduled tag / saved-search audience when it
+  // starts. Absent on campaigns made before this existed.
+  source?: CampaignSource;
+}
+
+/** One route recipients were chosen by. */
+export interface CampaignSourcePart {
+  /** "Selected in Contacts", "Saved search “Warm leads”". */
+  title: string;
+  /** One line per criterion. */
+  criteria: string[];
+  /** Recipients that came this way. */
+  count?: number;
+  /** Contacts that matched the criteria at the time, picked or not. */
+  matched?: number;
+}
+
+export interface CampaignSource {
+  parts: CampaignSourcePart[];
 }
 
 /**
@@ -444,6 +465,8 @@ export interface NewCampaignInput {
   audience?: CampaignAudience;
   /** Scheduled only: read this saved template's text at the start (Campaign.templateId). */
   templateId?: string;
+  /** How the recipients were chosen (Campaign.source). */
+  source?: CampaignSource;
   // Drop anyone already waiting in a live campaign with this SAME template.
   // Not stored on the campaign — it only shapes who is in it. Quick actions set
   // it, so pressing "Add to campaign" twice doesn't message someone twice.
@@ -481,6 +504,7 @@ export function createCampaign(input: NewCampaignInput): Campaign {
     ...(typeof input.stopAt === 'number' && input.stopAt > 0 ? { stopAt: input.stopAt } : {}),
     ...(scheduled ? { startAt: input.startAt, audience: input.audience } : {}),
     ...(scheduled && input.templateId ? { templateId: input.templateId } : {}),
+    ...(input.source?.parts?.length ? { source: input.source } : {}),
     createdAt: now,
     status: scheduled ? 'scheduled' : 'running',
     // Scheduled: nobody yet — the audience is resolved at the start time.
@@ -1242,7 +1266,9 @@ function mergeCampaign(a: Campaign, b: Campaign): Campaign {
   // merging a deleted team): a copy from an older build that never wrote it
   // must not re-home a team campaign to Personal (N11).
   const ws = base.workspace ? {} : other.workspace ? { workspace: other.workspace, ...(other.workspaceName ? { workspaceName: other.workspaceName } : {}) } : {};
-  return { ...base, recipients: kept, removedRecipients, ...ws };
+  // Written once; a newer copy without it (an older build) must not erase it.
+  const source = !base.source && other.source ? { source: other.source } : {};
+  return { ...base, recipients: kept, removedRecipients, ...ws, ...source };
 }
 
 /** Reconcile two campaign lists. Order-independent: merge(a,b) === merge(b,a). */

@@ -15,6 +15,8 @@ import {
   QueueState, QueueMode, defaultQueueState, activeCampaigns, scheduledCampaigns, queueDepth,
   pendingRecipientIndex, runnableCampaigns, failedRecipients,
 } from '../campaigns';
+import { contactsOrigin, actionSource, resendRoute, readCampaignSource } from '../campaignSource';
+import type { CampaignSourcePart } from '../campaigns';
 import {
   parseContactsCsv, applyContacts, contactsToCsv, sampleCsv,
   resolveThread, csvHeaders, detectMapping, MAPPABLE_FIELDS, Mapping, Field,
@@ -58,6 +60,7 @@ import {
 } from './Campaigns';
 import {
   MachineView, sendBg, ensureSignedIn, downloadText, tsStamp, formatRelativeTime, previewTags, SubNav, ReadStateChip, readPace,
+  formatDateTime,
 } from './shared';
 import { SettingsPanel, type SettingsFocus, type SettingsView } from './SettingsPanel';
 import { DAILY_REPORT_SECTION_ID } from './DailyReportSettings';
@@ -1176,6 +1179,15 @@ export default function DashboardApp() {
   const selectedConvs = filtered.filter((c) => selectedIds.has(c.id));
   const bulkPresets = readActionButtons(store);
 
+  // The filters behind the current selection, in words, for a campaign's record.
+  const contactsSelection = (ids: string[]) => {
+    const preset = activePresetId ? store.savedSearches[activePresetId] : undefined;
+    return contactsOrigin({
+      search, filterTags, filterTagMode, archiveScope, dateFilter, query, sortBy, sortDir,
+      ...(preset ? { preset: { name: preset.name, edited: presetDirty } } : {}),
+    }, store, ids, filtered.length);
+  };
+
   // Check/uncheck exactly the contacts on the current page, leaving any
   // selection made on other pages alone.
   // The selection banner is one toggle: anywhere on it (checkbox included)
@@ -1277,7 +1289,8 @@ export default function DashboardApp() {
   // contact's own tags. Built from storeRef, the freshest store, then sent as
   // ONE batch.
   const runPreset = async (
-    preset: PresetAction, ids: Iterable<string>, onSendingWebhook: () => void, onWarn: () => void,
+    preset: PresetAction, ids: Iterable<string>, chosenBy: Omit<CampaignSourcePart, 'count'>,
+    onSendingWebhook: () => void, onWarn: () => void,
   ): Promise<{ changed: number; skipped: number; notes: string[] }> => {
     const targets = Array.from(ids);
     // Asked first, while this click still counts as a user gesture — Chrome
@@ -1301,7 +1314,7 @@ export default function DashboardApp() {
     // from the same pre-press snapshot the edits were, so a condition reads the
     // same contact for both. Started before the edits land so a preset that
     // also deletes still has everyone to message.
-    const campaignNotes = await startPresetCampaigns(preset, convs, current, now);
+    const campaignNotes = await startPresetCampaigns(preset, convs, current, now, chosenBy);
     // Webhooks go after the edits so the edits show at once rather than after
     // every POST — except when the preset deletes, where the contacts have to
     // still exist to be sent and to have the outcome logged on them.
@@ -1324,8 +1337,9 @@ export default function DashboardApp() {
     setBulkPresetArmed(null);
     if (!preset) return;
     setBulkPresetWarn(false);
+    const { ids: _ids, ...chosenBy } = contactsSelection(Array.from(selectedIds));
     const { changed, skipped, notes } = await runPreset(
-      preset, selectedIds, () => setBulkPresetResult('Sending to webhook…'), () => setBulkPresetWarn(true),
+      preset, selectedIds, chosenBy, () => setBulkPresetResult('Sending to webhook…'), () => setBulkPresetWarn(true),
     );
     setBulkPresetResult(
       [
@@ -1350,6 +1364,7 @@ export default function DashboardApp() {
     let warn = false;
     const { changed, notes } = await runPreset(
       preset, [convId],
+      { title: 'Pressed on one contact', criteria: [`Contact: ${storeRef.current.conversations[convId]?.participantName || 'Unknown'}`] },
       () => show(true, { text: 'Sending to webhook…', warn: false }),
       () => { warn = true; },
     );
@@ -1365,6 +1380,7 @@ export default function DashboardApp() {
   // one line per step for the result notice.
   const startPresetCampaigns = async (
     preset: PresetAction, convs: Conversation[], current: Store, now: number,
+    chosenBy: Omit<CampaignSourcePart, 'count'>,
   ): Promise<string[]> => {
     const notes: string[] = [];
     for (const send of campaignSendsFor(preset, convs, current, now)) {
@@ -1376,6 +1392,7 @@ export default function DashboardApp() {
           workspace: current.workspace || 'personal',
           template: send.template,
           recipients: send.recipients,
+          source: actionSource(preset.label, chosenBy, send, current),
           skipIfUnread: send.skipIfUnread,
           dryRun: send.dryRun,
           sendAs: send.sendAs,
@@ -1552,6 +1569,7 @@ export default function DashboardApp() {
       threadIds: known.map((r) => r.threadId),
       template: c.template,
       restrict: true,
+      origin: resendRoute({ name: c.name, sentOn: formatDateTime(c.startedAt || c.createdAt), source: readCampaignSource(c.source) }),
       note: `${known.length} failed send${known.length !== 1 ? 's' : ''} from “${c.name}”`
         + (missing > 0 ? ` · ${missing} no longer in your CRM, so they can't be re-sent from here` : ''),
     });
@@ -2596,7 +2614,12 @@ export default function DashboardApp() {
                   result={bulkPresetResult}
                   resultWarn={bulkPresetWarn}
                   deleteConfirm={bulkDeleteConfirm}
-                  onMessage={() => { setComposeSeed({ threadIds: Array.from(selectedIds) }); go('campaigns', 'compose'); }}
+                  onMessage={() => {
+                    const ids = Array.from(selectedIds);
+                    const { ids: _ids, ...origin } = contactsSelection(ids);
+                    setComposeSeed({ threadIds: ids, origin });
+                    go('campaigns', 'compose');
+                  }}
                   onCheckReplies={handleCheckReadStatus}
                   onAddTag={handleBulkAssignTag}
                   onRemoveTag={handleBulkRemoveTag}

@@ -96,8 +96,10 @@ import {
   dueToStart,
   activateScheduled,
   type CampaignConfig,
+  type CampaignSourcePart,
 } from './campaigns';
 import { readPace, paceToConfig, effectivePace } from './pace';
+import { audiencePart, queryLines, readCampaignSource, savedSearchPart } from './campaignSource';
 import { resolveAudience } from './campaignAudience';
 import { resolveMessage } from './templates';
 import {
@@ -1840,6 +1842,8 @@ interface AutomationRunOptions {
   onJob?: (job: Promise<void>) => void;
   /** What started it, in the user's words (an incoming webhook's token label), for contact history. */
   source?: string;
+  /** How `ids` were chosen (the "Run on…" search), for the campaign's record. */
+  selection?: CampaignSourcePart;
   /** How many tag triggers deep this run is (see fireTagTriggers). Absent = 0. */
   triggerDepth?: number;
   /**
@@ -1864,7 +1868,21 @@ interface RunLogContext {
   triggerDepth?: number;
   /** The run's workspace (AutomationRunOptions.workspace). */
   workspace: string;
+  /** How the run's contacts were chosen, for its message campaign's record. */
+  chosenBy: CampaignSourcePart;
 }
+
+/** What chose a run's contacts, when no search did. */
+const ACTION_TARGETS: Record<AutomationRun['trigger'], string> = {
+  manual: 'Contacts chosen by hand',
+  schedule: 'Contacts due on its schedule',
+  webhook: 'Contacts named by an incoming webhook',
+  tag: 'Contacts whose tags changed',
+  message: 'Contacts who had just been sent a message',
+  action: 'Contacts passed on by another action',
+  read: 'Contacts who had just read your message',
+  replied: 'Contacts who had just replied',
+};
 
 async function startAutomation(id: string, trigger: AutomationRun['trigger'], runOpts: AutomationRunOptions = {}): Promise<{ success: boolean; error?: string }> {
   // Pinned now: the run belongs to the workspace open when it was started.
@@ -1959,13 +1977,16 @@ async function runSearchAutomationJob(id: string, trigger: AutomationRun['trigge
     const automation = opts.transform ? opts.transform(stored) : stored;
 
     let ids = opts.ids;
+    let chosenBy = opts.selection;
     if (!ids) {
       const search = automation.savedSearchId ? store.savedSearches[automation.savedSearchId] : undefined;
       if (!search) throw new Error('It has no saved search to run on. Use “Run on…” to choose who.');
       ids = matchSavedSearch(search, store).map((c) => c.id);
+      chosenBy = savedSearchPart(search, store);
     }
+    chosenBy ??= { title: ACTION_TARGETS[trigger] + (trigger === 'webhook' && opts.source ? ` “${opts.source}”` : ''), criteria: [] };
     const result = await applyAutomationActions(automation, ids, {
-      trigger, source: opts.source, startedAt, triggerDepth: opts.triggerDepth, workspace: ws,
+      trigger, source: opts.source, startedAt, triggerDepth: opts.triggerDepth, workspace: ws, chosenBy,
       // Contacts a webhook named explicitly are logged even when nothing
       // changed, so "did my request reach them?" has an answer.
       ...(opts.ids ? { alwaysLog: ids } : {}),
@@ -2027,7 +2048,7 @@ async function applyAutomationActions(automation: Automation, allIds: string[], 
   for (const id of ctx.alwaysLog || []) touch(id);
   let failed = false;
   try {
-    return await applyAutomationActionsInner(automation, ids, touch, ctx.triggerDepth ?? 0, ctx.workspace);
+    return await applyAutomationActionsInner(automation, ids, touch, ctx.triggerDepth ?? 0, ctx.workspace, ctx.chosenBy);
   } catch (e) {
     failed = true;
     throw e;
@@ -2060,6 +2081,7 @@ async function applyAutomationActionsInner(
   touch: (id: string, changes?: AutomationChange[]) => void,
   triggerDepth = 0,
   ws = PERSONAL_WORKSPACE,
+  chosenBy?: CampaignSourcePart,
 ): Promise<Partial<AutomationRun>> {
   const store = await loadStoreIn(ws);
   const plan = planActions(automation, ids, store);
@@ -2136,6 +2158,19 @@ async function applyAutomationActionsInner(
         automationId: automation.id,
         name: `${automation.name} (automation)`,
         workspace: ws,
+        source: {
+          parts: [{
+            title: `Action “${automation.name}”${chosenBy ? ` · ${chosenBy.title}` : ''}`,
+            criteria: [
+              ...(chosenBy?.criteria || []),
+              ...(automation.when ? queryLines(automation.when, store, 'Only run if') : []),
+              ...(message.oncePerContact ? ['Skipped anyone this action had already messaged'] : []),
+              ...(message.maxPerRun > 0 ? [`At most ${message.maxPerRun} messages per run`] : []),
+            ],
+            count: mp.recipients.length,
+            matched: ids.length,
+          }],
+        },
       });
       if (!res.success) throw new Error(res.error || 'Could not queue the message.');
       out.messaged = mp.recipients.length;
@@ -2199,6 +2234,7 @@ async function runAutomationJob(automation: Automation, trigger: AutomationRun['
     }
     const result = await applyAutomationActions(current, [...resolved.ownerIds, ...resolved.createdIds], {
       trigger, source: opts.source, startedAt: actionsStartedAt, alwaysLog: resolved.createdIds, workspace: ws,
+      chosenBy: { title: 'Unread chats found on Messenger', criteria: [] },
     });
 
     await patchAutomationRun(id, {
@@ -2370,6 +2406,7 @@ async function sendInboundMessage(input: { contactId: string; message: string; d
     dryRun: input.dryRun,
     name: `${input.source} → ${name}`,
     workspace: ws,
+    source: { parts: [{ title: `Incoming webhook “${input.source}”`, criteria: [`Sent to one contact: ${name}`] }] },
   });
   if (!res.success || !res.campaignId) throw new Error(res.error || 'Could not queue the message.');
   const camp = await getCampaign(res.campaignId);
@@ -2673,6 +2710,11 @@ async function startDueScheduled(all: Campaign[], now = Date.now()): Promise<boo
     // A linked saved template is read now, from the same copy of the workspace
     // as the contacts.
     activateScheduled(c, res.recipients, res.matched, now, resolveMessage(store, c.templateId, c.template));
+    // A tag or saved-search rule is recorded as it read for this run; hand
+    // picks were recorded when they were picked.
+    if (c.audience.kind !== 'contacts') {
+      c.source = { parts: [{ ...audiencePart(c.audience, store, now), count: c.recipients.length, matched: res.matched }] };
+    }
     changed = true;
     console.log(`[CRM] Scheduled campaign "${c.name}" started — ${c.recipients.length} recipient(s) of ${res.matched} matched${res.missing ? ` (${res.missing})` : ''}`);
     if (c.recipients.length > 0) {
@@ -3149,7 +3191,7 @@ async function startCampaign(
   if (scheduled) {
     // Nobody is resolved, logged or messaged yet: that all happens at the
     // start time, in startDueScheduled. The watchdog keeps the minute.
-    const camp = createCampaign({ ...input, recipients: [], ...(await workspaceStamp(input.workspace)) });
+    const camp = createCampaign({ ...input, source: readCampaignSource(input.source), recipients: [], ...(await workspaceStamp(input.workspace)) });
     await upsertCampaign(camp);
     pushQueueSoon();
     return { success: true, campaignId: camp.id, queued: 0 };
@@ -3164,6 +3206,14 @@ async function startCampaign(
     }
     input = { ...input, recipients: fresh };
   }
+
+  // Arrives in a message, so only the shape History can draw is kept. A
+  // single-route count is of whoever is actually queued, after the drop above.
+  const source = readCampaignSource(input.source);
+  if (alreadyQueued && source?.parts.length === 1 && source.parts[0].count !== undefined) {
+    source.parts[0].count = input.recipients.length;
+  }
+  input = { ...input, source };
 
   // Recorded so its failure alerts show only in this workspace (Campaign.workspace).
   const camp = createCampaign({ ...input, ...(await workspaceStamp(input.workspace)) });
@@ -4178,7 +4228,8 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
         case 'RUN_AUTOMATION': {
           // `ids`: "Run on…" from the Actions page, or a button pressed for a selection.
           const runIds = Array.isArray(request.payload?.ids) ? (request.payload.ids as unknown[]).map(String) : undefined;
-          sendResponse(await startAutomation(String(request.payload?.automationId || ''), 'manual', runIds ? { ids: runIds } : {}));
+          const selection = readCampaignSource({ parts: [request.payload?.selection] })?.parts[0];
+          sendResponse(await startAutomation(String(request.payload?.automationId || ''), 'manual', runIds ? { ids: runIds, ...(selection ? { selection } : {}) } : {}));
           break;
         }
         case 'CANCEL_AUTOMATION': {

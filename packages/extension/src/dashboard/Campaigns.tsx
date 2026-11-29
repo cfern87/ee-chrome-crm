@@ -17,6 +17,10 @@ import {
   pendingRecipientIndex, runnableCampaigns, estimateCompletion, createCampaign,
   campaignMatchesQuery, matchingRecipients, failedRecipients, failureReport,
   notSentCount, scheduledCampaigns, campaignWorkspace, type CampaignAudience, } from '../campaigns';
+import {
+  addToOrigins, sourceFromOrigins, sourceText, partCounts, audiencePart, readCampaignSource,
+  type SelectionOrigin,
+} from '../campaignSource';
 import { resolveAudience, describeAudience } from '../campaignAudience';
 import { pickVariation, countVariations, variationIssue, VARIATION_COUNT_CAP } from '../variations';
 import { isOnline as isDeviceOnline, LEASE_TTL_MS, type DeviceInfo } from '../devices';
@@ -184,6 +188,8 @@ export interface ComposeSeed {
   restrict?: boolean;
   /** One line saying where this came from, shown above the picker. */
   note?: string;
+  /** How these contacts were chosen, for the campaign's record. */
+  origin?: Omit<SelectionOrigin, 'ids'>;
 }
 
 /**
@@ -206,6 +212,9 @@ export interface ComposerDraft {
   name?: string;
   /** Selected contact ids. An array rather than a Set so the draft stays a plain value. */
   selected: string[];
+  /** How the selected contacts were picked (Campaign.source). Unticked ids may
+   *  linger here, so ticking someone again keeps how they were first chosen. */
+  origins?: SelectionOrigin[];
   dryRun: boolean;
   skipIfUnread: boolean;
   /** Which identity this campaign may send as. Absent on drafts saved before
@@ -316,6 +325,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
     onDraftChange({
       ...draft,
       selected: seed.threadIds,
+      origins: seed.origin ? [{ ...seed.origin, ids: seed.threadIds }] : [],
       // A seeded message is the one to send, so it replaces a linked template.
       ...(seed.template !== undefined ? { template: seed.template, templateId: undefined } : {}),
       restrictTo: seed.restrict ? seed.threadIds : null,
@@ -415,19 +425,45 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
   const selectedWithoutUrl = selectedConvs.filter((c) => !c.chatUrl);
   const selectedAlreadyQueued = selectedWithUrl.filter((c) => alreadyQueued.has(c.id));
 
+  const filterTagName = filterTag ? store.tags[filterTag]?.name || '(deleted tag)' : null;
+
   const toggle = (id: string) => {
     const next = new Set(selected);
-    if (next.has(id)) next.delete(id); else next.add(id);
-    setSelected(next);
+    if (next.has(id)) { next.delete(id); setSelected(next); return; }
+    next.add(id);
+    const origins = draft.origins || [];
+    // Ticked again after unticking: how they were first chosen still holds.
+    if (origins.some((o) => o.ids.includes(id))) { setSelected(next); return; }
+    patch({
+      selected: Array.from(next),
+      origins: addToOrigins(origins, {
+        title: 'Ticked by hand in the composer',
+        criteria: filterTagName ? [`While filtered by tag: ${filterTagName}`] : [],
+      }, [id]),
+    });
   };
 
   const selectAllFiltered = () => {
     const ids = filtered.filter((c) => c.chatUrl).map((c) => c.id);
     const allSelected = ids.every((id) => selected.has(id));
     const next = new Set(selected);
-    if (allSelected) ids.forEach((id) => next.delete(id));
-    else ids.forEach((id) => next.add(id));
-    setSelected(next);
+    if (allSelected) { ids.forEach((id) => next.delete(id)); setSelected(next); return; }
+    const added = ids.filter((id) => !next.has(id));
+    added.forEach((id) => next.add(id));
+    const criteria = [
+      ...(search.trim() ? [`Name search: “${search.trim()}”`] : []),
+      ...(filterTagName ? [`Tag: ${filterTagName}`] : []),
+      ...(restrictTo ? [`Within a narrowed list: ${seedNote || 'a chosen group'}`] : []),
+    ];
+    if (!criteria.length) criteria.push('No search or tag filters');
+    patch({
+      selected: Array.from(next),
+      origins: addToOrigins(draft.origins || [], {
+        title: 'Composer, “Toggle all shown”',
+        criteria: [...criteria, 'Showing: Active contacts only'],
+        matched: ids.length,
+      }, added),
+    });
   };
 
   const previewName = selectedConvs[0]?.participantName || 'Jane Doe';
@@ -465,6 +501,10 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
     if (stopAt && scheduledStart && stopAt <= scheduledStart) { setError('The stop time has to be after the start time.'); return; }
 
     setStarting(true);
+    // A tag or saved-search audience is recorded by the background when it starts.
+    const source = audienceKind === 'contacts'
+      ? sourceFromOrigins(draft.origins || [], selectedWithUrl.map((c) => c.id))
+      : undefined;
     // Scheduled: nobody yet — the background resolves the audience at the start time.
     const recipients = isLater ? [] : selectedWithUrl.map((c) => ({ threadId: c.id, participantName: c.participantName, chatUrl: c.chatUrl }));
     const res = await sendBg<{ success: boolean; error?: string }>({
@@ -479,6 +519,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
         // message may be different by the time it goes.
         ...(draft.name?.trim() ? { name: draft.name.trim() } : linkedTemplate ? { name: linkedTemplate.name } : {}),
         recipients,
+        ...(source ? { source } : {}),
         dryRun,
         skipIfUnread,
         sendAs: sendAsValue.sendAs,
@@ -2282,6 +2323,8 @@ export function CampaignHistoryCard({ campaign, onChanged, store, onViewProfile,
             )}
           </div>
 
+          <CampaignSourceBlock campaign={campaign} store={own ? store : undefined} />
+
           {/* Template */}
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
             <div style={{ fontSize: 11, fontWeight: 600, color: color.text.muted, textTransform: 'uppercase', letterSpacing: 0.5 }}>Template</div>
@@ -2346,6 +2389,43 @@ export function CampaignHistoryCard({ campaign, onChanged, store, onViewProfile,
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * How this campaign's recipients were chosen. The record is words taken at the
+ * time; a scheduled campaign without one (older, or never started) still has
+ * its rule, shown as it reads now.
+ */
+function CampaignSourceBlock({ campaign, store }: { campaign: Campaign; store?: Store }) {
+  const recorded = readCampaignSource(campaign.source);
+  const rule = !recorded && store && campaign.audience && campaign.audience.kind !== 'contacts' ? campaign.audience : null;
+  const source = recorded || (rule && store ? { parts: [audiencePart(rule, store)] } : undefined);
+  return (
+    <section aria-label="Selection criteria" style={{ marginBottom: 14 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+        <div style={{ fontSize: 11, fontWeight: 600, color: color.text.muted, textTransform: 'uppercase', letterSpacing: 0.5 }}>Selection criteria</div>
+        {source && <CopyButton text={sourceText(source)} />}
+      </div>
+      {source ? (
+        <div style={{ background: color.surface.sunken, borderRadius: 8, padding: '10px 14px', fontSize: 13, color: color.text.secondary, display: 'flex', flexDirection: 'column', gap: 8, lineHeight: 1.5, overflowWrap: 'anywhere' }}>
+          {source.parts.map((p, i) => (
+            <div key={i}>
+              <span style={{ fontWeight: 600 }}>{p.title}</span>
+              {partCounts(p) && <span style={{ color: color.text.muted }}> · {partCounts(p)}</span>}
+              {p.criteria.length > 0 && (
+                <ul style={{ margin: '2px 0 0', paddingLeft: 18 }}>
+                  {p.criteria.map((c, j) => <li key={j}>{c}</li>)}
+                </ul>
+              )}
+            </div>
+          ))}
+          {rule && <div style={{ fontSize: 12, color: color.text.muted }}>Not recorded when it was sent — this is the rule as it reads now.</div>}
+        </div>
+      ) : (
+        <div style={{ fontSize: 12, color: color.text.muted }}>Not recorded for this campaign.</div>
+      )}
+    </section>
   );
 }
 

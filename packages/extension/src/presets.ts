@@ -583,6 +583,8 @@ export interface PresetCampaignSend {
   recipients: Array<{ threadId: string; participantName: string; chatUrl: string }>;
   /** Matched the step but have no saved chat link, so can't be messaged. */
   noChatLink: number;
+  /** The step's "only if" condition, for the campaign's record of who it went to. */
+  when?: QueryGroup;
 }
 
 /**
@@ -612,6 +614,7 @@ export function campaignSendsFor(
       ...(step.sendAs === 'page' && step.sendAsPageId ? { sendAsPageId: step.sendAsPageId } : {}),
       recipients: [],
       noChatLink: 0,
+      ...(step.when ? { when: step.when } : {}),
     };
     const seen = new Set<string>();
     for (const conv of convs) {

@@ -135,7 +135,7 @@ describe('Run on…', () => {
     expect(list.value).toBe('anns'); // a list picked by hand stays picked
     await click('Run on 2 contacts');
 
-    expect(runs()).toEqual([{ automationId: 'a1', ids: ['c1', 'c3'] }]);
+    expect(runs()).toEqual([{ automationId: 'a1', ids: ['c1', 'c3'], selection: expect.objectContaining({ title: expect.stringContaining('Saved search') }) }]);
     expect(selects()).toHaveLength(0);
   });
 
@@ -150,7 +150,10 @@ describe('Run on…', () => {
 
     await choose(container!.querySelector<HTMLInputElement>('input[placeholder="value"]')!, 'Bob');
     await click('Run on 1 contact');
-    expect(runs()).toEqual([{ automationId: 'a1', ids: ['c2'] }]);
+    expect(runs()).toEqual([{
+      automationId: 'a1', ids: ['c2'],
+      selection: { title: 'One-off custom search', criteria: ['Search: Name contains "Bob"', 'Showing: Active contacts only'] },
+    }]);
   });
 
   it('goes straight to a custom search when none are saved', async () => {
@@ -168,6 +171,6 @@ describe('Run on…', () => {
     await click('Run on 1 contact');
     expect(runs()).toEqual([]);
     await click('Yes, run on 1 contact');
-    expect(runs()).toEqual([{ automationId: 'a1', ids: ['c2'] }]);
+    expect(runs()).toEqual([{ automationId: 'a1', ids: ['c2'], selection: expect.objectContaining({ title: 'Saved search “Bobs”' }) }]);
   });
 });

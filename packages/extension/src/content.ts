@@ -58,6 +58,7 @@ import type { ReadStateObservation } from './mutations';
 import { noteState, buildReport, emptyReport, type ScanReport } from './readScan';
 import { readActionButtons, type UnreadScanReport, type UnreadThread } from './automations';
 import type { SendFailureKind } from './campaigns';
+import { actionSource } from './campaignSource';
 import { isE2eeThreadUrl, threadChatUrl } from './threadUrl';
 import {
   getActiveWorkspaceId, getCachedWorkspaces, localGet, localSet,
@@ -1985,7 +1986,7 @@ function presetActionsHtml(presets: PresetAction[], store: Store, armedId: strin
  * contact, so a one-recipient campaign; the background drops them if they're
  * already waiting for this same message (a double press).
  */
-async function queuePresetCampaign(send: PresetCampaignSend): Promise<{ text: string; error: boolean }> {
+async function queuePresetCampaign(send: PresetCampaignSend, label: string): Promise<{ text: string; error: boolean }> {
   if (!send.recipients.length) return { text: 'Not messaged: no chat link saved for this contact yet.', error: true };
   const res = await sendBg<{ success: boolean; error?: string }>({
     type: 'START_CAMPAIGN',
@@ -1993,6 +1994,12 @@ async function queuePresetCampaign(send: PresetCampaignSend): Promise<{ text: st
       ...(storeCache?.workspace ? { workspace: storeCache.workspace } : {}),
       template: send.template,
       recipients: send.recipients,
+      ...(storeCache ? {
+        source: actionSource(label, {
+          title: 'Pressed in the Messenger panel',
+          criteria: [`Contact: ${send.recipients[0].participantName || 'Unknown'}`],
+        }, send, storeCache),
+      } : {}),
       skipIfUnread: send.skipIfUnread,
       dryRun: send.dryRun,
       sendAs: send.sendAs,
@@ -3489,7 +3496,7 @@ function wirePanelActions(threadId: string) {
     const hooks = webhookSendsFor(preset, [conv], store);
     presetArmed = null; presetNotice = null;
     const notes: { text: string; error: boolean }[] = [];
-    for (const send of sends) notes.push(await queuePresetCampaign(send));
+    for (const send of sends) notes.push(await queuePresetCampaign(send, preset.label));
     // Webhooks after the edits, so the panel updates without waiting on an
     // endpoint — unless the preset deletes, when the contact must still exist
     // to be sent and logged.

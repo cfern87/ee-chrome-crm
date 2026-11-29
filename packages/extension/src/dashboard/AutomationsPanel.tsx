@@ -21,6 +21,8 @@ import {
   type Automation, type AutomationRuns, type AutomationRun, type AutomationMessage, type TagTrigger, type CalendarRule, type MonthDay,
 } from '../automations';
 import { isDestructive } from '../presets';
+import { savedSearchPart } from '../campaignSource';
+import type { CampaignSourcePart } from '../campaigns';
 import {
   sortSavedSearches, emptyQuery, newCondition, newSavedSearch, buildFields, conditionIssue,
   type SavedSearch, type QueryContext, type QueryGroup, type QueryNode, type FieldDef,
@@ -141,11 +143,11 @@ export function AutomationsPanel({ store, updateStore, onOpenTags, onOpenSearch 
     await persist(next);
   };
 
-  const run = async (id: string, ids?: string[]) => {
+  const run = async (id: string, ids?: string[], selection?: CampaignSourcePart) => {
     setError(null);
     const res = await sendBg<{ success: boolean; error?: string }>({
       type: 'RUN_AUTOMATION',
-      payload: { automationId: id, ...(ids ? { ids } : {}) },
+      payload: { automationId: id, ...(ids ? { ids } : {}), ...(selection ? { selection } : {}) },
     });
     if (!res?.success) setError(res?.error || 'Could not start the action.');
     await refreshRuns();
@@ -153,8 +155,8 @@ export function AutomationsPanel({ store, updateStore, onOpenTags, onOpenSearch 
   };
 
   // A refused run leaves the picker open, so the choices (and any custom search) aren't lost.
-  const runOn = async (id: string, ids: string[]) => {
-    if (!await run(id, ids)) return;
+  const runOn = async (id: string, ids: string[], selection: CampaignSourcePart) => {
+    if (!await run(id, ids, selection)) return;
     setRunningOn(false);
     cardRefs.current[id]?.scrollIntoView?.({ block: 'nearest' });
   };
@@ -512,7 +514,7 @@ function RunOnPanel({ actions, store, runningIds, editingId, onCancel, onRun }: 
   /** Open in the editor: running it would use the saved version, not what's on screen. */
   editingId: string | null;
   onCancel: () => void;
-  onRun: (actionId: string, ids: string[]) => Promise<void>;
+  onRun: (actionId: string, ids: string[], selection: CampaignSourcePart) => Promise<void>;
 }) {
   const unavailable = (a: Automation): string | null =>
     a.id === editingId ? 'being edited'
@@ -607,10 +609,14 @@ function RunOnPanel({ actions, store, runningIds, editingId, onCancel, onRun }: 
               variant={armed ? 'danger-solid' : 'primary'}
               disabled={!action || !ids.length || starting}
               onClick={() => {
-                if (!action) return;
+                if (!action || !search) return;
                 if (isRisky(action) && !armed) { setArmedFor(target); return; }
                 setStarting(true);
-                void onRun(action.id, ids).finally(() => setStarting(false));
+                // The list in words, kept on any campaign the run queues: a
+                // one-off search exists nowhere else once this closes.
+                const part = savedSearchPart(search, store);
+                const selection = custom ? { ...part, title: 'One-off custom search' } : part;
+                void onRun(action.id, ids, selection).finally(() => setStarting(false));
               }}
             >
               {!ids.length ? 'Run' : `${armed ? 'Yes, run' : 'Run'} on ${ids.length} contact${ids.length === 1 ? '' : 's'}`}
