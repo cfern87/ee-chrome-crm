@@ -227,6 +227,7 @@ export type MonthDay =
  * `month` (0 = January) on `on`. `weekday` is 0 = Sunday … 6 = Saturday.
  */
 export type CalendarRule =
+  | { every: 'week'; weekday: number }
   | { every: 'month'; on: MonthDay }
   | { every: 'year'; month: number; on: MonthDay };
 
@@ -241,8 +242,14 @@ const NTH_NAMES: Record<number, string> = { 1: 'first', 2: 'second', 3: 'third',
  */
 export const MONTHLY_MINUTES = 43200;
 export const YEARLY_MINUTES = 525600;
+/**
+ * Once a week, on `calendar.weekday`. A build from before weekly schedules
+ * reads 10080 as a plain 7-day interval (and drops the weekday), which is the
+ * nearest thing it can do.
+ */
+export const WEEKLY_MINUTES = 10080;
 export function isCalendarMinutes(everyMinutes: number): boolean {
-  return everyMinutes === MONTHLY_MINUTES || everyMinutes === YEARLY_MINUTES;
+  return everyMinutes === WEEKLY_MINUTES || everyMinutes === MONTHLY_MINUTES || everyMinutes === YEARLY_MINUTES;
 }
 
 /**
@@ -259,13 +266,19 @@ export const SCHEDULE_OPTIONS: { minutes: number; label: string }[] = [
   { minutes: 360, label: 'Every 6 hours' },
   { minutes: 720, label: 'Every 12 hours' },
   { minutes: 1440, label: 'Once a day' },
+  { minutes: WEEKLY_MINUTES, label: 'Once a week' },
   { minutes: MONTHLY_MINUTES, label: 'Once a month' },
   { minutes: YEARLY_MINUTES, label: 'Once a year' },
 ];
 
 /** The day a calendar schedule starts on when first chosen (or when switching between month and year). */
 export function calendarFor(everyMinutes: number, current?: CalendarRule): CalendarRule | undefined {
-  const on: MonthDay = current?.on ?? { kind: 'day', day: 1 };
+  if (everyMinutes === WEEKLY_MINUTES) {
+    // A month rule's weekday carries over ("the first Monday" → every Monday).
+    const weekday = current?.every === 'week' ? current.weekday : current?.on.kind === 'weekday' ? current.on.weekday : 1;
+    return { every: 'week', weekday };
+  }
+  const on: MonthDay = current && current.every !== 'week' ? current.on : { kind: 'day', day: 1 };
   if (everyMinutes === MONTHLY_MINUTES) return { every: 'month', on };
   if (everyMinutes === YEARLY_MINUTES) return { every: 'year', month: current?.every === 'year' ? current.month : 0, on };
   return undefined;
@@ -393,6 +406,10 @@ function normalizeMonthDay(raw: unknown): MonthDay | null {
 function normalizeCalendar(raw: unknown, every: number): CalendarRule | undefined {
   if (!isCalendarMinutes(every) || !raw || typeof raw !== 'object') return undefined;
   const o = raw as Record<string, unknown>;
+  if (every === WEEKLY_MINUTES) {
+    return o.every === 'week' && typeof o.weekday === 'number' && Number.isInteger(o.weekday) && o.weekday >= 0 && o.weekday <= 6
+      ? { every: 'week', weekday: o.weekday } : undefined;
+  }
   const on = normalizeMonthDay(o.on);
   if (!on) return undefined;
   if (every === MONTHLY_MINUTES && o.every === 'month') return { every: 'month', on };
@@ -862,6 +879,13 @@ export function calendarDate(on: MonthDay, year: number, month: number): number 
  */
 export function latestOccurrence(rule: CalendarRule, hour: number, now: number): number {
   const today = new Date(now);
+  if (rule.every === 'week') {
+    // This week's day at `hour`, else the one a week before.
+    const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - ((today.getDay() - rule.weekday + 7) % 7), hour, 0, 0, 0);
+    if (d.getTime() <= now) return d.getTime();
+    d.setDate(d.getDate() - 7);
+    return d.getTime();
+  }
   // This month's (or year's) date, else the previous one, which is always past.
   const occurrence = (back: number) => rule.every === 'month'
     ? occurrenceIn(rule.on, today.getFullYear(), today.getMonth() - back, hour)
@@ -891,6 +915,7 @@ export function ordinal(n: number): string {
 
 /** Plain-English summary of a calendar rule, e.g. "Once a month, the first Monday" or "Once a year, March 15". */
 export function describeCalendar(rule: CalendarRule): string {
+  if (rule.every === 'week') return `Once a week, on ${WEEKDAY_NAMES[rule.weekday]}`;
   if (rule.every === 'month') return `Once a month, on ${describeMonthDay(rule.on)}`;
   const month = MONTH_NAMES[rule.month];
   if (rule.on.kind === 'day') return `Once a year, ${rule.on.day === -1 ? `the last day of ${month}` : `${month} ${rule.on.day}`}`;

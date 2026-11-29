@@ -43,6 +43,12 @@ import type { SendAsMode } from '../campaigns';
 import { TemplateInsertPicker, SaveAsTemplate, LinkedTemplateSelect } from './MessageTemplates';
 import { readTemplates, resolveMessage } from '../templates';
 import { effectivePace } from '../pace';
+import { readActions, writeActions, MAX_AUTOMATIONS } from '../automations';
+import { repeatTooOften } from '../actionMessages';
+import { defaultRepeat, repeatAction, tagsAsSearch, type RepeatDraft } from '../composeRepeat';
+import { RepeatControls } from './RepeatControls';
+import { isTeamWorkspace } from '../team';
+import type { WorkspacesView } from '../teamService';
 
 // Inline code sample in the composer's help text.
 const codeStyle: React.CSSProperties = { background: color.surface.sunken, padding: '1px 5px', borderRadius: 4 };
@@ -226,8 +232,11 @@ export interface ComposerDraft {
   pace: SendingPace;
   /** Stop time as a datetime-local value ('' or absent = no stop time). */
   stopAt?: string;
-  /** 'later' = hold it as a scheduled campaign until `startAt`. Absent = now. */
-  startMode?: 'now' | 'later';
+  /** 'later' = hold it as a scheduled campaign until `startAt`. 'repeat' = save
+   *  a repeating action instead (composeRepeat.ts). Absent = now. */
+  startMode?: 'now' | 'later' | 'repeat';
+  /** 'repeat' only: how often and who gets it each run. */
+  repeat?: RepeatDraft;
   /** Start time as a datetime-local value. */
   startAt?: string;
   /** Scheduled only: send this saved template as it reads at the start time
@@ -266,11 +275,13 @@ export interface MessagingPanelProps {
   /** Draw the queue and in-flight campaign cards above the composer. False
    *  now that Campaigns has an Active sub-view that owns them. */
   showQueue?: boolean;
-  /** Saves the store — enables "Save as template". */
+  /** Saves the store — enables "Save as template" and repeating messages. */
   updateStore?: (s: Store) => Promise<SaveResult>;
+  /** Open an action's editor in Actions (after saving a repeating message). */
+  onOpenAction?: (id: string) => void;
 }
 
-export function MessagingPanel({ conversations, tags, store, campaigns, queue, machines, seed, onConsumeSeed, draft: draftProp, onDraftChange, onChanged, onViewHistory, showQueue = true, updateStore }: MessagingPanelProps) {
+export function MessagingPanel({ conversations, tags, store, campaigns, queue, machines, seed, onConsumeSeed, draft: draftProp, onDraftChange, onChanged, onViewHistory, showQueue = true, updateStore, onOpenAction }: MessagingPanelProps) {
   // Everything typed into the composer lives in `draft`, which the DASHBOARD
   // owns — see ComposerDraft. Held there because this panel unmounts the moment
   // you switch to Active or Past sends, and a half-written message should
@@ -287,7 +298,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
   const { template, dryRun, skipIfUnread } = draft;
   // A scheduled campaign can link a saved template instead of carrying its own
   // text. `message` is what would be sent if the template stayed as it is now.
-  const templateId = draft.startMode === 'later' ? draft.templateId : undefined;
+  const templateId = draft.startMode === 'later' || draft.startMode === 'repeat' ? draft.templateId : undefined;
   const linkedTemplate = templateId ? readTemplates(store).find((t) => t.id === templateId) : undefined;
   const message = linkedTemplate ? linkedTemplate.body : template;
   const sendAsValue: SendAsValue = { sendAs: draft.sendAs === 'page' ? 'page' : 'profile', sendAsPageId: draft.sendAsPageId };
@@ -362,8 +373,15 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
   // tag added or removed in between is respected. "Pick contacts" still works:
   // those people are re-read then (archived since = dropped).
   const isLater = draft.startMode === 'later';
+  // Repeating is saved as an action, which runs on a saved search: picked
+  // contacts aren't offered, and tags have to be saved as a search first.
+  const isRepeat = draft.startMode === 'repeat';
+  const repeat = draft.repeat ?? defaultRepeat();
+  const [savedRepeat, setSavedRepeat] = useState<{ id: string; name: string; team: boolean } | null>(null);
   const scheduledStart = isLater ? parseLocalDateTime(draft.startAt) : undefined;
-  const audienceKind: CampaignAudience['kind'] = isLater ? (draft.audienceKind || 'contacts') : 'contacts';
+  const audienceKind: CampaignAudience['kind'] = isLater
+    ? (draft.audienceKind || 'contacts')
+    : isRepeat ? (draft.audienceKind === 'tags' ? 'tags' : 'savedSearch') : 'contacts';
   const audienceTagIds = draft.audienceTagIds || [];
   const audienceMatch = draft.audienceMatch || 'any';
   const draftAudience = useMemo<CampaignAudience | null>(() => {
@@ -385,7 +403,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
   // then — what will be is unknowable, and the stop-time warning is the part
   // that matters.
   const composerEta = useMemo(() => {
-    if (readyCount === 0) return null;
+    if (readyCount === 0 || isRepeat) return null;
     if (isLater && !scheduledStart) return null;
     // Campaigns already queued are estimated at the Settings pace; the one
     // being drafted at the pace shown in this composer (which IS the Settings
@@ -417,7 +435,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
       cut: est.cutOff[draftCampaign.id] || 0,
       total: readyCount,
     };
-  }, [readyCount, scheduledStart, minDelay, maxDelay, batchSize, pauseMin, pauseMax, pace, campaigns, queue, draft.stopAt]);
+  }, [readyCount, isRepeat, scheduledStart, minDelay, maxDelay, batchSize, pauseMin, pauseMax, pace, campaigns, queue, draft.stopAt]);
   // The same Settings-pace estimate for the inline queue above the composer.
   const liveEstimate = useMemo(() => {
     const cfg = paceToConfig(pace);
@@ -481,10 +499,53 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
   const variationCount = useMemo(() => (message ? countVariations(message) : 1), [message]);
   const variationWarning = useMemo(() => (message ? variationIssue(message) : null), [message]);
 
+  // Repeating: saved as an action, then listed in Upcoming like any other.
+  const saveRepeat = async () => {
+    if (!updateStore) { setError('Repeating messages can’t be saved from here.'); return; }
+    if (audienceKind === 'tags') { setError('Save these tags as a search first, under Recipients: a repeating message runs on a saved search.'); return; }
+    const searchId = draft.audienceSearchId;
+    if (!searchId || !store.savedSearches[searchId]) { setError('Pick a saved search.'); return; }
+    const tooOften = repeatTooOften({ everyMinutes: repeat.everyMinutes, message: { template: message, skipIfUnread, dryRun, oncePerContact: repeat.oncePerContact, maxPerRun: repeat.maxPerRun } });
+    if (tooOften) { setError(tooOften); return; }
+    if (sendAsInvalid(sendAsValue)) { setError('The Page id must be digits only, or left blank for any Page.'); return; }
+    // Asked only now: the composer has no other use for the workspace list.
+    const ws = await sendBg<WorkspacesView>({ type: 'TEAM_WORKSPACES', payload: { refresh: false } });
+    const team = ws && isTeamWorkspace(ws.active) ? { myEmail: ws.myEmail || '' } : null;
+    const actions = readActions(store);
+    if (actions.length >= MAX_AUTOMATIONS) { setError(`You already have ${MAX_AUTOMATIONS} actions, the most there can be. Delete one in Actions first.`); return; }
+    const name = draft.name?.trim() || linkedTemplate?.name || message.trim().split('\n')[0].slice(0, 60);
+    const action = repeatAction({
+      name,
+      savedSearchId: searchId,
+      repeat,
+      template: message,
+      ...(linkedTemplate ? { templateId: linkedTemplate.id } : {}),
+      skipIfUnread,
+      dryRun,
+      sendAs: sendAsValue.sendAs,
+      ...(sendAsValue.sendAsPageId?.trim() ? { sendAsPageId: sendAsValue.sendAsPageId.trim() } : {}),
+      // In a team, the person saving runs it, and it sends from their Facebook.
+      ...(team?.myEmail ? { runOn: team.myEmail } : {}),
+      order: actions.length,
+    });
+    setStarting(true);
+    try {
+      await updateStore({ ...store, settings: writeActions(store.settings, [...actions, action]) });
+      setSavedRepeat({ id: action.id, name, team: !!team });
+      onDraftChange(null);
+    } catch (e) {
+      setError(`Could not save it: ${String((e as Error)?.message || e)}`);
+    } finally {
+      setStarting(false);
+    }
+  };
+
   const start = async () => {
     setError(null);
+    setSavedRepeat(null);
     if (templateId && !linkedTemplate) { setError('The linked template was deleted — pick another, or choose “Type the message here”.'); return; }
     if (!message.trim()) { setError(linkedTemplate ? 'The linked template is empty.' : 'Please type a message template.'); return; }
+    if (isRepeat) { await saveRepeat(); return; }
     if (isLater) {
       if (!scheduledStart) { setError('Pick when to start sending.'); return; }
       if (scheduledStart <= Date.now()) { setError('The start time has already passed — pick a later one, or send now.'); return; }
@@ -606,14 +667,16 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
             the options at random, and they nest:{' '}
             <code style={codeStyle}>{'{Hope you\'re {well|good}|How are you}'}</code>.
           </p>
-          {isLater && (
+          {(isLater || isRepeat) && (
             <div style={{ marginBottom: 8 }}>
               <LinkedTemplateSelect
                 store={store}
                 templateId={templateId}
                 onChange={(t) => patch({ templateId: t?.id })}
                 missingText="The linked template was deleted. Pick another, or type the message."
-                linkedHint="Read when the campaign starts, so edits made before then are included. Edit it in Campaigns → Templates."
+                linkedHint={isRepeat
+                  ? 'Read at each run, so edits to it reach the next one. Edit it in Campaigns → Templates.'
+                  : 'Read when the campaign starts, so edits made before then are included. Edit it in Campaigns → Templates.'}
               />
             </div>
           )}
@@ -671,7 +734,8 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
           )}
         </div>
 
-        {/* Pacing config */}
+        {/* Pacing config. A repeating message follows the Settings pace. */}
+        {!isRepeat && (
         <div style={{ background: color.surface.raised, borderRadius: 10, padding: 18, boxShadow: '0 1px 3px rgba(0,0,0,0.08)', marginBottom: 14 }}>
           <button
             onClick={() => setShowAdvanced(!showAdvanced)}
@@ -708,6 +772,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
             </div>
           )}
         </div>
+        )}
 
         {/* Start */}
         <div style={{ background: color.surface.raised, borderRadius: 10, padding: 18, boxShadow: '0 1px 3px rgba(0,0,0,0.08)' }}>
@@ -718,7 +783,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
                 {audiencePreview.noChatUrl > 0 && (
                   <span style={{ color: color.warning.base }}> · {audiencePreview.noChatUrl} more without a chat URL</span>
                 )}
-                <span style={{ color: color.text.muted }}> — worked out again when it starts</span>
+                <span style={{ color: color.text.muted }}>{isRepeat ? ' — worked out again at each run' : ' — worked out again when it starts'}</span>
               </>
             ) : (
               <>
@@ -743,7 +808,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
               They'll receive both.
             </div>
           )}
-          {!isLater && active.length > 0 && (
+          {!isLater && !isRepeat && active.length > 0 && (
             <div style={{ background: '#eef4ff', color: color.accent.hover, borderRadius: 6, padding: '8px 12px', fontSize: 12, marginBottom: 10, lineHeight: 1.5 }}>
               This joins the existing queue ({active.length} campaign{active.length !== 1 ? 's' : ''} in flight).
               Messages still go out one at a time on the shared pace — nothing sends faster, it just takes turns.
@@ -774,7 +839,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
           <div style={{ marginBottom: 10 }}>
             <SendAsPicker value={sendAsValue} onChange={(v) => patch({ sendAs: v.sendAs, sendAsPageId: v.sendAsPageId })} />
           </div>
-          <div style={{ padding: '10px 12px', background: isLater ? '#eef4ff' : color.surface.sunken, borderRadius: 7, marginBottom: 10, border: isLater ? `1px solid ${color.accent.base}` : '1px solid transparent' }}>
+          <div style={{ padding: '10px 12px', background: isLater || isRepeat ? '#eef4ff' : color.surface.sunken, borderRadius: 7, marginBottom: 10, border: isLater || isRepeat ? `1px solid ${color.accent.base}` : '1px solid transparent' }}>
             <div style={{ fontSize: 12, color: color.text.secondary, lineHeight: 1.4 }}>
               <strong>Start sending</strong>
             </div>
@@ -783,7 +848,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
                 <input
                   type="radio"
                   name="campaign-start-mode"
-                  checked={!isLater}
+                  checked={!isLater && !isRepeat}
                   // Sending now has no linked template: if nothing was typed,
                   // its text moves into the box rather than vanishing.
                   onChange={() => patch({ startMode: 'now', ...(linkedTemplate && !template.trim() ? { template: linkedTemplate.body } : {}) })}
@@ -808,7 +873,17 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
                 onChange={(e) => patch({ startMode: 'later', startAt: e.target.value })}
                 style={{ padding: '6px 8px', border: `1px solid ${color.border.control}`, borderRadius: 6, fontSize: 13, opacity: isLater ? 1 : 0.5 }}
               />
+              <label style={{ display: 'inline-flex', gap: 6, alignItems: 'center', cursor: 'pointer' }}>
+                <input
+                  type="radio"
+                  name="campaign-start-mode"
+                  checked={isRepeat}
+                  onChange={() => patch({ startMode: 'repeat', repeat, audienceKind: draft.audienceKind === 'tags' ? 'tags' : 'savedSearch' })}
+                />
+                Repeating
+              </label>
             </div>
+            {isRepeat && <RepeatControls value={repeat} onChange={(r) => patch({ repeat: r })} hasMessage={!!message.trim()} />}
             {isLater && (
               <div style={{ marginTop: 6, fontSize: 12, color: color.accent.hover, lineHeight: 1.4 }}>
                 Held until then. Who it goes to is worked out <strong>when it starts</strong>, not now — choose the
@@ -818,6 +893,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
               </div>
             )}
           </div>
+          {!isRepeat && (
           <div style={{ padding: '10px 12px', background: color.surface.sunken, borderRadius: 7, marginBottom: 10 }}>
             <label htmlFor="campaign-stop-at" style={{ display: 'block', fontSize: 12, color: color.text.secondary, lineHeight: 1.4 }}>
               <strong>Stop sending at</strong> <span style={{ color: color.text.muted }}>(optional)</span> — for time-limited messages
@@ -839,6 +915,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
               )}
             </div>
           </div>
+          )}
           <button
             onClick={start}
             disabled={starting}
@@ -849,11 +926,30 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
             }}
           >
             {starting
-              ? 'Queuing…'
+              ? (isRepeat ? 'Saving…' : 'Queuing…')
+              : isRepeat
+                ? `${dryRun ? 'Save repeating dry run' : 'Save repeating action'}${audiencePreview ? ` → ${readyCount} matching now` : ''}`
               : isLater
                 ? `${dryRun ? 'Schedule dry run' : 'Schedule'}${scheduledStart ? ` for ${formatDateTime(scheduledStart)}` : ''} → ${audiencePreview ? `${readyCount} matching now` : `${readyCount} recipient${readyCount !== 1 ? 's' : ''}`}`
                 : `${dryRun ? 'Queue dry run' : active.length > 0 ? 'Add to queue' : 'Start campaign'} → ${selectedWithUrl.length} recipient${selectedWithUrl.length !== 1 ? 's' : ''}`}
           </button>
+          {savedRepeat && (
+            <div role="status" style={{ marginTop: 10, background: color.success.subtle, color: color.success.base, borderRadius: 6, padding: '8px 12px', fontSize: 12, lineHeight: 1.5 }}>
+              Saved as the repeating action <strong>{savedRepeat.name}</strong>. It’s listed in Upcoming.
+              {savedRepeat.team && ' Your team can see it in Actions; it runs on your computer and sends from your Facebook.'}
+              {onOpenAction && (
+                <>
+                  {' '}
+                  <button
+                    onClick={() => onOpenAction(savedRepeat.id)}
+                    style={{ background: 'none', border: 'none', padding: 0, color: color.accent.base, fontSize: 12, fontWeight: 600, cursor: 'pointer', textDecoration: 'underline' }}
+                  >
+                    Open it in Actions
+                  </button>
+                </>
+              )}
+            </div>
+          )}
           {composerEta && composerEta.cut > 0 && (
             <div style={{ marginTop: 6, fontSize: 12, color: color.warning.base, textAlign: 'center' }} title={ETA_HINT}>
               {composerEta.cut >= composerEta.total
@@ -883,7 +979,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
               </button>
             )}
           </div>
-          {isLater && (
+          {(isLater || isRepeat) && (
             <div role="radiogroup" aria-label="Who it goes to" style={{ display: 'flex', gap: 6, marginBottom: 10, flexWrap: 'wrap' }}>
               {([
                 ['tags', 'By tag'],
@@ -894,6 +990,8 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
                   key={k}
                   role="radio"
                   aria-checked={audienceKind === k}
+                  disabled={isRepeat && k === 'contacts'}
+                  title={isRepeat && k === 'contacts' ? 'A repeating message runs on a saved search, so it picks up people as they start matching.' : undefined}
                   onClick={() => patch({ audienceKind: k })}
                   style={{ padding: '4px 10px', borderRadius: 12, border: `1px solid ${color.border.control}`, background: audienceKind === k ? color.accent.base : color.surface.raised, color: audienceKind === k ? color.surface.raised : color.text.secondary, fontSize: 12, cursor: 'pointer', fontWeight: 600 }}
                 >
@@ -914,6 +1012,21 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
               preview={audiencePreview}
               onChange={patch}
             />
+          )}
+          {isRepeat && audienceKind === 'tags' && audienceTagIds.length > 0 && updateStore && (
+            <div style={{ marginTop: 8, fontSize: 12, color: color.text.muted, lineHeight: 1.4 }}>
+              A repeating message runs on a saved search.{' '}
+              <button
+                onClick={async () => {
+                  const s = tagsAsSearch(audienceTagIds, audienceMatch, store);
+                  await updateStore({ ...store, savedSearches: { ...store.savedSearches, [s.id]: s } });
+                  patch({ audienceKind: 'savedSearch', audienceSearchId: s.id });
+                }}
+                style={{ background: 'none', border: 'none', padding: 0, color: color.accent.base, fontSize: 12, fontWeight: 600, cursor: 'pointer', textDecoration: 'underline' }}
+              >
+                Save these tags as a search
+              </button>
+            </div>
           )}
           {audienceKind === 'contacts' && (<>
           {isLater && (

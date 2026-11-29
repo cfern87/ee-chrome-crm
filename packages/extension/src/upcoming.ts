@@ -19,6 +19,11 @@ import {
 /** The first date a calendar schedule lands on after `now`. */
 function nextOccurrence(rule: CalendarRule, hour: number, now: number): number {
   const today = new Date(now);
+  if (rule.every === 'week') {
+    const d = new Date(latestOccurrence(rule, hour, now));
+    d.setDate(d.getDate() + 7);
+    return d.getTime();
+  }
   const dates = [0, 1, 2].map((ahead) => {
     // `month` may run past December; the Date constructor carries it.
     const first = rule.every === 'month'

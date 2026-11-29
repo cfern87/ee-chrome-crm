@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isDue, normalizeAutomation, writeActions, MONTHLY_MINUTES, YEARLY_MINUTES, type Automation } from './automations';
+import { isDue, normalizeAutomation, writeActions, describeSchedule, MONTHLY_MINUTES, YEARLY_MINUTES, WEEKLY_MINUTES, type Automation } from './automations';
 import { nextRunAt, upcomingActions, type UpcomingInput } from './upcoming';
 import { createCampaign } from './campaigns';
 import type { Store } from './storage';
@@ -17,6 +17,8 @@ describe('nextRunAt agrees with isDue', () => {
     ['every 12 hours', { everyMinutes: 720 }],
     ['daily, any time', { everyMinutes: 1440 }],
     ['daily at 9', { everyMinutes: 1440, runAtHour: 9 }],
+    ['weekly, Friday at 9', { everyMinutes: WEEKLY_MINUTES, calendar: { every: 'week', weekday: 5 }, runAtHour: 9 }],
+    ['weekly, Sunday any time', { everyMinutes: WEEKLY_MINUTES, calendar: { every: 'week', weekday: 0 } }],
     ['monthly on the last day', { everyMinutes: MONTHLY_MINUTES, calendar: { every: 'month', on: { kind: 'day', day: -1 } }, runAtHour: 9 }],
     ['monthly on the 31st', { everyMinutes: MONTHLY_MINUTES, calendar: { every: 'month', on: { kind: 'day', day: 31 } } }],
     ['monthly, first Monday', { everyMinutes: MONTHLY_MINUTES, calendar: { every: 'month', on: { kind: 'weekday', nth: 1, weekday: 1 } } }],
@@ -114,5 +116,21 @@ describe('upcomingActions', () => {
     const paused = view([action({ enabled: false })]).actions[0];
     expect(paused.paused).toBe(true);
     expect(paused.nextAt).toBeUndefined();
+  });
+});
+
+describe('weekly schedule', () => {
+  it('keeps its weekday, and is described by it', () => {
+    const a = action({ everyMinutes: WEEKLY_MINUTES, calendar: { every: 'week', weekday: 5 }, runAtHour: 9 });
+    expect(a.calendar).toEqual({ every: 'week', weekday: 5 });
+    expect(describeSchedule(a.everyMinutes, a.runAtHour, a.calendar)).toMatch(/^Once a week, on Friday, around/);
+  });
+  it('without a valid weekday reads as only when I run it', () => {
+    expect(action({ everyMinutes: WEEKLY_MINUTES, calendar: { every: 'week', weekday: 9 } }).everyMinutes).toBe(0);
+  });
+  it('next run is the coming Friday at 9', () => {
+    const a = action({ everyMinutes: WEEKLY_MINUTES, calendar: { every: 'week', weekday: 5 }, runAtHour: 9, createdAt: at(2026, 5, 1) });
+    // Wednesday June 10, 2026, after a run on Friday June 5.
+    expect(nextRunAt(a, at(2026, 5, 5, 9, 2), at(2026, 5, 10, 12))).toBe(at(2026, 5, 12, 9));
   });
 });

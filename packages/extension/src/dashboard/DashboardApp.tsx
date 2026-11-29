@@ -2917,6 +2917,7 @@ export default function DashboardApp() {
                 onViewHistory={() => setCampaignView('past')}
                 showQueue={false}
                 updateStore={updateStore}
+                onOpenAction={(id) => { setActionToOpen(id); go('automations'); }}
               />
             )}
 

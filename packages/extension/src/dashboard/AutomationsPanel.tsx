@@ -707,11 +707,13 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
   const scheduled = draft.everyMinutes > 0;
   // Once a month / year: which day. Narrowed once here so the controls below can use it.
   const cal = draft.calendar;
-  const calDay = cal && cal.on.kind === 'day' ? cal.on : null;
-  const calWeekday = cal && cal.on.kind === 'weekday' ? cal.on : null;
+  const calWeek = cal && cal.every === 'week' ? cal : null;
+  const calMonthly = cal && cal.every !== 'week' ? cal : null;
+  const calDay = calMonthly && calMonthly.on.kind === 'day' ? calMonthly.on : null;
+  const calWeekday = calMonthly && calMonthly.on.kind === 'weekday' ? calMonthly.on : null;
   const setCalendar = (patch: (c: CalendarRule) => CalendarRule) =>
     setDraft((d) => (d.calendar ? { ...d, calendar: patch(d.calendar) } : d));
-  const setOn = (on: MonthDay) => setCalendar((c) => ({ ...c, on }));
+  const setOn = (on: MonthDay) => setCalendar((c) => (c.every === 'week' ? c : { ...c, on }));
   const name = draft.name.trim() || draft.button?.label.trim() || '';
   const blocked = whyNotRunnable(draft, store) ?? repeatTooOften(draft);
   const preview = useMessagePreview(draft, store);
@@ -932,14 +934,23 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
                       </Select>
                     )}
                   </FormField>
-                  {cal && (
+                  {calWeek && (
+                    <FormField label="On">
+                      {(fp) => (
+                        <Select {...fp} value={String(calWeek.weekday)} onChange={(e) => setCalendar(() => ({ every: 'week', weekday: Number(e.target.value) }))} style={{ width: 160 }}>
+                          {[1, 2, 3, 4, 5, 6, 0].map((w) => <option key={w} value={w}>{WEEKDAY_NAMES[w]}</option>)}
+                        </Select>
+                      )}
+                    </FormField>
+                  )}
+                  {calMonthly && (
                     <Stack direction="row" gap="md" wrap align="flex-start">
-                      {cal.every === 'year' && (
+                      {calMonthly.every === 'year' && (
                         <FormField label="Month">
                           {(fp) => (
                             <Select
                               {...fp}
-                              value={String(cal.month)}
+                              value={String(calMonthly.month)}
                               onChange={(e) => setCalendar((c) => (c.every === 'year' ? { ...c, month: Number(e.target.value) } : c))}
                               style={{ width: 160 }}
                             >
@@ -952,7 +963,7 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
                         {(fp) => (
                           <Select
                             {...fp}
-                            value={cal.on.kind}
+                            value={calMonthly.on.kind}
                             onChange={(e) => setOn(e.target.value === 'weekday' ? { kind: 'weekday', nth: 1, weekday: 1 } : { kind: 'day', day: 1 })}
                             style={{ width: 240 }}
                           >
