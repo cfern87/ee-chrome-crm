@@ -642,6 +642,9 @@ function blankMessage(): AutomationMessage {
   return { template: '', skipIfUnread: false, dryRun: false, oncePerContact: true, maxPerRun: DEFAULT_MESSAGE_CAP, sendAs: 'profile' };
 }
 
+/** A schedule field with a hint: capped, so the hint wraps under its own control. */
+const SCHEDULE_FIELD: React.CSSProperties = { maxWidth: 280 };
+
 /** The first schedule choice that actually runs (SCHEDULE_OPTIONS starts with "only when I run it"). */
 const FIRST_SCHEDULE = SCHEDULE_OPTIONS.find((o) => o.minutes > 0)?.minutes ?? 60;
 
@@ -806,26 +809,31 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
               onChange={(e) => set({ button: e.target.checked ? (draft.button || { label: '' }) : undefined })}
             />
             {draft.button && (
-              <Stack direction="row" gap="sm" wrap align="flex-end" style={{ paddingLeft: space.md, borderLeft: `2px solid ${color.border.subtle}` }}>
+              <Stack direction="row" gap="sm" wrap align="flex-start" style={{ paddingLeft: space.md, borderLeft: `2px solid ${color.border.subtle}` }}>
                 <FormField label="Button text" hint="Keep it short. Empty = the action’s name.">
                   {(fp) => (
                     <Input {...fp} value={draft.button!.label} maxLength={40} placeholder={draft.name || 'Qualified'}
                       onChange={(e) => set({ button: { ...draft.button!, label: e.target.value } })} style={{ width: 200 }} />
                   )}
                 </FormField>
-                <Stack direction="row" gap="xs" align="center">
-                  <ColorInput
-                    label="Button colour"
-                    value={draft.button.color || '#e4e6eb'}
-                    onChange={(e) => set({ button: { ...draft.button!, color: (e.target as HTMLInputElement).value } })}
-                  />
-                  {draft.button.color && (
-                    <Button size="sm" variant="link" onClick={() => {
-                      const { color: _c, ...rest } = draft.button!;
-                      set({ button: rest });
-                    }}>No colour</Button>
+                <FormField label="Colour">
+                  {(fp) => (
+                    <Stack direction="row" gap="xs" align="center">
+                      <ColorInput
+                        {...fp}
+                        label="Button colour"
+                        value={draft.button!.color || '#e4e6eb'}
+                        onChange={(e) => set({ button: { ...draft.button!, color: (e.target as HTMLInputElement).value } })}
+                      />
+                      {draft.button!.color && (
+                        <Button size="sm" variant="link" onClick={() => {
+                          const { color: _c, ...rest } = draft.button!;
+                          set({ button: rest });
+                        }}>No colour</Button>
+                      )}
+                    </Stack>
                   )}
-                </Stack>
+                </FormField>
                 <FormField label="Tooltip (optional)">
                   {(fp) => (
                     <Input {...fp} value={draft.button!.description || ''} maxLength={160}
@@ -849,8 +857,9 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
             />
             {scheduled && (
               <Stack gap="sm" style={{ paddingLeft: space.md, borderLeft: `2px solid ${color.border.subtle}` }}>
-                <Stack direction="row" gap="md" wrap align="flex-end">
-                  <FormField label="How often" hint="Runs on the computer that sends your campaigns, while its browser is open.">
+                {/* Top-aligned: the labels and controls line up, and hints hang below. */}
+                <Stack direction="row" gap="md" wrap align="flex-start">
+                  <FormField label="How often" style={SCHEDULE_FIELD} hint="Runs on the computer that sends your campaigns, while its browser is open.">
                     {(fp) => (
                       <Select
                         {...fp}
@@ -880,7 +889,7 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
                     )}
                   </FormField>
                   {cal && (
-                    <Stack direction="row" gap="md" wrap align="flex-end">
+                    <Stack direction="row" gap="md" wrap align="flex-start">
                       {cal.every === 'year' && (
                         <FormField label="Month">
                           {(fp) => (
@@ -909,7 +918,7 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
                         )}
                       </FormField>
                       {calDay && (
-                        <FormField label="Day" hint="A date the month doesn't have (the 31st in April) runs on its last day.">
+                        <FormField label="Day" style={SCHEDULE_FIELD} hint="A date the month doesn't have (the 31st in April) runs on its last day.">
                           {(fp) => (
                             <Select {...fp} value={String(calDay.day)} onChange={(e) => setOn({ kind: 'day', day: Number(e.target.value) })} style={{ width: 160 }}>
                               {Array.from({ length: 31 }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{ordinal(n)}</option>)}
@@ -945,6 +954,7 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
                   {(draft.everyMinutes === DAILY_MINUTES || cal) && (
                     <FormField
                       label="At about"
+                      style={SCHEDULE_FIELD}
                       hint="Approximate: it runs at the first check after this time (checks are every 5 minutes), and only while the sending computer is on with its browser open — if it isn't, it runs when it next is that day."
                     >
                       {(fp) => (
@@ -983,7 +993,7 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
                     )}
                   </FormField>
                   {draft.kind === 'search' && (
-                    <FormField label="Saved search" hint="Re-run every time, so who it acts on changes as people start or stop matching.">
+                    <FormField label="Saved search" style={SCHEDULE_FIELD} hint="Re-run every time, so who it acts on changes as people start or stop matching.">
                       {(fp) => (
                         <Select {...fp} value={draft.savedSearchId || ''} onChange={(e) => set({ savedSearchId: e.target.value || undefined })} style={{ width: 240 }}>
                           {!search && <option value="">Choose a saved search…</option>}

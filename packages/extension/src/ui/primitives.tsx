@@ -246,6 +246,9 @@ export interface FieldProps {
   hideLabel?: boolean;
   hint?: React.ReactNode;
   error?: string;
+  /** For sizing the field in a row. Without a max width, a long hint makes the
+   *  field as wide as the hint on one line. */
+  style?: React.CSSProperties;
   /** Receives the id to attach to the control. */
   children: (props: { id: string; 'aria-describedby'?: string }) => React.ReactNode;
 }
@@ -255,12 +258,12 @@ export interface FieldProps {
  * 3.3.2: several controls in the old dashboard had only a placeholder or a
  * `title`, neither of which is a label.
  */
-export function Field({ label, hideLabel, hint, error, children }: FieldProps) {
+export function Field({ label, hideLabel, hint, error, style, children }: FieldProps) {
   const id = React.useMemo(() => `crm-f${++fieldSeq}`, []);
   const describedBy = error ? `${id}-err` : hint ? `${id}-hint` : undefined;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: space.xs }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: space.xs, ...style }}>
       <label htmlFor={id} className={hideLabel ? 'crm-sr-only' : undefined}>
         <Text size="small" weight="medium" tone="secondary">{label}</Text>
       </label>
