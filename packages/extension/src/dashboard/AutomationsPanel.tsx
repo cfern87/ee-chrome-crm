@@ -11,7 +11,7 @@
 // and so the old quick-action list is emptied once they've moved over); run
 // results come from the background, which keeps them per machine.
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Store, SaveResult } from '../storage';
 import {
   readActions, writeActions, newAction, hasRunnableSource,
@@ -21,8 +21,11 @@ import {
   type Automation, type AutomationRuns, type AutomationRun, type AutomationMessage, type TagTrigger, type CalendarRule, type MonthDay,
 } from '../automations';
 import { isDestructive } from '../presets';
-import { sortSavedSearches, emptyQuery, newCondition, type SavedSearch, type QueryContext } from '../search';
-import { SavedSearchPreview } from './SearchBuilder';
+import {
+  sortSavedSearches, emptyQuery, newCondition, newSavedSearch, buildFields, conditionIssue,
+  type SavedSearch, type QueryContext, type QueryGroup, type QueryNode, type FieldDef,
+} from '../search';
+import { QueryEditor, SavedSearchPreview } from './SearchBuilder';
 import {
   Banner, Button, Card, ColorInput, EmptyState, Input, Select, Stack, Text, Textarea, Toggle,
   Field as FormField, color, radius, space,
@@ -79,6 +82,9 @@ export function AutomationsPanel({ store, updateStore, onOpenTags, onOpenSearch 
   const [draftNew, setDraftNew] = useState<Automation | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [runningOn, setRunningOn] = useState(false);
+  // To bring an action's card (where progress shows) into view once started.
+  const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   const refreshRuns = useCallback(async () => {
     const res = await sendBg<RunsResponse>({ type: 'GET_AUTOMATION_RUNS' });
@@ -143,6 +149,14 @@ export function AutomationsPanel({ store, updateStore, onOpenTags, onOpenSearch 
     });
     if (!res?.success) setError(res?.error || 'Could not start the action.');
     await refreshRuns();
+    return !!res?.success;
+  };
+
+  // A refused run leaves the picker open, so the choices (and any custom search) aren't lost.
+  const runOn = async (id: string, ids: string[]) => {
+    if (!await run(id, ids)) return;
+    setRunningOn(false);
+    cardRefs.current[id]?.scrollIntoView?.({ block: 'nearest' });
   };
 
   // Set the moment Stop is clicked, so the card answers the click straight away.
@@ -176,11 +190,33 @@ export function AutomationsPanel({ store, updateStore, onOpenTags, onOpenSearch 
               for its details.
             </Text>
           </div>
-          <Button variant="primary" onClick={startNew} disabled={!!draftNew || actions.length >= MAX_AUTOMATIONS}>
-            New action
-          </Button>
+          <Stack direction="row" gap="sm" align="center">
+            <Button
+              variant="secondary"
+              onClick={() => setRunningOn((v) => !v)}
+              disabled={!actions.length}
+              aria-expanded={runningOn}
+              title="Choose an action and who to run it on, and run it now"
+            >
+              Run on…
+            </Button>
+            <Button variant="primary" onClick={startNew} disabled={!!draftNew || actions.length >= MAX_AUTOMATIONS}>
+              New action
+            </Button>
+          </Stack>
         </Stack>
       </Card>
+
+      {runningOn && actions.length > 0 && (
+        <RunOnPanel
+          actions={actions}
+          store={store}
+          runningIds={runningIds}
+          editingId={editingId}
+          onCancel={() => setRunningOn(false)}
+          onRun={runOn}
+        />
+      )}
 
       {error && <Banner tone="danger" live>{error}</Banner>}
 
@@ -220,28 +256,29 @@ export function AutomationsPanel({ store, updateStore, onOpenTags, onOpenSearch 
             onOpenSearch={onOpenSearch}
           />
         ) : (
-          <ActionCard
-            key={a.id}
-            action={a}
-            store={store}
-            team={team}
-            run={runs[a.id]}
-            isRunning={runningIds.includes(a.id)}
-            scanBusy={a.kind === 'tagUnread' && !!scanRunningId}
-            confirmingDelete={confirmDelete === a.id}
-            first={i === 0}
-            last={i === actions.length - 1}
-            onRun={(ids) => run(a.id, ids)}
-            stopping={stoppingId === a.id}
-            onCancel={() => cancel(a.id)}
-            onEdit={() => { setDraftNew(null); setEditingId(a.id); }}
-            onMove={(d) => move(a.id, d)}
-            onOpenSearch={onOpenSearch}
-            onToggleEnabled={(enabled) => persist(actions.map((x) => (x.id === a.id ? { ...x, enabled } : x)))}
-            onAskDelete={() => setConfirmDelete(a.id)}
-            onConfirmDelete={() => remove(a.id)}
-            onCancelDelete={() => setConfirmDelete(null)}
-          />
+          <div key={a.id} ref={(el) => { cardRefs.current[a.id] = el; }}>
+            <ActionCard
+              action={a}
+              store={store}
+              team={team}
+              run={runs[a.id]}
+              isRunning={runningIds.includes(a.id)}
+              scanBusy={a.kind === 'tagUnread' && !!scanRunningId}
+              confirmingDelete={confirmDelete === a.id}
+              first={i === 0}
+              last={i === actions.length - 1}
+              onRun={() => { void run(a.id); }}
+              stopping={stoppingId === a.id}
+              onCancel={() => cancel(a.id)}
+              onEdit={() => { setDraftNew(null); setEditingId(a.id); }}
+              onMove={(d) => move(a.id, d)}
+              onOpenSearch={onOpenSearch}
+              onToggleEnabled={(enabled) => persist(actions.map((x) => (x.id === a.id ? { ...x, enabled } : x)))}
+              onAskDelete={() => setConfirmDelete(a.id)}
+              onConfirmDelete={() => remove(a.id)}
+              onCancelDelete={() => setConfirmDelete(null)}
+            />
+          </div>
         )
       ))}
     </Stack>
@@ -283,8 +320,8 @@ function ActionCard({
   stopping: boolean;
   first: boolean;
   last: boolean;
-  /** Run now (no ids: on its schedule's source) or on these contacts. */
-  onRun: (ids?: string[]) => void;
+  /** Run the scheduled job now, on its own contacts. */
+  onRun: () => void;
   onCancel: () => void;
   onEdit: () => void;
   onMove: (delta: number) => void;
@@ -302,7 +339,6 @@ function ActionCard({
   const stopping = stoppingLocal || !!run?.stopping;
   const shownRun = run && stopping ? { ...run, stopping: true } : run;
   const triggers = describeTriggers(a, store);
-  const [runningOn, setRunningOn] = useState(false);
   // Collapsed by default: one summary row per action, so a long list fits on
   // screen. The details and the less-used controls (reorder, delete, run the
   // schedule) are one click away, the same ▸/▾ disclosure the delivery logs use.
@@ -323,7 +359,7 @@ function ActionCard({
   return (
     <Card padding="md">
       <Stack gap="xs">
-        {/* Summary row: what it is and what starts it, and the two things you do most. */}
+        {/* Summary row: what it is and what starts it, whether it's on, and Edit. */}
         <Stack direction="row" gap="sm" align="center">
           <button
             onClick={() => setOpen(!open)}
@@ -366,17 +402,6 @@ function ActionCard({
               onChange={(e) => onToggleEnabled(e.target.checked)}
             />
           )}
-          {!runningOn && (
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={() => setRunningOn(true)}
-              disabled={isRunning || !!blocked}
-              title="Choose who to run it on — a saved search — and run it now"
-            >
-              Run on…
-            </Button>
-          )}
           <Button size="sm" variant="secondary" onClick={onEdit} disabled={isRunning}>Edit</Button>
         </Stack>
 
@@ -410,15 +435,6 @@ function ActionCard({
               )}
             </Stack>
           </div>
-        )}
-
-        {runningOn && (
-          <RunOnPicker
-            action={a}
-            store={store}
-            onCancel={() => setRunningOn(false)}
-            onRun={(ids) => { setRunningOn(false); onRun(ids); }}
-          />
         )}
 
         {open && (
@@ -471,64 +487,144 @@ function ActionCard({
   );
 }
 
+/** The list choice that means "build the search here" instead of a saved one. */
+const CUSTOM_LIST = '__custom__';
+
 /**
- * "Run on…": pick a saved search, see how many it matches, and run. Actions
- * that delete or message people need a second click, like their buttons do.
+ * Every condition filled in and no group left empty. The search ignores an
+ * unfinished condition, so running on one would reach more people than meant —
+ * everyone, if it's the only one.
  */
-function RunOnPicker({ action, store, onCancel, onRun }: {
-  action: Automation;
+function isCompleteQuery(node: QueryNode, fields: FieldDef[]): boolean {
+  if (node.type === 'condition') return !conditionIssue(node, fields);
+  return node.children.length > 0 && node.children.every((c) => isCompleteQuery(c, fields));
+}
+
+/**
+ * "Run on…": pick an action and who to run it on — a saved search, or a search
+ * built here for this one run — see how many it matches, and run. Actions that
+ * delete or message people need a second click, like their buttons do.
+ */
+function RunOnPanel({ actions, store, runningIds, editingId, onCancel, onRun }: {
+  actions: Automation[];
   store: Store;
+  runningIds: string[];
+  /** Open in the editor: running it would use the saved version, not what's on screen. */
+  editingId: string | null;
   onCancel: () => void;
-  onRun: (ids: string[]) => void;
+  onRun: (actionId: string, ids: string[]) => Promise<void>;
 }) {
+  const unavailable = (a: Automation): string | null =>
+    a.id === editingId ? 'being edited'
+      : runningIds.includes(a.id) ? 'running now'
+        : whyNotRunnable(a, store) ? 'needs fixing' : null;
+  // Chosen for you only when there is nothing to choose between.
+  const [actionId, setActionId] = useState(() => {
+    const ready = actions.filter((a) => !unavailable(a));
+    return ready.length === 1 ? ready[0].id : '';
+  });
+  const action = actions.find((a) => a.id === actionId && !unavailable(a));
+
   const searches = sortSavedSearches(store.savedSearches);
-  const [searchId, setSearchId] = useState<string>(action.savedSearchId && store.savedSearches[action.savedSearchId] ? action.savedSearchId : searches[0]?.id || '');
-  const [armed, setArmed] = useState(false);
-  const search = searchId ? store.savedSearches[searchId] : undefined;
+  // Until a list is picked here, it follows the chosen action's own saved search.
+  const [pickedList, setPickedList] = useState<string | null>(null);
+  const ownList = action?.savedSearchId && store.savedSearches[action.savedSearchId] ? action.savedSearchId : '';
+  const listId = pickedList ?? (searches.length ? ownList : CUSTOM_LIST);
+  const custom = listId === CUSTOM_LIST;
+
+  const [query, setQuery] = useState<QueryGroup>(() => ({ ...emptyQuery(), children: [newCondition()] }));
+  const complete = useMemo(
+    () => isCompleteQuery(query, buildFields(store.fieldDefs, store.tags, store.tagGroups)),
+    [query, store.fieldDefs, store.tags, store.tagGroups],
+  );
+  const search = useMemo(
+    () => (custom ? (complete ? newSavedSearch('Custom search', query, 0) : undefined) : store.savedSearches[listId]),
+    [custom, complete, query, listId, store.savedSearches],
+  );
   const ids = useMemo(() => (search ? matchSavedSearch(search, store).map((c) => c.id) : []), [search, store]);
-  const risky = isRisky(action);
+
+  // The confirming click only counts for the action and contacts it was asked about.
+  const target = `${actionId}|${ids.join(',')}`;
+  const [armedFor, setArmedFor] = useState<string | null>(null);
+  const armed = armedFor === target;
+  const [starting, setStarting] = useState(false);
 
   return (
-    <div style={{ background: color.surface.sunken, borderRadius: radius.sm, padding: `${space.sm}px ${space.md}px` }}>
-      {searches.length === 0 ? (
-        <Stack direction="row" gap="sm" align="center" wrap>
-          <Text size="small" tone="muted">
-            Save a search in Contacts → Advanced search first, then run on it here. To run on a hand-picked set, tick
-            them in Contacts and use the action’s button in the selection pane.
-          </Text>
-          <Button size="sm" variant="ghost" onClick={onCancel}>Close</Button>
-        </Stack>
-      ) : (
-        <Stack gap="xs">
-          <Stack direction="row" gap="sm" align="center" wrap>
-            <Text size="small" weight="semibold">Run on everyone in</Text>
-            <Select value={searchId} onChange={(e) => { setSearchId(e.target.value); setArmed(false); }} style={{ width: 240 }} aria-label="Saved search to run on">
-              {searches.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </Select>
-            <Text size="small" tone="muted">{ids.length} contact{ids.length === 1 ? '' : 's'} right now</Text>
+    <Card style={{ border: `1px solid ${color.accent.base}` }}>
+      <div role="group" aria-label="Run an action now">
+        <Stack gap="sm">
+          <Text size="strong" weight="semibold">Run an action now</Text>
+          <Stack direction="row" gap="md" wrap align="flex-end">
+            <FormField label="Action">
+              {(fp) => (
+                <Select {...fp} autoFocus value={action ? actionId : ''} onChange={(e) => setActionId(e.target.value)} style={{ width: 260 }}>
+                  <option value="" disabled>Choose an action…</option>
+                  {actions.map((a) => {
+                    const why = unavailable(a);
+                    return (
+                      <option key={a.id} value={a.id} disabled={!!why}>
+                        {a.name || a.button?.label || 'Untitled action'}{why ? ` (${why})` : ''}
+                      </option>
+                    );
+                  })}
+                </Select>
+              )}
+            </FormField>
+            <FormField label="On everyone in">
+              {(fp) => (
+                <Select {...fp} value={custom || search ? listId : ''} onChange={(e) => setPickedList(e.target.value)} style={{ width: 260 }}>
+                  <option value="" disabled>Choose a saved search…</option>
+                  {searches.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                  <option value={CUSTOM_LIST}>Custom search…</option>
+                </Select>
+              )}
+            </FormField>
           </Stack>
+          {custom && (
+            <>
+              <QueryEditor
+                query={query}
+                onChange={setQuery}
+                tags={store.tags}
+                tagGroups={store.tagGroups}
+                fieldDefs={store.fieldDefs}
+                savedSearches={store.savedSearches}
+              />
+              <Text size="small" tone="muted">
+                For this run only — it isn’t saved. Archived contacts are left out. To keep a search, save it in
+                Contacts → Advanced search.
+              </Text>
+            </>
+          )}
+          {(custom || search) && (
+            <Text size="small" tone="muted" role="status">
+              {search ? `${ids.length} contact${ids.length === 1 ? '' : 's'} right now` : 'Finish every condition to see who it matches.'}
+            </Text>
+          )}
           <Stack direction="row" gap="sm" align="center" wrap>
             <Button
               size="sm"
               variant={armed ? 'danger-solid' : 'primary'}
-              disabled={!ids.length}
+              disabled={!action || !ids.length || starting}
               onClick={() => {
-                if (risky && !armed) { setArmed(true); return; }
-                onRun(ids);
+                if (!action) return;
+                if (isRisky(action) && !armed) { setArmedFor(target); return; }
+                setStarting(true);
+                void onRun(action.id, ids).finally(() => setStarting(false));
               }}
             >
-              {armed ? `Yes, run on ${ids.length}` : `Run on ${ids.length} contact${ids.length === 1 ? '' : 's'}`}
+              {!ids.length ? 'Run' : `${armed ? 'Yes, run' : 'Run'} on ${ids.length} contact${ids.length === 1 ? '' : 's'}`}
             </Button>
             <Button size="sm" variant="ghost" onClick={onCancel}>Cancel</Button>
-            {armed && (
+            {armed && action && (
               <Text size="small" tone="danger">
                 This action {action.message ? 'sends messages' : 'deletes contacts'} — click again to confirm.
               </Text>
             )}
           </Stack>
         </Stack>
-      )}
-    </div>
+      </div>
+    </Card>
   );
 }
 
