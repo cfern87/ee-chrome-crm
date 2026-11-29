@@ -16,7 +16,7 @@
 import React, { useMemo, useState } from 'react';
 import type { QueryContext, SavedSearch } from '../search';
 import { SavedSearchPreview } from './SearchBuilder';
-import { sortSavedSearches } from '../search';
+import { SavedSearchSelect, SavedSearchSortToggle } from './SavedSearchSelect';
 import { intersectionSize, nextLetter, ratioTileId, type RatioTile } from '../ratioTiles';
 import { shortnameProblem, type ShortnameOwner } from '../dashboardTiles';
 import { TileShortnameField } from './TileShortnameField';
@@ -25,7 +25,7 @@ import {
   readSimple, simpleFormula, textToFormula, tokenLabel,
   type FormulaNode, type LetterStatus, type Op, type TileFormat, type Token,
 } from '../tileFormula';
-import { Button, Input, SectionTitle, Select, Text, color, radius, space } from '../ui/primitives';
+import { Button, Input, SectionTitle, Text, color, radius, space } from '../ui/primitives';
 
 export interface RatioTileEditorProps {
   tile: RatioTile;
@@ -83,7 +83,8 @@ export function RatioTileEditor({ tile, isNew, savedSearches, ctx, idsFor, other
     previewing[letter] && savedSearches[terms[letter]] ? <SavedSearchPreview search={savedSearches[terms[letter]]} ctx={ctx} /> : null
   );
 
-  const searches = useMemo(() => sortSavedSearches(savedSearches), [savedSearches]);
+  /** One toggle per editor mode covers every picker in it. */
+  const sortToggle = Object.keys(savedSearches).length > 1 ? <SavedSearchSortToggle /> : null;
   const simple = readSimple(tokens);
   const intersect = simple ? simple.intersect : true;
 
@@ -160,16 +161,22 @@ export function RatioTileEditor({ tile, isNew, savedSearches, ctx, idsFor, other
 
   // --- pieces ---
 
+  const pickerLayout = {
+    className: 'crm-select',
+    sortToggle: false,
+    wrapperStyle: { flex: '0 1 260px' },
+    style: { flex: 1, minWidth: 180, maxWidth: 260 },
+  };
+
   const picker = (letter: string, label: string) => (
-    <Select
+    <SavedSearchSelect
+      {...pickerLayout}
+      savedSearches={savedSearches}
       aria-label={label}
       value={terms[letter] && savedSearches[terms[letter]] ? terms[letter] : ''}
       onChange={(e) => setTerm(letter, e.target.value)}
-      style={{ minWidth: 180, maxWidth: 260 }}
-    >
-      <option value="">{terms[letter] ? '(deleted search — pick another)' : 'Pick a saved search…'}</option>
-      {searches.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-    </Select>
+      before={<option value="">{terms[letter] ? '(deleted search — pick another)' : 'Pick a saved search…'}</option>}
+    />
   );
 
   const letterBadge = (letter: string) => (
@@ -245,6 +252,7 @@ export function RatioTileEditor({ tile, isNew, savedSearches, ctx, idsFor, other
             {picker('A', 'Search A — the part')}
             <Text weight="medium">out of</Text>
             {picker('B', 'Search B — the whole')}
+            {sortToggle}
           </div>
           {(['A', 'B'] as const).map((l) => terms[l] && savedSearches[terms[l]] && (
             <div key={l}>
@@ -270,7 +278,10 @@ export function RatioTileEditor({ tile, isNew, savedSearches, ctx, idsFor, other
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.md, marginBottom: 16 }}>
           {/* The searches, one letter each. */}
           <div>
-            <Text size="small" weight="medium" tone="secondary">Searches</Text>
+            <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
+              <Text size="small" weight="medium" tone="secondary">Searches</Text>
+              {sortToggle}
+            </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: space.xs, marginTop: 6 }}>
               {Object.keys(terms).sort().map((letter) => (
                 <div key={letter} style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
@@ -299,10 +310,14 @@ export function RatioTileEditor({ tile, isNew, savedSearches, ctx, idsFor, other
               {nextLetter(terms) && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
                   {letterBadge(nextLetter(terms)!)}
-                  <Select aria-label="Add a saved search" value="" onChange={(e) => addSearch(e.target.value)} style={{ minWidth: 180, maxWidth: 260 }}>
-                    <option value="">+ Add a saved search…</option>
-                    {searches.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                  </Select>
+                  <SavedSearchSelect
+                    {...pickerLayout}
+                    savedSearches={savedSearches}
+                    aria-label="Add a saved search"
+                    value=""
+                    onChange={(e) => addSearch(e.target.value)}
+                    before={<option value="">+ Add a saved search…</option>}
+                  />
                 </div>
               )}
             </div>

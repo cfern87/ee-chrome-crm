@@ -17,6 +17,7 @@ import {
   newGroup, newCondition, switchConditionField, conditionIssue, describeQuery, isQueryEmpty, sortSavedSearches,
   TODAY_TOKEN, isTodayToken, moveNode, savedSearchRefIssue,
 } from '../search';
+import { SavedSearchSelect, SavedSearchSortToggle, useOrderedSavedSearches } from './SavedSearchSelect';
 
 // ---- drag and drop -------------------------------------------------------
 //
@@ -137,12 +138,14 @@ interface ChoiceBucket { key: string; label: string; color?: string; choices: Ch
  * between them. Everything else — enum options, tag groups themselves — passes
  * one bucket and no grouping, and renders exactly as before.
  */
-function MultiChipSelect({ choices, buckets, showBucketLabels, grouping, selected, onChange, placeholder }: {
+function MultiChipSelect({ choices, buckets, showBucketLabels, grouping, sortControl, selected, onChange, placeholder }: {
   choices: Choice[];
   buckets?: ChoiceBucket[];
   showBucketLabels?: boolean;
   /** Absent when grouping would change nothing (no choice here belongs to a group). */
   grouping?: { grouped: boolean; onToggle: () => void };
+  /** Shown in the open picker, for choices whose order the user can change. */
+  sortControl?: React.ReactNode;
   selected: string[];
   onChange: (next: string[]) => void;
   placeholder: string;
@@ -216,7 +219,7 @@ function MultiChipSelect({ choices, buckets, showBucketLabels, grouping, selecte
 
       {open && (
         <div style={{ border: `1px solid ${color.border.subtle}`, borderRadius: 6, padding: 6, background: color.surface.sunken }}>
-          {(choices.length > 8 || grouping) && (
+          {(choices.length > 8 || grouping || sortControl) && (
             <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 6 }}>
               {choices.length > 8 && (
                 <input
@@ -237,6 +240,7 @@ function MultiChipSelect({ choices, buckets, showBucketLabels, grouping, selecte
                   {grouping.grouped ? 'Ungroup' : 'Group'}
                 </button>
               )}
+              {sortControl}
             </div>
           )}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 190, overflowY: 'auto' }}>
@@ -391,15 +395,16 @@ function ConditionRow({ cond, fields, ctx, tagGrouping, onChange, onRemove }: Co
   // A search can't sensibly contain itself, so the one being edited is left
   // out; one already chosen stays listed (as "deleted search" if it's gone) so
   // it can be removed.
+  const orderedSearches = useOrderedSavedSearches(ctx.savedSearches);
   const searchChoices: Choice[] = useMemo(() => {
-    const list = sortSavedSearches(ctx.savedSearches || {})
+    const list = orderedSearches
       .filter((s) => s.id !== ctx.editingSearchId || (cond.values || []).includes(s.id))
       .map((s) => ({ value: s.id, label: s.name }));
     for (const id of cond.values || []) {
       if (!ctx.savedSearches?.[id]) list.push({ value: id, label: 'deleted search' });
     }
     return list;
-  }, [ctx.savedSearches, ctx.editingSearchId, cond.values]);
+  }, [orderedSearches, ctx.savedSearches, ctx.editingSearchId, cond.values]);
 
   const valueInputType = kind === 'number' ? 'number' : kind === 'date' || kind === 'tagDate' ? 'date' : 'text';
 
@@ -469,6 +474,7 @@ function ConditionRow({ cond, fields, ctx, tagGrouping, onChange, onRemove }: Co
           <MultiChipSelect
             choices={choices}
             {...(kind === 'tags' ? tagPickerProps : {})}
+            sortControl={kind === 'savedSearch' && searchChoices.length > 1 ? <SavedSearchSortToggle /> : undefined}
             selected={cond.values || []}
             onChange={(values) => onChange({ ...cond, values })}
             placeholder={kind === 'tags' ? 'no tags chosen' : kind === 'tagGroups' ? 'no groups chosen' : kind === 'savedSearch' ? (searchChoices.length ? 'no searches chosen' : 'no other saved searches yet') : 'no options chosen'}
@@ -895,7 +901,7 @@ function PresetBar({
             dirty={dirty}
             onApply={onApply}
             ctx={ctx}
-            style={{ flex: '1 1 180px', maxWidth: 340 }}
+            style={{ flex: '1 1 180px', maxWidth: 440 }}
           />
         )}
 
@@ -954,6 +960,13 @@ function PresetBar({
 
       {managing && (
         <div style={{ marginTop: 8, border: `1px solid ${color.border.subtle}`, borderRadius: 6, background: color.surface.sunken, padding: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+          {/* Always this order, whatever the lists are sorted by: it is the one
+              the arrows here set. */}
+          {presets.length > 1 && (
+            <span style={{ fontSize: 11, color: color.text.muted }}>
+              The arrows set the order saved searches are listed in when sorted “Manual”.
+            </span>
+          )}
           {presets.map((p, i) => (
             <div key={p.id} style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
               {renamingId === p.id ? (
@@ -1102,16 +1115,18 @@ export function SavedSearchPicker({ savedSearches, activeId, dirty, onApply, onC
   style?: React.CSSProperties;
   label?: string;
 }) {
-  const presets = sortSavedSearches(savedSearches);
+  const count = Object.keys(savedSearches).length;
   const active = activeId ? savedSearches[activeId] : undefined;
   const value = active ? active.id : '';
   return (
-    <select
+    <SavedSearchSelect
+      savedSearches={savedSearches}
+      wrapperStyle={style}
       aria-label={label}
       data-saved-search-picker
       value={value}
-      title={active ? searchTooltip(active, ctx) : presets.length ? 'Apply a saved search' : 'No saved searches yet — build a query in Advanced search and save it'}
-      disabled={presets.length === 0}
+      title={active ? searchTooltip(active, ctx) : count ? 'Apply a saved search' : 'No saved searches yet — build a query in Advanced search and save it'}
+      disabled={count === 0}
       onChange={(e) => {
         const next = e.target.value ? savedSearches[e.target.value] : undefined;
         if (next) onApply(next);
@@ -1119,25 +1134,22 @@ export function SavedSearchPicker({ savedSearches, activeId, dirty, onApply, onC
       }}
       style={{
         ...selectStyle,
-        minWidth: 0, maxWidth: '100%', textOverflow: 'ellipsis',
+        flex: '1 1 130px', minWidth: 0, maxWidth: '100%', textOverflow: 'ellipsis',
         fontWeight: active ? 700 : 400,
         borderColor: active ? color.accent.base : color.border.control,
-        color: active ? color.accent.base : presets.length ? color.text.primary : color.text.muted,
-        cursor: presets.length ? 'pointer' : 'not-allowed',
-        ...style,
+        color: active ? color.accent.base : count ? color.text.primary : color.text.muted,
+        cursor: count ? 'pointer' : 'not-allowed',
       }}
-    >
-      {/* Without onClear there is nothing for the blank row to do while a
-          search is active, so it is only a placeholder. */}
-      <option value="" disabled={!!active && !onClear}>
-        {presets.length === 0 ? 'No saved searches yet' : active && onClear ? '— No saved search —' : `Choose a saved search (${presets.length})…`}
-      </option>
-      {presets.map((p) => (
-        <option key={p.id} value={p.id} title={searchTooltip(p, ctx)}>
-          {p.pinned ? '★ ' : ''}{p.name}{p.id === activeId && dirty ? ' (edited)' : ''}
+      // Without onClear there is nothing for the blank row to do while a
+      // search is active, so it is only a placeholder.
+      before={(
+        <option value="" disabled={!!active && !onClear}>
+          {count === 0 ? 'No saved searches yet' : active && onClear ? '— No saved search —' : `Choose a saved search (${count})…`}
         </option>
-      ))}
-    </select>
+      )}
+      optionTitle={(p) => searchTooltip(p, ctx)}
+      optionLabel={(p) => `${p.pinned ? '★ ' : ''}${p.name}${p.id === activeId && dirty ? ' (edited)' : ''}`}
+    />
   );
 }
 
@@ -1149,7 +1161,7 @@ export function PinnedSearchChips({ savedSearches, activeId, onApply, onClear, c
   onClear: () => void;
   ctx: QueryContext;
 }) {
-  const pinned = sortSavedSearches(savedSearches).filter((p) => p.pinned);
+  const pinned = useOrderedSavedSearches(savedSearches).filter((p) => p.pinned);
   if (pinned.length === 0) return null;
   return (
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10, alignItems: 'center' }}>

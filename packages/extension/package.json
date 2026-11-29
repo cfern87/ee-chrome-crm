@@ -1,6 +1,6 @@
 {
   "name": "facebook-crm-extension",
-  "version": "1.3.160",
+  "version": "1.3.161",
   "description": "Chrome extension for Facebook Messenger CRM",
   "scripts": {
     "dev": "vite",

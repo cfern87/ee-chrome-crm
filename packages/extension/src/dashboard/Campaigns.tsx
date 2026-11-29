@@ -37,6 +37,7 @@ import {
 } from './shared';
 import { bucketTags, showsGroupLabels } from '../tagGrouping';
 import { useSearchTagGrouping } from './SearchBuilder';
+import { SavedSearchSelect } from './SavedSearchSelect';
 import { SendAsPicker, sendAsInvalid, type SendAsValue } from './SendAsPicker';
 import type { SendAsMode } from '../campaigns';
 import { TemplateInsertPicker, SaveAsTemplate, LinkedTemplateSelect } from './MessageTemplates';
@@ -1038,7 +1039,7 @@ function AudienceRuleEditor({
   preview: ReturnType<typeof resolveAudience> | null;
   onChange: (p: Partial<ComposerDraft>) => void;
 }) {
-  const searches = Object.values(store.savedSearches || {}).sort((a, b) => a.name.localeCompare(b.name));
+  const hasSearches = Object.keys(store.savedSearches || {}).length > 0;
   const toggleTag = (id: string) => onChange({ audienceTagIds: tagIds.includes(id) ? tagIds.filter((t) => t !== id) : [...tagIds, id] });
   const names = preview ? preview.recipients.map((r) => r.participantName || 'Unknown') : [];
   const chip = (on: boolean): React.CSSProperties => ({ padding: '2px 8px', borderRadius: 10, border: `1px solid ${color.border.control}`, background: on ? color.text.secondary : color.surface.raised, color: on ? color.surface.raised : color.text.secondary, fontSize: 11, cursor: 'pointer', fontWeight: 600 });
@@ -1075,20 +1076,19 @@ function AudienceRuleEditor({
         </>
       )}
       {kind === 'savedSearch' && (
-        searches.length === 0 ? (
+        !hasSearches ? (
           <div style={{ fontSize: 12, color: color.text.muted, lineHeight: 1.4 }}>
             No saved searches yet. Build one in Contacts → Advanced search and save it, then pick it here.
           </div>
         ) : (
-          <select
+          <SavedSearchSelect
+            savedSearches={store.savedSearches}
             aria-label="Saved search"
             value={searchId || ''}
             onChange={(e) => onChange({ audienceSearchId: e.target.value || undefined })}
-            style={{ width: '100%', padding: '7px 9px', border: `1px solid ${color.border.control}`, borderRadius: 6, fontSize: 13 }}
-          >
-            <option value="">Choose a saved search…</option>
-            {searches.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-          </select>
+            style={{ flex: '1 1 200px', minWidth: 0, padding: '7px 9px', border: `1px solid ${color.border.control}`, borderRadius: 6, fontSize: 13 }}
+            before={<option value="">Choose a saved search…</option>}
+          />
         )
       )}
       <div style={{ marginTop: 12, fontSize: 12, color: color.text.muted, lineHeight: 1.4 }}>

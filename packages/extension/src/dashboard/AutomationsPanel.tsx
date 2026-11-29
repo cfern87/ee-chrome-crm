@@ -24,10 +24,11 @@ import { isDestructive } from '../presets';
 import { savedSearchPart } from '../campaignSource';
 import type { CampaignSourcePart } from '../campaigns';
 import {
-  sortSavedSearches, emptyQuery, newCondition, newSavedSearch, buildFields, conditionIssue,
+  emptyQuery, newCondition, newSavedSearch, buildFields, conditionIssue,
   type SavedSearch, type QueryContext, type QueryGroup, type QueryNode, type FieldDef,
 } from '../search';
 import { QueryEditor, SavedSearchPreview } from './SearchBuilder';
+import { SavedSearchSelect, useOrderedSavedSearches } from './SavedSearchSelect';
 import {
   Banner, Button, Card, ColorInput, EmptyState, Input, Select, Stack, Text, Textarea, Toggle,
   Field as FormField, color, radius, space,
@@ -527,11 +528,11 @@ function RunOnPanel({ actions, store, runningIds, editingId, onCancel, onRun }: 
   });
   const action = actions.find((a) => a.id === actionId && !unavailable(a));
 
-  const searches = sortSavedSearches(store.savedSearches);
+  const hasSearches = Object.keys(store.savedSearches).length > 0;
   // Until a list is picked here, it follows the chosen action's own saved search.
   const [pickedList, setPickedList] = useState<string | null>(null);
   const ownList = action?.savedSearchId && store.savedSearches[action.savedSearchId] ? action.savedSearchId : '';
-  const listId = pickedList ?? (searches.length ? ownList : CUSTOM_LIST);
+  const listId = pickedList ?? (hasSearches ? ownList : CUSTOM_LIST);
   const custom = listId === CUSTOM_LIST;
 
   const [query, setQuery] = useState<QueryGroup>(() => ({ ...emptyQuery(), children: [newCondition()] }));
@@ -574,11 +575,16 @@ function RunOnPanel({ actions, store, runningIds, editingId, onCancel, onRun }: 
             </FormField>
             <FormField label="On everyone in">
               {(fp) => (
-                <Select {...fp} value={custom || search ? listId : ''} onChange={(e) => setPickedList(e.target.value)} style={{ width: 260 }}>
-                  <option value="" disabled>Choose a saved search…</option>
-                  {searches.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                  <option value={CUSTOM_LIST}>Custom search…</option>
-                </Select>
+                <SavedSearchSelect
+                  {...fp}
+                  className="crm-select"
+                  savedSearches={store.savedSearches}
+                  value={custom || search ? listId : ''}
+                  onChange={(e) => setPickedList(e.target.value)}
+                  style={{ width: 260 }}
+                  before={<option value="" disabled>Choose a saved search…</option>}
+                  after={<option value={CUSTOM_LIST}>Custom search…</option>}
+                />
               )}
             </FormField>
           </Stack>
@@ -667,7 +673,8 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
   const setMessage = (patch: Partial<AutomationMessage>) =>
     setDraft((d) => ({ ...d, message: { ...(d.message || blankMessage()), ...patch } }));
 
-  const searches = sortSavedSearches(store.savedSearches);
+  // In the order the dropdown shows them, so a default pick is its first entry.
+  const searches = useOrderedSavedSearches(store.savedSearches);
   const tagList = useMemo(() => Object.values(store.tags).sort((a, b) => a.name.localeCompare(b.name)), [store.tags]);
   const search = draft.kind === 'search' && draft.savedSearchId ? store.savedSearches[draft.savedSearchId] : undefined;
   const [showSearch, setShowSearch] = useState(false);
@@ -995,10 +1002,15 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
                   {draft.kind === 'search' && (
                     <FormField label="Saved search" style={SCHEDULE_FIELD} hint="Re-run every time, so who it acts on changes as people start or stop matching.">
                       {(fp) => (
-                        <Select {...fp} value={draft.savedSearchId || ''} onChange={(e) => set({ savedSearchId: e.target.value || undefined })} style={{ width: 240 }}>
-                          {!search && <option value="">Choose a saved search…</option>}
-                          {searches.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                        </Select>
+                        <SavedSearchSelect
+                          {...fp}
+                          className="crm-select"
+                          savedSearches={store.savedSearches}
+                          value={draft.savedSearchId || ''}
+                          onChange={(e) => set({ savedSearchId: e.target.value || undefined })}
+                          style={{ width: 240 }}
+                          before={!search && <option value="">Choose a saved search…</option>}
+                        />
                       )}
                     </FormField>
                   )}
