@@ -27,7 +27,7 @@ import { readCollapsedSections, withSectionCollapsed, PANEL_COLLAPSED_KEY, type 
 import { appendHistory, automationRunArg, messageArg, type AutomationChange, type AutomationRunInfo } from './history';
 import type { Store, Conversation, Tag, NameDiag } from './storage';
 import {
-  addTagsTo, removeTagsFrom, tombstone, oneTagRemovals,
+  addTagsWithChoice, removeTagsFrom, tombstone,
   readPinnedContacts, PINNED_CONTACTS_KEY, MAX_PINNED_CONTACTS,
 } from './storage';
 import { buildThreadIndex } from './contacts';
@@ -882,18 +882,6 @@ function withTasks(store: Store, conv: Conversation, tasks: FollowUpTask[], now:
  * entirely — which matters because the sidebar's routine passes emit upsert
  * mutations on every repaint and almost all of them are no-ops.
  */
-/**
- * Add tags, honouring one-tag groups (holdsOneTag: single choice, and funnels
- * marked "one tag from this group only"): adding one of their tags takes the
- * group's other tags off in the same edit. Done here, in the one place every
- * tagging mutation passes through, so the panel, the dashboard, a bulk action,
- * a preset and an automation all agree.
- */
-function addTagsWithChoice(conv: Conversation, tagIds: string[], store: Store, now: number): Conversation {
-  const { add, remove } = oneTagRemovals(conv, tagIds, store.tags, store.tagGroups);
-  return addTagsTo(remove.length ? removeTagsFrom(conv, remove, now) : conv, add, now);
-}
-
 export function applyMutations(store: Store, mutations: Mutation[], now = Date.now()): MutationOutcome {
   let current = store;
   let changed = false;

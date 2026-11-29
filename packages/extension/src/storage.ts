@@ -480,6 +480,23 @@ export function removeTagsFrom(conv: Conversation, tagIds: string[], ts = Date.n
   return next;
 }
 
+/**
+ * Add tags, honouring one-tag groups (holdsOneTag: single choice, and funnels
+ * marked "one tag from this group only"): adding one of their tags takes the
+ * group's other tags off in the same edit. The tagging mutations and CSV import
+ * both come through here, so the panel, the dashboard, a bulk action, a preset,
+ * an automation and an imported file all agree.
+ */
+export function addTagsWithChoice(
+  conv: Conversation,
+  tagIds: string[],
+  store: Pick<Store, 'tags' | 'tagGroups'>,
+  ts = Date.now(),
+): Conversation {
+  const { add, remove } = oneTagRemovals(conv, tagIds, store.tags, store.tagGroups);
+  return addTagsTo(remove.length ? removeTagsFrom(conv, remove, ts) : conv, add, ts);
+}
+
 // ---- Pinned contacts ----
 //
 // The handful of people you reach for constantly, shown at the top of the

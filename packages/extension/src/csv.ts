@@ -18,7 +18,7 @@
 // Import history is verbose and machine-specific, so — like campaign history —
 // it lives in chrome.storage.local (not the tiny chrome.storage.sync quota).
 
-import { Store, Conversation, Tag, CustomFieldDef } from './storage';
+import { addTagsWithChoice, Store, Conversation, Tag, CustomFieldDef } from './storage';
 
 // ---------------------------------------------------------------------------
 // Low-level CSV parse / serialize (RFC 4180-ish: quotes, escaped quotes,
@@ -429,7 +429,10 @@ export function parseContactsCsv(text: string, opts: ParseOptions = {}): ParseRe
       warnings.push({ rowNumber, reason: `URL "${profileUrl}" is not a Facebook domain — imported anyway` });
     }
 
-    const tags = dedupeTags([...fileTags, ...applyTags]);
+    // Order matters in a one-tag group, where the last one wins: the tags chosen
+    // for every contact go last, even when the row names one of them too.
+    const forAll = new Set(applyTags.map((t) => t.toLowerCase()));
+    const tags = dedupeTags([...fileTags.filter((t) => !forAll.has(t.toLowerCase())), ...applyTags]);
     contacts.push({ rowNumber, name, email, profileUrl, fbUserId, fbUsername, tags });
   }
 
@@ -456,7 +459,8 @@ export interface ApplyResult {
 /**
  * Build a new store from the current one plus the parsed contacts.
  * - Matches existing contacts by normalized profile URL → updates in place
- *   (fills a missing name/email, sets profileUrl, unions tags).
+ *   (fills a missing name/email, sets profileUrl, adds tags — in a one-tag
+ *   group the imported tag replaces the held one; of several, the last wins).
  * - Creates missing tags by name (case-insensitive), assigning a color.
  * - Pure: does not mutate `store`.
  */
@@ -525,11 +529,7 @@ export function applyContacts(store: Store, contacts: ParsedContact[]): ApplyRes
       const prev = conversations[existingId];
       // Only fill fields that are currently empty — never clobber data the user
       // may have curated, or a real thread id/chat URL captured from Messenger.
-      // Tags coming in from the CSV are stamped with the import time; tags the
-      // contact already had keep their original date.
-      const newTagStamps: Record<string, number> = { ...(prev.tagAddedAt || {}) };
-      for (const t of tagIds) if (!prev.tags.includes(t)) newTagStamps[t] = now;
-      const next: Conversation = {
+      const filled: Conversation = {
         ...prev,
         participantName: prev.participantName?.trim() || pc.name,
         email: prev.email || pc.email || undefined,
@@ -538,10 +538,11 @@ export function applyContacts(store: Store, contacts: ParsedContact[]): ApplyRes
         fbUsername: prev.fbUsername || pc.fbUsername || undefined,
         chatUrl: prev.chatUrl || thread?.chatUrl,
         participantId: prev.participantId || thread?.threadId || prev.id,
-        tags: Array.from(new Set([...prev.tags, ...tagIds])),
-        ...(Object.keys(newTagStamps).length ? { tagAddedAt: newTagStamps } : {}),
         updatedAt: now,
       };
+      // Added like any other tagging: stamped with the import time (tags already
+      // held keep their date), and a one-tag group takes the file's tag.
+      const next = addTagsWithChoice(filled, tagIds, { tags, tagGroups: store.tagGroups }, now);
       conversations[existingId] = next;
       reindex(next);
       updated++;
@@ -551,14 +552,13 @@ export function applyContacts(store: Store, contacts: ParsedContact[]): ApplyRes
       // otherwise fall back to a synthetic id derived from the identity.
       const seed = (pk || pc.fbUsername || pc.fbUserId || Math.random().toString(36).slice(2));
       const id = thread?.threadId || `imp_${seed.replace(/[^a-z0-9]+/gi, '_').slice(0, 40)}_${Math.random().toString(36).slice(2, 6)}`;
-      const conv: Conversation = {
+      const blank: Conversation = {
         id,
         participantName: pc.name,
         participantId: id,
         lastMessage: '',
         lastMessageTime: now,
-        tags: tagIds,
-        ...(tagIds.length ? { tagAddedAt: Object.fromEntries(tagIds.map((t) => [t, now])) } : {}),
+        tags: [],
         email: pc.email || undefined,
         profileUrl: pc.profileUrl || undefined,
         fbUserId: pc.fbUserId || undefined,
@@ -569,6 +569,7 @@ export function applyContacts(store: Store, contacts: ParsedContact[]): ApplyRes
         createdAt: now,
         updatedAt: now,
       };
+      const conv = addTagsWithChoice(blank, tagIds, { tags, tagGroups: store.tagGroups }, now);
       conversations[id] = conv;
       reindex(conv);
       added++;
