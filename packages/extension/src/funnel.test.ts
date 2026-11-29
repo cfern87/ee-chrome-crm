@@ -7,9 +7,8 @@
 // that is what most of these pin down.
 
 import { describe, it, expect } from 'vitest';
-import { funnelsFor, stageEditsFor, isNoOpStageEdit, describeStage, stagePosition, stageTitle, addTagMutations } from './funnel';
-import { applyMutations } from './mutations';
-import { EMPTY_STORE, type Conversation, type Store, type Tag, type TagGroup } from './storage';
+import { funnelsFor, stageEditsFor, isNoOpStageEdit, describeStage, stagePosition, stageTitle } from './funnel';
+import type { Conversation, Tag, TagGroup } from './storage';
 
 function tag(id: string, groupId?: string, order?: number): Tag {
   return { id, name: id, color: '#000', groupId, order, createdAt: 1_000 };
@@ -123,44 +122,6 @@ describe('stageEditsFor', () => {
   it('reports a no-op for clearing a funnel nobody is in', () => {
     const c = conv([]);
     expect(isNoOpStageEdit(stageEditsFor(funnel(c), c, -1))).toBe(true);
-  });
-});
-
-describe('addTagMutations ("Add existing tag" and "+ Tag")', () => {
-  /** The contact's tags after adding `tagId` the way the panel does, via the real mutation layer. */
-  const after = (held: string[], tagId: string, groups: Record<string, TagGroup> = GROUPS) => {
-    const c = conv(held);
-    const store: Store = { ...EMPTY_STORE, tags: TAGS, tagGroups: groups, conversations: { c1: c } };
-    return [...applyMutations(store, addTagMutations(c, tagId, TAGS, groups)).store.conversations.c1.tags].sort();
-  };
-  const additiveGroups = { ...GROUPS, stage: group('stage', { funnel: true }) };
-
-  it('takes the held stage off in a one-tag-only funnel, in either direction', () => {
-    expect(after(['contacted'], 'won')).toEqual(['won']);
-    expect(after(['won'], 'New')).toEqual(['New']);
-  });
-
-  it('clears every stage held, and nothing outside the group', () => {
-    expect(after(['New', 'contacted', 'source'], 'qualified')).toEqual(['qualified', 'source']);
-  });
-
-  it('removes before adding, so there are never two stages at once', () => {
-    expect(addTagMutations(conv(['contacted']), 'won', TAGS, GROUPS).map((m) => m.op))
-      .toEqual(['removeTags', 'addTags']);
-  });
-
-  it('keeps earlier stages in an additive funnel', () => {
-    expect(after(['contacted'], 'won', additiveGroups)).toEqual(['contacted', 'won']);
-  });
-
-  it('ignores a leftover funnelExclusive on a group that is no longer a funnel', () => {
-    const plain = { ...GROUPS, stage: group('stage', { funnelExclusive: true }) };
-    expect(after(['contacted'], 'won', plain)).toEqual(['contacted', 'won']);
-  });
-
-  it('writes nothing for a tag already held (never toggles it off) or one that is gone', () => {
-    expect(addTagMutations(conv(['won']), 'won', TAGS, GROUPS)).toEqual([]);
-    expect(addTagMutations(conv(['won']), 'deleted', TAGS, GROUPS)).toEqual([]);
   });
 });
 

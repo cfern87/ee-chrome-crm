@@ -85,6 +85,31 @@ describe('step conditions', () => {
   });
 });
 
+describe('add tag step on a one-tag-only funnel', () => {
+  it('takes the held stage off', () => {
+    expect(press([{ kind: 'addTag', tagId: 'p3' }], ['p1', 'lead'])).toEqual(['lead', 'p3']);
+  });
+
+  it('keeps earlier stages in an additive funnel', () => {
+    expect(press([{ kind: 'addTag', tagId: 's3' }], ['s1'])).toEqual(['s1', 's3']);
+  });
+
+  it('is what a later step sees: advancing starts from the added stage', () => {
+    expect(press([
+      { kind: 'addTag', tagId: 'p1' },
+      { kind: 'advanceFunnel', groupId: 'pipe' },
+    ], ['p3'])).toEqual(['p2']);
+  });
+
+  it('lets a later step add back a stage an earlier one replaced', () => {
+    expect(press([
+      { kind: 'addTag', tagId: 'p1' },
+      { kind: 'addTag', tagId: 'p3' },
+      { kind: 'addTag', tagId: 'p1' },
+    ], [])).toEqual(['p1']);
+  });
+});
+
 describe('set funnel step', () => {
   it('moves an exclusive funnel to the stage, clearing the other stages', () => {
     expect(press([{ kind: 'setFunnelStage', groupId: 'pipe', tagId: 'p3' }], ['p1', 'lead'])).toEqual(['lead', 'p3']);

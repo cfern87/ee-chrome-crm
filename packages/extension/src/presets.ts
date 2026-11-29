@@ -27,7 +27,7 @@
 // Pure module: no chrome, no DOM. The panel turns `stepsFor` into store
 // mutations and the background applies them, exactly like every other edit.
 
-import type { Conversation, Store } from './storage';
+import { holdsOneTag, type Conversation, type Store } from './storage';
 import type { Mutation } from './mutations';
 // Value import into settingsMerge.ts, which imports the collection below back
 // out of here. Safe because nothing crosses at module-evaluation time: this
@@ -408,12 +408,14 @@ export function stepsFor(preset: PresetAction, conv: Conversation, store: Store,
       case 'addTag': {
         const tag = store.tags[step.tagId];
         if (!tag) break;
-        // Already held: nothing to write — unless it's in a single-choice
-        // group, where adding it again is also what clears the group's others.
-        const single = !!tag.groupId && !!store.tagGroups[tag.groupId]?.singleChoice;
-        if (held.has(step.tagId) && !single) break;
+        // Already held: nothing to write — unless it's in a one-tag group,
+        // where adding it again is also what clears the group's others.
+        const one = !!tag.groupId && holdsOneTag(store.tagGroups[tag.groupId]);
+        if (held.has(step.tagId) && !one) break;
         if (pendingRemoves.length) flushTags();
         pendingAdds.push(step.tagId);
+        // The write takes the group's others off, so later steps must not see them.
+        if (one) held.forEach((t) => { if (store.tags[t]?.groupId === tag.groupId) held.delete(t); });
         held.add(step.tagId);
         break;
       }

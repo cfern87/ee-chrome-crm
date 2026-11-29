@@ -21,7 +21,7 @@ import {
 import type { Store, Tag, Conversation, CustomFieldDef, TagGroup } from './storage';
 import { bucketTags, showsGroupLabels, tagDisplayOrder, type TagBucket } from './tagGrouping';
 import { quickTagOptions, quickTagPick } from './quickTag';
-import { funnelsFor, hiddenFunnelIds, stageEditsFor, isNoOpStageEdit, describeStage, stagePosition, stageTitle, type FunnelView, removeFromFunnelEdits, addTagMutations } from './funnel';
+import { funnelsFor, hiddenFunnelIds, stageEditsFor, isNoOpStageEdit, describeStage, stagePosition, stageTitle, type FunnelView, removeFromFunnelEdits } from './funnel';
 import {
   stepsFor, describePreset, isDestructive, needsConfirm, campaignSendsFor, webhookSendsFor,
   type PresetAction, type PresetCampaignSend, type PresetWebhookSend,
@@ -3549,19 +3549,10 @@ function wirePanelActions(threadId: string) {
     });
   });
 
-  // "Add existing tag". Worked out from a fresh read, like a funnel click: what
-  // a one-tag-only funnel has to take off depends on the stage held right now.
   panelEl.querySelectorAll<HTMLElement>('[data-add]').forEach(btn => {
-    btn.addEventListener('click', () => void panelAction(async () => {
-      const store = await getStore();
-      const conv = store.conversations[threadId];
-      if (!conv) return;
-      const mutations = addTagMutations(conv, btn.dataset.add!, store.tags, store.tagGroups);
-      if (!mutations.length) return;
-      await mutate(mutations);
-      await renderPanel();
-      await injectSidebarTags();
-    }));
+    btn.addEventListener('click', () => {
+      void tagEdit([{ op: 'addTags', conversationId: threadId, tagIds: [btn.dataset.add!] }]);
+    });
   });
 
   // Single-choice groups (TagGroup.singleChoice): the dropdown. Picking a tag

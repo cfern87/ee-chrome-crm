@@ -4,10 +4,10 @@
 // The logic half only (what to list, what a pick writes); content.ts draws it.
 // Plain module with no React, for the same reason as funnel.ts.
 
-import { tagGroupMode, type Conversation, type Tag, type TagGroup } from './storage';
+import { oneTagRemovals, type Conversation, type Tag, type TagGroup } from './storage';
 import type { Mutation } from './mutations';
 import { bucketTagsByGroup } from './tagGrouping';
-import { funnelsFor, isExclusiveFunnel, isFunnelHiddenFor, addTagMutations } from './funnel';
+import { funnelsFor, isFunnelHiddenFor } from './funnel';
 
 export interface QuickTagOption {
   tag: Tag;
@@ -19,11 +19,7 @@ export interface QuickTagOption {
 
 /** Names of the tags that picking `tagId` would take off the contact. */
 function replacedBy(conv: Conversation, tag: Tag, tags: Record<string, Tag>, groups: Record<string, TagGroup>): string[] {
-  const group = tag.groupId ? groups[tag.groupId] : undefined;
-  if (!group) return [];
-  const oneAtATime = tagGroupMode(group) === 'single' || (!!group.funnel && isExclusiveFunnel(group));
-  if (!oneAtATime) return [];
-  return conv.tags.filter((id) => id !== tag.id && tags[id]?.groupId === group.id).map((id) => tags[id].name);
+  return oneTagRemovals(conv, [tag.id], tags, groups).remove.map((id) => tags[id].name);
 }
 
 /** 0 = name starts with the query, 1 = a later word does, 2 = contains it, 3 = only the group name matches. */
@@ -82,11 +78,10 @@ export interface QuickTagPick {
 }
 
 /**
- * What picking `tagId` writes. A funnel stage behaves like a click on that stage
- * in the funnel bar (so a one-tag-at-a-time funnel clears the others), and a
- * funnel hidden for this contact is shown again — otherwise the pick would
- * appear to do nothing. Single-choice groups need no special case: the mutation
- * layer clears their other tag on addTags.
+ * What picking `tagId` writes. A funnel hidden for this contact is shown again —
+ * otherwise the pick would appear to do nothing. One-tag groups (single choice,
+ * exclusive funnels) need no special case: the mutation layer clears their other
+ * tag on addTags.
  */
 export function quickTagPick(
   conv: Conversation,
@@ -99,7 +94,7 @@ export function quickTagPick(
 
   const replaced = replacedBy(conv, tag, tags, groups);
   const notice = `Added ${tag.name}${replaced.length ? ` · replaced ${replaced.join(', ')}` : ''}`;
-  const mutations = addTagMutations(conv, tagId, tags, groups);
+  const mutations: Mutation[] = [{ op: 'addTags', conversationId: conv.id, tagIds: [tagId] }];
   const view = funnelsFor(conv, tags, groups).find((v) => v.group.id === tag.groupId);
   if (!view) return { mutations, funnelGroupId: null, notice };
 

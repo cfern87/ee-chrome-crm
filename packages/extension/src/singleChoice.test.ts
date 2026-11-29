@@ -58,3 +58,35 @@ describe('single-choice groups', () => {
     expect(tagGroupMode(undefined)).toBe('tags');
   });
 });
+
+// The same rule for a funnel marked "one tag from this group only", on the plain
+// addTags / createTag writes the panel, the dashboard and bulk assign send.
+describe('funnels marked "one tag from this group only"', () => {
+  const exclusive = { funnel: true, funnelExclusive: true };
+
+  it('takes the held stage off when another is added', () => {
+    expect(tagsAfter(storeWith(['hot', 'vip', 'x'], exclusive), ['cold'])).toEqual(['cold', 'vip', 'x']);
+  });
+
+  it('tidies a contact holding two stages, even when adding one they already have', () => {
+    expect(tagsAfter(storeWith(['hot', 'warm'], exclusive), ['hot'])).toEqual(['hot']);
+  });
+
+  it('keeps the last of several stages added at once, stored once', () => {
+    expect(tagsAfter(storeWith([], exclusive), ['hot', 'cold', 'hot'])).toEqual(['hot']);
+  });
+
+  it('applies to a tag created and attached in one step', () => {
+    const out = applyMutations(storeWith(['hot'], exclusive),
+      [{ op: 'createTag', tag: tag('scorching', 'temp'), attachTo: 'c1' }]);
+    expect(out.store.conversations.c1.tags).toEqual(['scorching']);
+  });
+
+  it('keeps every stage in a funnel without the setting', () => {
+    expect(tagsAfter(storeWith(['hot'], { funnel: true }), ['cold'])).toEqual(['cold', 'hot']);
+  });
+
+  it('ignores the setting left behind on a group that is no longer a funnel', () => {
+    expect(tagsAfter(storeWith(['hot'], { funnelExclusive: true }), ['cold'])).toEqual(['cold', 'hot']);
+  });
+});

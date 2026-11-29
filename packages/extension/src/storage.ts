@@ -111,8 +111,9 @@ export interface TagGroup {
   funnel?: boolean;
   // Funnel groups only: "One tag from this group only". When set, picking a
   // stage clears every other stage of the group, so a contact holds exactly
-  // one. Absent = false: picking a stage ADDS that tag and removes nothing,
-  // and picking a stage the contact already holds removes just that one.
+  // one — and so does adding a stage tag by any other route (see
+  // holdsOneTag). Absent = false: picking a stage ADDS that tag and removes
+  // nothing, and picking a stage the contact already holds removes just that one.
   funnelExclusive?: boolean;
   // Funnel groups only: "Hidden by default" on profile cards. Applies to every
   // contact that hasn't hidden or unhidden this funnel themselves
@@ -138,11 +139,21 @@ export function tagGroupMode(g: Pick<TagGroup, 'funnel' | 'singleChoice'> | unde
 }
 
 /**
- * The tags to take off `conv` so that adding `tagIds` leaves at most one tag
- * per single-choice group. Of several added to the same group at once, the
- * LAST wins — the most recent pick is the one meant.
+ * Whether a contact may hold only one of this group's tags: a single-choice
+ * group, or a funnel marked "one tag from this group only". A funnelExclusive
+ * left behind on a group that is no longer a funnel counts for nothing.
  */
-export function singleChoiceRemovals(
+export function holdsOneTag(g: Pick<TagGroup, 'funnel' | 'singleChoice' | 'funnelExclusive'> | undefined): boolean {
+  const mode = tagGroupMode(g);
+  return mode === 'single' || (mode === 'funnel' && !!g?.funnelExclusive);
+}
+
+/**
+ * The tags to take off `conv` so that adding `tagIds` leaves at most one tag
+ * per one-tag group (holdsOneTag). Of several added to the same group at once,
+ * the LAST wins — the most recent pick is the one meant.
+ */
+export function oneTagRemovals(
   conv: Conversation,
   tagIds: string[],
   tags: Record<string, Tag>,
@@ -151,7 +162,7 @@ export function singleChoiceRemovals(
   const keep = new Map<string, string>(); // group id → the tag being added to it
   for (const id of tagIds) {
     const gid = tags[id]?.groupId;
-    if (gid && tagGroupMode(groups[gid]) === 'single') keep.set(gid, id);
+    if (gid && holdsOneTag(groups[gid])) keep.set(gid, id);
   }
   if (!keep.size) return { add: tagIds, remove: [] };
   const add = tagIds.filter((id) => {
@@ -450,7 +461,7 @@ const TOMBSTONE_MAX = 150;
 
 /** Apply tags, stamping each newly-added one with `ts`. Existing tags keep their original stamp. */
 export function addTagsTo(conv: Conversation, tagIds: string[], ts = Date.now()): Conversation {
-  const added = tagIds.filter((id) => id && !conv.tags.includes(id));
+  const added = [...new Set(tagIds)].filter((id) => id && !conv.tags.includes(id));
   if (added.length === 0) return conv;
   const stamps = { ...(conv.tagAddedAt || {}) };
   for (const id of added) stamps[id] = ts;
