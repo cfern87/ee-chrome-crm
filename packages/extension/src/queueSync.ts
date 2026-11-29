@@ -25,9 +25,9 @@
 // and only download the campaign document when that number has moved.
 
 import {
-  Campaign, CampaignRecipient, QueueState,
-  loadCampaigns, loadQueue, replaceCampaigns, replaceQueue, defaultQueueState,
-  mergeCampaignLists, mergeQueueStates, QUEUE_DIRTY_KEY,
+  Campaign, CampaignRecipient, QueueState, TrimmedCampaigns,
+  loadCampaigns, loadQueue, loadTrimmed, replaceCampaigns, replaceQueue, defaultQueueState,
+  mergeCampaigns, mergeTrimmed, mergeQueueStates, QUEUE_DIRTY_KEY,
 } from './campaigns';
 import { readJsonDoc, writeJsonDoc, CAMPAIGNS_FILE_NAME } from './drive';
 import { isDriveEnabled } from './storage';
@@ -35,6 +35,8 @@ import { getCachedPresence, getDeviceId, heartbeat, type PresenceDoc } from './d
 
 export interface CampaignDoc {
   campaigns: Campaign[];
+  /** Campaigns aged out of history, so no machine merges one back in. */
+  trimmed: TrimmedCampaigns;
   queue: QueueState;
   /** Bumped on every write; mirrored into the presence doc so machines know to pull. */
   rev: number;
@@ -120,8 +122,8 @@ export function syncQueueNow(): Promise<SyncQueueResult> {
 async function syncQueueUncached(): Promise<SyncQueueResult> {
   if (!(await isDriveEnabled())) return { ran: false, pushed: false, pulled: false };
 
-  const [localCampaigns, localQueue, selfId] = await Promise.all([
-    loadCampaigns(), loadQueue(), getDeviceId(),
+  const [localCampaigns, localTrimmed, localQueue, selfId] = await Promise.all([
+    loadCampaigns(), loadTrimmed(), loadQueue(), getDeviceId(),
   ]);
 
   let remote: CampaignDoc | null = null;
@@ -136,14 +138,15 @@ async function syncQueueUncached(): Promise<SyncQueueResult> {
 
   // Nothing up there yet: this machine seeds it.
   if (!remote) {
-    const seeded = await push(localCampaigns, localQueue, 1, selfId);
+    const seeded = await push(localCampaigns, localTrimmed, localQueue, 1, selfId);
     return seeded.ok
       ? { ran: true, pushed: true, pulled: false }
       : { ran: false, pushed: false, pulled: false, error: seeded.error };
   }
 
   const senderId = (await getCachedPresence()).sender?.deviceId ?? null;
-  const mergedCampaigns = mergeCampaignLists(remote.campaigns, localCampaigns);
+  const { campaigns: mergedCampaigns, trimmed: mergedTrimmed } =
+    mergeCampaigns(remote.campaigns, localCampaigns, mergeTrimmed(remote.trimmed, localTrimmed));
   const mergedQueue = mergeQueueStates(remote.queue, localQueue, senderId);
 
   // Compare against BOTH sides, because either can be true independently:
@@ -151,16 +154,18 @@ async function syncQueueUncached(): Promise<SyncQueueResult> {
   // whether it knows something Drive doesn't (write it back). Uploading the
   // larger document on a pass that changed nothing is exactly the cost this
   // check exists to avoid.
-  const localGained = !same(mergedCampaigns, localCampaigns) || !same(mergedQueue, localQueue);
-  const remoteMissing = !same(stripForUpload(mergedCampaigns), remote.campaigns) || !same(mergedQueue, remote.queue);
+  const localGained = !same(mergedCampaigns, localCampaigns) || !same(mergedQueue, localQueue)
+    || !same(mergedTrimmed, localTrimmed);
+  const remoteMissing = !same(stripForUpload(mergedCampaigns), remote.campaigns) || !same(mergedQueue, remote.queue)
+    || !same(mergedTrimmed, remote.trimmed);
 
   if (localGained) {
-    await replaceCampaigns(mergedCampaigns);
+    await replaceCampaigns(mergedCampaigns, mergedTrimmed);
     await replaceQueue(mergedQueue);
   }
 
   if (remoteMissing) {
-    const pushed = await push(mergedCampaigns, mergedQueue, remote.rev + 1, selfId);
+    const pushed = await push(mergedCampaigns, mergedTrimmed, mergedQueue, remote.rev + 1, selfId);
     // A failed push is NOT a successful sync pass, however much of the pull
     // worked. The send gate reads `ran` to decide whether it is safe to message
     // somebody, and a machine whose outcomes aren't reaching Drive is precisely
@@ -176,10 +181,11 @@ async function syncQueueUncached(): Promise<SyncQueueResult> {
 }
 
 async function push(
-  campaigns: Campaign[], queue: QueueState, rev: number, selfId: string,
+  campaigns: Campaign[], trimmed: TrimmedCampaigns, queue: QueueState, rev: number, selfId: string,
 ): Promise<{ ok: boolean; error?: string }> {
   const doc: CampaignDoc = {
     campaigns: stripForUpload(campaigns),
+    trimmed,
     queue,
     rev,
     updatedAt: Date.now(),
@@ -205,6 +211,9 @@ async function push(
 function normalizeDoc(d: Partial<CampaignDoc> | null): CampaignDoc {
   return {
     campaigns: Array.isArray(d?.campaigns) ? d!.campaigns : [],
+    // Absent from documents written by older builds. Re-merged so its key order
+    // matches ours and the "is Drive missing anything" check compares like.
+    trimmed: mergeTrimmed(d?.trimmed || {}, {}),
     // Merge over the defaults, same as loadQueue: a document written by an older
     // build (or a half-written one) must not leave a required field undefined.
     queue: { ...defaultQueueState(), ...(d?.queue || {}) },

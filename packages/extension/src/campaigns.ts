@@ -663,22 +663,69 @@ function newestFirst(a: Campaign, b: Campaign): number {
  * Deterministic, so every machine drops the same campaigns and ageing out of
  * history doesn't become a source of cross-machine churn.
  */
-function trimCampaigns(campaigns: Campaign[]): Campaign[] {
-  const ended = (c: Campaign) => c.completedAt ?? c.createdAt;
+function trimCampaigns(campaigns: Campaign[]): { kept: Campaign[]; aged: TrimmedCampaigns } {
   const dropped = new Set(
     campaigns
       .filter((c) => c.status === 'completed' || c.status === 'cancelled')
-      .sort((a, b) => ended(b) - ended(a) || newestFirst(a, b))
+      .sort((a, b) => endedAt(b) - endedAt(a) || newestFirst(a, b))
       .slice(MAX_CAMPAIGNS),
   );
-  return campaigns.filter((c) => !dropped.has(c)).sort(newestFirst);
+  return {
+    kept: campaigns.filter((c) => !dropped.has(c)).sort(newestFirst),
+    aged: Object.fromEntries([...dropped].map((c) => [c.id, endedAt(c)])),
+  };
+}
+
+function endedAt(c: Campaign): number {
+  return c.completedAt ?? c.createdAt;
+}
+
+// ---- the record of aged-out campaigns ----
+//
+// Trimming removes a campaign from the list, and absence says nothing to a
+// merge: a machine that was offline still holds its own copy, possibly
+// unfinished, and would merge it back in and send it again. So the ids are
+// remembered, and synced alongside the list.
+
+/** Campaign id -> when that campaign ended. */
+export type TrimmedCampaigns = Record<string, number>;
+
+export const CAMPAIGNS_TRIMMED_KEY = 'facebook_crm_campaigns_trimmed';
+
+/** How many aged-out ids are remembered, most recently ended first. */
+export const MAX_TRIMMED = 500;
+
+/** Union of two records, capped. Order-independent, including key order. */
+export function mergeTrimmed(a: TrimmedCampaigns, b: TrimmedCampaigns): TrimmedCampaigns {
+  const all = new Map(Object.entries(a));
+  for (const [id, at] of Object.entries(b)) all.set(id, Math.max(at, all.get(id) ?? at));
+  return Object.fromEntries(
+    [...all].sort(([ia, ta], [ib, tb]) => tb - ta || (ia < ib ? -1 : ia > ib ? 1 : 0)).slice(0, MAX_TRIMMED),
+  );
+}
+
+export async function loadTrimmed(): Promise<TrimmedCampaigns> {
+  return (await localGet<TrimmedCampaigns>(CAMPAIGNS_TRIMMED_KEY)) || {};
+}
+
+// What every local write of the list goes through: refuse campaigns already
+// aged out (a caller may be holding a list loaded before a sync dropped them),
+// trim, and remember what went. The record is written before the caller writes
+// the list, so a worker killed in between can't lose it.
+async function trimForWrite(campaigns: Campaign[], incoming: TrimmedCampaigns = {}): Promise<Campaign[]> {
+  const stored = await loadTrimmed();
+  const known = mergeTrimmed(stored, incoming);
+  const { kept, aged } = trimCampaigns(campaigns.filter((c) => !(c.id in known)));
+  const next = mergeTrimmed(known, aged);
+  if (JSON.stringify(next) !== JSON.stringify(stored)) await localSet(CAMPAIGNS_TRIMMED_KEY, next);
+  return kept;
 }
 
 // Persist the full list, trimmed by trimCampaigns. Also bounds each recipient's
 // diagnostic log so history can't grow without limit.
 export async function saveCampaigns(campaigns: Campaign[]): Promise<void> {
   const previous = await loadCampaigns();
-  const trimmed = trimCampaigns(stampCampaigns(previous, campaigns))
+  const trimmed = (await trimForWrite(stampCampaigns(previous, campaigns)))
     .map((c) => ({
       ...c,
       recipients: c.recipients.map((r) =>
@@ -695,8 +742,8 @@ export async function saveCampaigns(campaigns: Campaign[]): Promise<void> {
  * merge and re-deriving them here would restamp every record that arrived from
  * another machine as if this one had just edited it.
  */
-export async function replaceCampaigns(campaigns: Campaign[]): Promise<void> {
-  await localSet(CAMPAIGNS_KEY, trimCampaigns(campaigns));
+export async function replaceCampaigns(campaigns: Campaign[], trimmed?: TrimmedCampaigns): Promise<void> {
+  await localSet(CAMPAIGNS_KEY, await trimForWrite(campaigns, trimmed));
 }
 
 export async function upsertCampaign(campaign: Campaign): Promise<void> {
@@ -1294,8 +1341,17 @@ function mergeCampaign(a: Campaign, b: Campaign): Campaign {
   return { ...base, recipients: kept, removedRecipients, ...ws, ...source };
 }
 
-/** Reconcile two campaign lists. Order-independent: merge(a,b) === merge(b,a). */
-export function mergeCampaignLists(a: Campaign[], b: Campaign[]): Campaign[] {
+/**
+ * Reconcile two campaign lists. Order-independent: merge(a,b) === merge(b,a).
+ *
+ * `trimmed` is both sides' record of aged-out campaigns (see mergeTrimmed). A
+ * listed campaign is dropped whatever its status or how recently it changed:
+ * a stale copy can look like either. The record returned includes anything
+ * this merge aged out itself.
+ */
+export function mergeCampaigns(
+  a: Campaign[], b: Campaign[], trimmed: TrimmedCampaigns = {},
+): { campaigns: Campaign[]; trimmed: TrimmedCampaigns } {
   const byId = new Map<string, Campaign>();
   for (const c of a) byId.set(c.id, c);
   for (const c of b) {
@@ -1305,7 +1361,13 @@ export function mergeCampaignLists(a: Campaign[], b: Campaign[]): Campaign[] {
   // Same trim as saveCampaigns, so every machine keeps the same window of
   // history rather than reviving each other's aged-out campaigns. Applied after
   // the per-campaign merge, so it judges the merged status.
-  return trimCampaigns(Array.from(byId.values()));
+  const { kept, aged } = trimCampaigns(Array.from(byId.values()).filter((c) => !(c.id in trimmed)));
+  return { campaigns: kept, trimmed: mergeTrimmed(trimmed, aged) };
+}
+
+/** mergeCampaigns, for callers that only want the list. */
+export function mergeCampaignLists(a: Campaign[], b: Campaign[]): Campaign[] {
+  return mergeCampaigns(a, b).campaigns;
 }
 
 /**
