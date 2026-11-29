@@ -99,7 +99,7 @@ import {
   type CampaignSourcePart,
 } from './campaigns';
 import { readPace, paceToConfig, effectivePace } from './pace';
-import { audiencePart, queryLines, readCampaignSource, savedSearchPart } from './campaignSource';
+import { audiencePart, narrowView, queryLines, readCampaignSource, savedSearchPart } from './campaignSource';
 import { resolveAudience } from './campaignAudience';
 import { resolveMessage } from './templates';
 import {
@@ -2146,6 +2146,7 @@ async function applyAutomationActionsInner(
         workspace: ws,
         source: {
           parts: [{
+            ...(chosenBy?.view ? { view: narrowView(chosenBy.view, automation.when, store) } : {}),
             title: `Action “${automation.name}”${chosenBy ? ` · ${chosenBy.title}` : ''}`,
             criteria: [
               ...(chosenBy?.criteria || []),

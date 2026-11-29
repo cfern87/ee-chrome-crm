@@ -27,6 +27,7 @@
 import { getDeviceId } from './devices';
 import { pickVariation } from './variations';
 import type { Store } from './storage';
+import type { ArchiveScope, QueryGroup } from './search';
 // Value import into settingsMerge.ts, which imports CLEARED_FAILURES_COLLECTION
 // back out of here. Safe for the same reason presets.ts gives: nothing crosses
 // at module-evaluation time — this module only calls in from function bodies,
@@ -270,6 +271,24 @@ export interface CampaignSourcePart {
   count?: number;
   /** Contacts that matched the criteria at the time, picked or not. */
   matched?: number;
+  /** The same criteria as Contacts filters, for "Show in Contacts". Absent when
+   *  they can't be searched for again (people ticked by hand, a trigger). */
+  view?: CampaignSourceView;
+}
+
+export interface CampaignSourceView {
+  /** The Contacts search box. */
+  search?: string;
+  filterTags?: string[];
+  filterTagMode?: 'all' | 'any';
+  archiveScope: ArchiveScope;
+  dateFilter?: 'today' | 'week' | 'month';
+  query?: QueryGroup;
+  sortBy?: string;
+  sortDir?: 'asc' | 'desc';
+  /** What the tags and query read as when recorded (campaignSource.viewWords).
+   *  Reading differently now means something they search on has changed. */
+  words: string[];
 }
 
 export interface CampaignSource {

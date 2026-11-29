@@ -152,7 +152,10 @@ describe('Run on…', () => {
     await click('Run on 1 contact');
     expect(runs()).toEqual([{
       automationId: 'a1', ids: ['c2'],
-      selection: { title: 'One-off custom search', criteria: ['Search: Name contains "Bob"', 'Showing: Active contacts only'] },
+      selection: {
+        title: 'One-off custom search', criteria: ['Search: Name contains "Bob"', 'Showing: Active contacts only'],
+        view: expect.objectContaining({ archiveScope: 'active' }),
+      },
     }]);
   });
 

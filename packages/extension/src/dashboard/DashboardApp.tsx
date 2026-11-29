@@ -15,8 +15,8 @@ import {
   QueueState, QueueMode, defaultQueueState, activeCampaigns, queueDepth,
   pendingRecipientIndex, runnableCampaigns, failedRecipients,
 } from '../campaigns';
-import { contactsOrigin, actionSource, resendRoute, readCampaignSource } from '../campaignSource';
-import type { CampaignSourcePart } from '../campaigns';
+import { contactsOrigin, actionSource, resendRoute, readCampaignSource, viewChanged } from '../campaignSource';
+import type { CampaignSourcePart, CampaignSourceView } from '../campaigns';
 import {
   parseContactsCsv, applyContacts, contactsToCsv, sampleCsv,
   resolveThread, csvHeaders, detectMapping, MAPPABLE_FIELDS, Mapping, Field,
@@ -399,9 +399,13 @@ export default function DashboardApp() {
       setComposeSeed(null);
       setComposerDraft(null);
       setHistoryFocus(null);
+      setReplay(null);
     }
     shownWorkspace.current = ws;
   }, [store.workspace]);
+  // Contacts is showing a past campaign's criteria. Held with the filters it
+  // applied, so the notice goes once any of them is changed.
+  const [replay, setReplay] = useState<{ name: string; changed: boolean; key: string } | null>(null);
   const [bulkTagMenu, setBulkTagMenu] = useState<'assign' | 'remove' | null>(null);
   const [bulkDeleteConfirm, setBulkDeleteConfirm] = useState(false);
   // A quick action that deletes, waiting for its confirming second click.
@@ -1683,6 +1687,38 @@ export default function DashboardApp() {
     await updateStore({ ...store, savedSearches: { ...store.savedSearches, [id]: next } });
   };
 
+  // "Show in Contacts" on a past campaign: its criteria as the current filters,
+  // replacing whatever was narrowing the list.
+  const showCriteriaInContacts = (view: CampaignSourceView, campaignName: string) => {
+    const tagIds = view.filterTags || [];
+    // The all/any choice is a saved preference: only changed when it matters.
+    const mode = tagIds.length > 1 ? view.filterTagMode || filterTagMode : filterTagMode;
+    const text = view.search || '';
+    const dates: DateFilter = view.dateFilter || 'all';
+    const q = normalizeQuery(view.query);
+    setSearch(text);
+    setFilterTags(tagIds);
+    setFilterTagMode(mode);
+    setArchiveScope(view.archiveScope);
+    setDateFilter(dates);
+    setQuery(q);
+    if (view.sortBy) setSortBy(view.sortBy as SortBy);
+    if (view.sortDir) setSortDir(view.sortDir);
+    setActivePresetId(null);
+    setPresetBaseline(null);
+    setShowBuilder(false);
+    setFiltersClosed(false);
+    setListScrolled(false);
+    clearBulkSelection();
+    setPage(0);
+    setReplay({
+      name: campaignName,
+      changed: viewChanged(view, store),
+      key: JSON.stringify([text, tagIds, mode, view.archiveScope, dates, q]),
+    });
+    go('contacts');
+  };
+
   // --- Dashboard tiles ---
   //
   // A tile IS a saved search carrying `onDashboard`, so these are thin wrappers
@@ -2387,6 +2423,18 @@ export default function DashboardApp() {
                 onChange={setFilterTags}
               />
 
+              {replay?.key === selectionResetKey && (
+                <div style={{ marginBottom: space.md }}>
+                  <Banner tone={replay.changed ? 'warning' : 'info'} live>
+                    Showing the criteria from “{replay.name}”: {filtered.length} contact{filtered.length === 1 ? '' : 's'} match
+                    {filtered.length === 1 ? 'es' : ''} now, which may not be who it went to.
+                    {replay.changed && ' A tag, field or saved search it used has since been renamed, changed or deleted, so compare with the criteria on the campaign.'}
+                    {' '}
+                    <Button size="sm" variant="link" onClick={() => setReplay(null)}>Dismiss</Button>
+                  </Banner>
+                </div>
+              )}
+
               {/* Read-status check — outside the bulk bar, because a scan
                   outlives the selection that started it. */}
               <ReadScanPanel
@@ -2957,6 +3005,7 @@ export default function DashboardApp() {
                 onEditProfileUrl={editRecipientProfileUrl}
                 onCompose={() => setCampaignView('compose')}
                 onResendFailed={resendFailed}
+                onShowInContacts={showCriteriaInContacts}
                 onViewProfile={(threadId) => {
                   const conv = store.conversations[threadId];
                   if (!conv) return;

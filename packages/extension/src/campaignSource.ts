@@ -7,9 +7,9 @@
 // the recipients are picked.
 
 import type { Store } from './storage';
-import type { CampaignAudience, CampaignSource, CampaignSourcePart } from './campaigns';
+import type { CampaignAudience, CampaignSource, CampaignSourcePart, CampaignSourceView } from './campaigns';
 import {
-  describeQuery, isQueryEmpty, normalizeQuery, savedSearchIdsIn,
+  describeQuery, isQueryEmpty, newCondition, newGroup, normalizeQuery, savedSearchIdsIn,
   type ArchiveScope, type QueryContext, type QueryGroup, type SavedSearch,
 } from './search';
 
@@ -23,6 +23,7 @@ export interface SelectionOrigin {
   criteria: string[];
   /** How many contacts matched the criteria when they were picked. */
   matched?: number;
+  view?: CampaignSourceView;
   ids: string[];
 }
 
@@ -78,14 +79,60 @@ export function queryLines(query: QueryGroup, store: SourceStore, label = 'Searc
   return lines;
 }
 
+type ViewFilters = Omit<CampaignSourceView, 'words'>;
+
+/** The tags and query of a view in today's words. */
+export function viewWords(view: ViewFilters, store: SourceStore, now = Date.now()): string[] {
+  return [
+    ...(view.filterTags || []).map((id) => `Tag: ${store.tags[id]?.name || '(deleted tag)'}`),
+    ...(view.query && !isQueryEmpty(view.query) ? queryLines(view.query, store, 'Search', now) : []),
+  ];
+}
+
+function makeView(filters: ViewFilters, store: SourceStore, now = Date.now()): CampaignSourceView {
+  return { ...filters, words: viewWords(filters, store, now) };
+}
+
+/** Has something this view searches on been renamed, edited or deleted since? */
+export function viewChanged(view: CampaignSourceView, store: SourceStore, now = Date.now()): boolean {
+  return JSON.stringify(viewWords(view, store, now)) !== JSON.stringify(view.words);
+}
+
+/** `view` further limited to contacts matching `when` (an action's "only if"). */
+export function narrowView(
+  view: CampaignSourceView | undefined, when: QueryGroup | undefined, store: SourceStore, now = Date.now(),
+): CampaignSourceView | undefined {
+  if (!view || !when || isQueryEmpty(when)) return view;
+  const query = view.query && !isQueryEmpty(view.query) ? newGroup('and', [view.query, when]) : when;
+  return makeView({ ...view, query }, store, now);
+}
+
+/** The composer's “Toggle all shown” as Contacts filters. Its search box reads
+ *  names only, unlike Contacts', so it becomes a "Name contains" condition. */
+export function composerView(search: string, tagId: string | null, store: SourceStore): CampaignSourceView {
+  return makeView({
+    archiveScope: 'active',
+    ...(tagId ? { filterTags: [tagId] } : {}),
+    ...(search.trim() ? { query: newGroup('and', [{ ...newCondition('name', 'text'), op: 'contains', value: search }]) } : {}),
+  }, store);
+}
+
 /** A saved search as a campaign source: what it said, and which archive side. */
 export function savedSearchPart(search: SavedSearch, store: SourceStore, now = Date.now()): CampaignSourcePart {
+  const query = normalizeQuery(search.query);
+  const archiveScope = search.archiveScope || 'active';
   return {
     title: `Saved search “${search.name}”`,
     criteria: [
-      ...queryLines(normalizeQuery(search.query), store, 'Search', now),
-      `Showing: ${SCOPE_LABELS[search.archiveScope || 'active']}`,
+      ...queryLines(query, store, 'Search', now),
+      `Showing: ${SCOPE_LABELS[archiveScope]}`,
     ],
+    view: makeView({
+      archiveScope,
+      query,
+      ...(search.sortBy ? { sortBy: search.sortBy } : {}),
+      ...(search.sortDir ? { sortDir: search.sortDir } : {}),
+    }, store, now),
   };
 }
 
@@ -131,7 +178,16 @@ export function contactsOrigin(
   const title = view.preset
     ? `Contacts, saved search “${view.preset.name}”${view.preset.edited ? ' (edited, not saved)' : ''}`
     : 'Selected in Contacts';
-  return { title, criteria, matched, ids };
+  const filters = makeView({
+    ...(typed ? { search: view.search } : {}),
+    ...(view.filterTags.length ? { filterTags: view.filterTags, filterTagMode: view.filterTagMode } : {}),
+    archiveScope: view.archiveScope,
+    ...(view.dateFilter !== 'all' ? { dateFilter: view.dateFilter } : {}),
+    ...(!isQueryEmpty(view.query) ? { query: view.query } : {}),
+    sortBy: view.sortBy,
+    sortDir: view.sortDir,
+  }, store, now);
+  return { title, criteria, matched, view: filters, ids };
 }
 
 const originKey = (o: Pick<SelectionOrigin, 'title' | 'criteria'>) => JSON.stringify([o.title, o.criteria]);
@@ -163,7 +219,11 @@ export function sourceFromOrigins(origins: SelectionOrigin[], recipientIds: stri
     let count = 0;
     for (const id of o.ids) if (left.delete(id)) count++;
     if (!count) continue;
-    parts.push({ title: o.title, criteria: o.criteria, count, ...(o.matched !== undefined ? { matched: o.matched } : {}) });
+    parts.push({
+      title: o.title, criteria: o.criteria, count,
+      ...(o.matched !== undefined ? { matched: o.matched } : {}),
+      ...(o.view ? { view: o.view } : {}),
+    });
   }
   if (left.size) parts.push({ title: 'Ticked by hand', criteria: [], count: left.size });
   return parts.length ? { parts } : undefined;
@@ -176,9 +236,12 @@ export function actionSource(
   send: { when?: QueryGroup; recipients: unknown[] },
   store: SourceStore,
 ): CampaignSource {
+  const { view: chosenView, ...route } = chosenBy;
+  const view = narrowView(chosenView, send.when, store);
   return {
     parts: [{
-      ...chosenBy,
+      ...route,
+      ...(view ? { view } : {}),
       title: `Action “${label}” · ${chosenBy.title}`,
       criteria: [...chosenBy.criteria, ...(send.when ? queryLines(send.when, store, 'Only if') : [])],
       count: send.recipients.length,
@@ -204,7 +267,10 @@ export function audiencePart(audience: CampaignAudience, store: SourceStore, now
       return { title: 'Contacts picked by hand', criteria: [] };
     case 'tags': {
       const names = audience.tagIds.map((id) => store.tags?.[id]?.name || '(deleted tag)');
+      // The audience ignores tags deleted since, so the view does too.
+      const live = audience.tagIds.filter((id) => store.tags?.[id]);
       return {
+        ...(live.length ? { view: makeView({ filterTags: live, filterTagMode: audience.match, archiveScope: 'active' }, store, now) } : {}),
         title: 'Scheduled by tag',
         criteria: [
           names.length === 1 ? `Tag: ${names[0]}` : `Tags (${audience.match === 'all' ? 'has all of' : 'has any of'}): ${names.join(', ')}`,
@@ -221,6 +287,26 @@ export function audiencePart(audience: CampaignAudience, store: SourceStore, now
   }
 }
 
+function readView(raw: unknown): CampaignSourceView | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const v = raw as Record<string, unknown>;
+  const scope = v.archiveScope;
+  if (scope !== 'active' && scope !== 'archived' && scope !== 'all') return undefined;
+  const strings = (x: unknown) => (Array.isArray(x) ? x.filter((s): s is string => typeof s === 'string') : []);
+  const tags = strings(v.filterTags);
+  return {
+    archiveScope: scope,
+    ...(typeof v.search === 'string' && v.search ? { search: v.search } : {}),
+    ...(tags.length ? { filterTags: tags } : {}),
+    ...(v.filterTagMode === 'all' || v.filterTagMode === 'any' ? { filterTagMode: v.filterTagMode } : {}),
+    ...(v.dateFilter === 'today' || v.dateFilter === 'week' || v.dateFilter === 'month' ? { dateFilter: v.dateFilter } : {}),
+    ...(v.query ? { query: normalizeQuery(v.query) } : {}),
+    ...(typeof v.sortBy === 'string' && v.sortBy in SORT_LABELS ? { sortBy: v.sortBy } : {}),
+    ...(v.sortDir === 'asc' || v.sortDir === 'desc' ? { sortDir: v.sortDir } : {}),
+    words: strings(v.words),
+  };
+}
+
 /**
  * A source arriving in a message or from another machine: only the shape the UI
  * can draw, or nothing.
@@ -234,11 +320,13 @@ export function readCampaignSource(raw: unknown): CampaignSource | undefined {
     if (!p || typeof p.title !== 'string' || !p.title) continue;
     const count = num(p.count);
     const matched = num(p.matched);
+    const view = readView(p.view);
     parts.push({
       title: p.title,
       criteria: Array.isArray(p.criteria) ? p.criteria.filter((c): c is string => typeof c === 'string' && !!c) : [],
       ...(count !== undefined ? { count } : {}),
       ...(matched !== undefined ? { matched } : {}),
+      ...(view ? { view } : {}),
     });
   }
   return parts.length ? { parts } : undefined;

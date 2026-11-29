@@ -18,10 +18,11 @@ import {
   campaignMatchesQuery, matchingRecipients, failedRecipients, failureReport,
   notSentCount, campaignWorkspace, type CampaignAudience, } from '../campaigns';
 import {
-  addToOrigins, sourceFromOrigins, sourceText, partCounts, audiencePart, readCampaignSource,
+  addToOrigins, sourceFromOrigins, sourceText, partCounts, audiencePart, readCampaignSource, composerView,
   type SelectionOrigin,
 } from '../campaignSource';
 import { resolveAudience, describeAudience } from '../campaignAudience';
+import type { CampaignSourceView } from '../campaigns';
 import { pickVariation, countVariations, variationIssue, VARIATION_COUNT_CAP } from '../variations';
 import { isOnline as isDeviceOnline, LEASE_TTL_MS, type DeviceInfo } from '../devices';
 import { isDisconnected } from '../syncHealth';
@@ -481,6 +482,8 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
         title: 'Composer, “Toggle all shown”',
         criteria: [...criteria, 'Showing: Active contacts only'],
         matched: ids.length,
+        // A narrowed list is a fixed group of people, which no filter finds again.
+        ...(restrictTo ? {} : { view: composerView(search, filterTag, store) }),
       }, added),
     });
   };
@@ -2060,7 +2063,7 @@ function MessagePreview({ campaign }: { campaign: Campaign }) {
 // about a screen's worth, so nothing is rendered that nobody is looking at.
 const HISTORY_PAGE_SIZE = 10;
 
-export function HistoryPanel({ campaigns, onChanged, store, onViewProfile, onEditProfileUrl, onCompose, onResendFailed, focus }: { campaigns: Campaign[]; onChanged: () => void; store: Store; onViewProfile: (threadId: string) => void; onEditProfileUrl: (threadId: string, raw: string) => Promise<string | null>; onCompose: () => void; onResendFailed: (c: Campaign) => void; focus?: HistoryFocus | null }) {
+export function HistoryPanel({ campaigns, onChanged, store, onViewProfile, onEditProfileUrl, onCompose, onResendFailed, onShowInContacts, focus }: { campaigns: Campaign[]; onChanged: () => void; store: Store; onViewProfile: (threadId: string) => void; onEditProfileUrl: (threadId: string, raw: string) => Promise<string | null>; onCompose: () => void; onResendFailed: (c: Campaign) => void; onShowInContacts?: ShowInContacts; focus?: HistoryFocus | null }) {
   const [query, setQuery] = useState('');
   const [showArchived, setShowArchived] = useState(false);
   const [page, setPage] = useState(0);
@@ -2160,6 +2163,7 @@ export function HistoryPanel({ campaigns, onChanged, store, onViewProfile, onEdi
           onViewProfile={onViewProfile}
           onEditProfileUrl={onEditProfileUrl}
           onResendFailed={() => onResendFailed(c)}
+          onShowInContacts={onShowInContacts}
           query={query}
           focus={focus?.campaignId === c.id ? focus : null}
         />
@@ -2270,7 +2274,7 @@ export function FailedSendsNotice({ failures, onDismiss, onClear, onReview, onOp
   );
 }
 
-export function CampaignHistoryCard({ campaign, onChanged, store, onViewProfile, onEditProfileUrl, onResendFailed, query = '', focus }: { campaign: Campaign; onChanged: () => void; store: Store; onViewProfile: (threadId: string) => void; onEditProfileUrl: (threadId: string, raw: string) => Promise<string | null>; onResendFailed?: () => void; query?: string; focus?: HistoryFocus | null }) {
+export function CampaignHistoryCard({ campaign, onChanged, store, onViewProfile, onEditProfileUrl, onResendFailed, onShowInContacts, query = '', focus }: { campaign: Campaign; onChanged: () => void; store: Store; onViewProfile: (threadId: string) => void; onEditProfileUrl: (threadId: string, raw: string) => Promise<string | null>; onResendFailed?: () => void; onShowInContacts?: ShowInContacts; query?: string; focus?: HistoryFocus | null }) {
   const own = sameWorkspace(campaign, store);
   const [expanded, setExpanded] = useState(false);
   // A card arrived at from a notification opens itself — the recipient rows
@@ -2422,7 +2426,7 @@ export function CampaignHistoryCard({ campaign, onChanged, store, onViewProfile,
             )}
           </div>
 
-          <CampaignSourceBlock campaign={campaign} store={own ? store : undefined} />
+          <CampaignSourceBlock campaign={campaign} store={own ? store : undefined} onShowInContacts={onShowInContacts} />
 
           {/* Template */}
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
@@ -2491,12 +2495,14 @@ export function CampaignHistoryCard({ campaign, onChanged, store, onViewProfile,
   );
 }
 
+type ShowInContacts = (view: CampaignSourceView, campaignName: string) => void;
+
 /**
  * How this campaign's recipients were chosen. The record is words taken at the
  * time; a scheduled campaign without one (older, or never started) still has
  * its rule, shown as it reads now.
  */
-function CampaignSourceBlock({ campaign, store }: { campaign: Campaign; store?: Store }) {
+function CampaignSourceBlock({ campaign, store, onShowInContacts }: { campaign: Campaign; store?: Store; onShowInContacts?: ShowInContacts }) {
   const recorded = readCampaignSource(campaign.source);
   const rule = !recorded && store && campaign.audience && campaign.audience.kind !== 'contacts' ? campaign.audience : null;
   const source = recorded || (rule && store ? { parts: [audiencePart(rule, store)] } : undefined);
@@ -2516,6 +2522,19 @@ function CampaignSourceBlock({ campaign, store }: { campaign: Campaign; store?: 
                 <ul style={{ margin: '2px 0 0', paddingLeft: 18 }}>
                   {p.criteria.map((c, j) => <li key={j}>{c}</li>)}
                 </ul>
+              )}
+              {/* Only in the campaign's own workspace: its filters name that one's tags and fields. */}
+              {p.view && store && onShowInContacts && (
+                <div style={{ marginTop: 6 }}>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => onShowInContacts(p.view!, campaign.name)}
+                    title="Open Contacts with these filters applied, to see who matches now"
+                  >
+                    Show in Contacts →
+                  </Button>
+                </div>
               )}
             </div>
           ))}

@@ -158,6 +158,7 @@ describe('composer', () => {
     await click(button(el, /^Start campaign/));
     expect(sent[0].payload.source.parts).toEqual([{
       title: 'Composer, “Toggle all shown”', criteria: ['Tag: Houston', 'Showing: Active contacts only'], count: 1, matched: 1,
+      view: { archiveScope: 'active', filterTags: ['hou'], words: ['Tag: Houston'] },
     }]);
   });
 });
