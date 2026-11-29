@@ -645,17 +645,40 @@ function campaignScalars(c: Campaign): string {
   });
 }
 
-// Persist the full list, newest first, trimmed to MAX_CAMPAIGNS. Also bounds
-// each recipient's diagnostic log so history can't grow without limit.
-//
-// The trim is deterministic (sort by createdAt, keep the newest MAX_CAMPAIGNS)
-// so every machine drops the same campaigns and ageing out of history doesn't
-// become a source of cross-machine churn.
+// Newest first. The id breaks ties so the order is the same on every machine,
+// whatever order the list arrived in.
+function newestFirst(a: Campaign, b: Campaign): number {
+  return b.createdAt - a.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
+/**
+ * The history cap: newest first, keeping at most MAX_CAMPAIGNS FINISHED
+ * campaigns. Scheduled, running and paused ones are never dropped and don't
+ * count toward the cap — they still have messages to send.
+ *
+ * Finished campaigns age out by when they finished, not when they were made. One
+ * that waited a long time must outlast the save that ends it, or Drive's still
+ * live copy would merge it straight back in and it would send.
+ *
+ * Deterministic, so every machine drops the same campaigns and ageing out of
+ * history doesn't become a source of cross-machine churn.
+ */
+function trimCampaigns(campaigns: Campaign[]): Campaign[] {
+  const ended = (c: Campaign) => c.completedAt ?? c.createdAt;
+  const dropped = new Set(
+    campaigns
+      .filter((c) => c.status === 'completed' || c.status === 'cancelled')
+      .sort((a, b) => ended(b) - ended(a) || newestFirst(a, b))
+      .slice(MAX_CAMPAIGNS),
+  );
+  return campaigns.filter((c) => !dropped.has(c)).sort(newestFirst);
+}
+
+// Persist the full list, trimmed by trimCampaigns. Also bounds each recipient's
+// diagnostic log so history can't grow without limit.
 export async function saveCampaigns(campaigns: Campaign[]): Promise<void> {
   const previous = await loadCampaigns();
-  const trimmed = stampCampaigns(previous, campaigns)
-    .sort((a, b) => b.createdAt - a.createdAt)
-    .slice(0, MAX_CAMPAIGNS)
+  const trimmed = trimCampaigns(stampCampaigns(previous, campaigns))
     .map((c) => ({
       ...c,
       recipients: c.recipients.map((r) =>
@@ -673,7 +696,7 @@ export async function saveCampaigns(campaigns: Campaign[]): Promise<void> {
  * another machine as if this one had just edited it.
  */
 export async function replaceCampaigns(campaigns: Campaign[]): Promise<void> {
-  await localSet(CAMPAIGNS_KEY, campaigns.slice().sort((a, b) => b.createdAt - a.createdAt).slice(0, MAX_CAMPAIGNS));
+  await localSet(CAMPAIGNS_KEY, trimCampaigns(campaigns));
 }
 
 export async function upsertCampaign(campaign: Campaign): Promise<void> {
@@ -1279,11 +1302,10 @@ export function mergeCampaignLists(a: Campaign[], b: Campaign[]): Campaign[] {
     const cur = byId.get(c.id);
     byId.set(c.id, cur ? mergeCampaign(cur, c) : c);
   }
-  // Same deterministic trim as saveCampaigns, so every machine keeps the same
-  // window of history rather than reviving each other's aged-out campaigns.
-  return Array.from(byId.values())
-    .sort((x, y) => y.createdAt - x.createdAt)
-    .slice(0, MAX_CAMPAIGNS);
+  // Same trim as saveCampaigns, so every machine keeps the same window of
+  // history rather than reviving each other's aged-out campaigns. Applied after
+  // the per-campaign merge, so it judges the merged status.
+  return trimCampaigns(Array.from(byId.values()));
 }
 
 /**
