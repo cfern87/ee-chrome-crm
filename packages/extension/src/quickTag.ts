@@ -7,7 +7,7 @@
 import { tagGroupMode, type Conversation, type Tag, type TagGroup } from './storage';
 import type { Mutation } from './mutations';
 import { bucketTagsByGroup } from './tagGrouping';
-import { funnelsFor, isExclusiveFunnel, isFunnelHiddenFor, stageEditsFor } from './funnel';
+import { funnelsFor, isExclusiveFunnel, isFunnelHiddenFor, addTagMutations } from './funnel';
 
 export interface QuickTagOption {
   tag: Tag;
@@ -99,16 +99,10 @@ export function quickTagPick(
 
   const replaced = replacedBy(conv, tag, tags, groups);
   const notice = `Added ${tag.name}${replaced.length ? ` · replaced ${replaced.join(', ')}` : ''}`;
+  const mutations = addTagMutations(conv, tagId, tags, groups);
   const view = funnelsFor(conv, tags, groups).find((v) => v.group.id === tag.groupId);
-  if (!view) {
-    return { mutations: [{ op: 'addTags', conversationId: conv.id, tagIds: [tagId] }], funnelGroupId: null, notice };
-  }
+  if (!view) return { mutations, funnelGroupId: null, notice };
 
-  const edits = stageEditsFor(view, conv, view.stages.findIndex((s) => s.id === tagId));
-  const mutations: Mutation[] = [];
-  // Remove first, so the contact is never momentarily at two exclusive stages.
-  if (edits.remove.length) mutations.push({ op: 'removeTags', conversationId: conv.id, tagIds: edits.remove });
-  if (edits.add.length) mutations.push({ op: 'addTags', conversationId: conv.id, tagIds: edits.add });
   if (isFunnelHiddenFor(conv, view.group)) {
     mutations.push({ op: 'setFunnelHidden', conversationId: conv.id, groupId: view.group.id, hidden: false });
   }

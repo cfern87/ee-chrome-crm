@@ -186,6 +186,31 @@ function exclusiveEdits(view: FunnelView, conv: Conversation, index: number): St
 }
 
 /**
+ * What adding a tag from a list writes ("Add existing tag" and "+ Tag" in the
+ * panel). In a "one tag from this group only" funnel the group's other stages
+ * come off, as if the stage had been clicked. Unlike a click it never toggles:
+ * nothing to write for a tag already held (a list drawn before another machine
+ * added it) or one that no longer exists. Single-choice groups need nothing
+ * here: the mutation layer clears their other tag on addTags.
+ */
+export function addTagMutations(
+  conv: Conversation,
+  tagId: string,
+  tags: Record<string, Tag>,
+  tagGroups: Record<string, TagGroup>
+): Mutation[] {
+  const tag = tags[tagId];
+  if (!tag || conv.tags.includes(tagId)) return [];
+  const group = tag.groupId ? tagGroups[tag.groupId] : undefined;
+  const remove = group?.funnel && isExclusiveFunnel(group)
+    ? conv.tags.filter((id) => tags[id]?.groupId === group.id)
+    : [];
+  const add: Mutation = { op: 'addTags', conversationId: conv.id, tagIds: [tagId] };
+  // Remove first, so the contact is never momentarily at two exclusive stages.
+  return remove.length ? [{ op: 'removeTags', conversationId: conv.id, tagIds: remove }, add] : [add];
+}
+
+/**
  * The stage after `tagId` in its funnel, or null when the tag isn't a funnel
  * stage or is the last one. Drives the popup's "advance" icon on a tag chip.
  */
