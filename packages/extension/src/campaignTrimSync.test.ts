@@ -4,7 +4,7 @@
 //
 // Runs the real syncQueueNow between two machines that share one fake Drive.
 
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 const drive = vi.hoisted(() => ({ doc: null as unknown }));
 
@@ -37,6 +37,12 @@ const on = (machine: Machine) => { local = machine; };
 
 beforeEach(() => {
   drive.doc = null;
+  // Edits are ordered by their millisecond stamps, and a tie goes to Drive's
+  // copy. Real edits have a network round trip between them; here several fit in
+  // one millisecond, so a finish could lose to the copy it replaced. Every
+  // reading of the clock is later than the last.
+  let clock = Date.now();
+  vi.spyOn(Date, 'now').mockImplementation(() => ++clock);
   vi.stubGlobal('chrome', {
     runtime: {},
     storage: {
@@ -47,6 +53,8 @@ beforeEach(() => {
     },
   });
 });
+
+afterEach(() => { vi.restoreAllMocks(); });
 
 function camp(id: string, createdAt: number, status: CampaignStatus): Campaign {
   const c = createCampaign({ template: 'hi', recipients: [{ threadId: `t-${id}`, participantName: id }] });
