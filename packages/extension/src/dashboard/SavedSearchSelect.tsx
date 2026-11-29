@@ -1,55 +1,89 @@
 // The one way saved searches are listed for picking: in the user's own order
 // (the arrows under Contacts → Advanced search → Manage) or A–Z, chosen with
 // the same toggle wherever the list appears. The choice is shared: set it in one
-// place and every other list follows.
+// place and every other list follows, on this computer and the user's others.
 //
-// Per-machine (localStorage, like the other reading preferences — see
-// ui/prefs.ts), but NOT useLocalPref: that gives each component its own copy,
-// and two lists on one screen would disagree until a reload.
+// It is synced with the Personal workspace (savedSearchSort.ts), so it is read
+// from there rather than from whichever store is open.
 
-import React, { useCallback, useMemo, useSyncExternalStore } from 'react';
+import React, { useMemo, useSyncExternalStore } from 'react';
 import { color, radius } from '../ui/primitives';
 import { sortSavedSearches, type SavedSearch } from '../search';
-
-export type SavedSearchSort = 'manual' | 'az';
-
-export const SAVED_SEARCH_SORT_KEY = 'crm.ui.savedSearchSort';
+import { STORAGE_KEY, loadStoreIn, readPersonalCache } from '../storage';
+import { PERSONAL_WORKSPACE } from '../team';
+import { readSavedSearchSort, type SavedSearchSort, type SavedSearchSortPref } from '../savedSearchSort';
 
 const listeners = new Set<() => void>();
-/** Only set when localStorage refused the write, so the toggle still works. */
-let unsaved: SavedSearchSort | null = null;
+let pref: SavedSearchSortPref | null = null;
+let stopWatching: (() => void) | null = null;
 
-function readSort(): SavedSearchSort {
-  if (unsaved) return unsaved;
-  try {
-    return window.localStorage.getItem(SAVED_SEARCH_SORT_KEY) === '"az"' ? 'az' : 'manual';
-  } catch {
-    return 'manual';
-  }
+function show(next: SavedSearchSortPref | null): void {
+  pref = next;
+  listeners.forEach((l) => l());
 }
 
-function writeSort(next: SavedSearchSort): void {
-  try {
-    window.localStorage.setItem(SAVED_SEARCH_SORT_KEY, JSON.stringify(next));
-    unsaved = null;
-  } catch {
-    unsaved = next;
-  }
-  listeners.forEach((l) => l());
+/** A read of Personal. An older one never undoes a click still being saved. */
+function adopt(settings: Record<string, unknown> | undefined): void {
+  const loaded = readSavedSearchSort(settings);
+  if (loaded && (!pref || loaded.at >= pref.at)) show(loaded);
+}
+
+/** Started by the first list shown, then kept for the life of the page. */
+function watch(): () => void {
+  let live = true;
+  const read = (load: () => Promise<{ settings?: Record<string, unknown> } | null>) => {
+    // Unreadable (signed out, extension reloading): the lists stay as they are.
+    void load().then((s) => { if (live) adopt(s?.settings); }).catch(() => {});
+  };
+  // This computer's copy first, then a reconciled one: with a team open nothing
+  // else on this page reads Personal, where another computer's choice arrives.
+  read(readPersonalCache);
+  read(() => loadStoreIn(PERSONAL_WORKSPACE));
+
+  const onChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+    if (area === 'local' && changes[STORAGE_KEY]) adopt(changes[STORAGE_KEY].newValue?.settings);
+  };
+  try { chrome.storage.onChanged.addListener(onChanged); } catch { /* not in an extension (tests) */ }
+  return () => {
+    live = false;
+    try { chrome.storage.onChanged.removeListener(onChanged); } catch { /* as above */ }
+  };
 }
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
-  window.addEventListener('storage', listener); // another dashboard tab
-  return () => {
-    listeners.delete(listener);
-    window.removeEventListener('storage', listener);
-  };
+  stopWatching ||= watch();
+  return () => { listeners.delete(listener); };
+}
+
+const currentSort = (): SavedSearchSort => pref?.mode ?? 'manual';
+
+function chooseSort(mode: SavedSearchSort): void {
+  // Later than the choice it replaces even if the computer that made that one
+  // has a fast clock.
+  const at = Math.max(Date.now(), (pref?.at ?? 0) + 1);
+  show({ mode, at });
+  try {
+    chrome.runtime.sendMessage(
+      { type: 'MUTATE_STORE', payload: { mutations: [{ op: 'setSavedSearchSort', mode, at }], workspace: PERSONAL_WORKSPACE, here: true } },
+      (res?: { success?: boolean; error?: string }) => {
+        if (chrome.runtime.lastError || !res?.success) console.warn('[CRM] saved search sort not saved:', chrome.runtime.lastError?.message || res?.error);
+      },
+    );
+  } catch (e) {
+    console.warn('[CRM] saved search sort not saved:', e);
+  }
+}
+
+/** Forget what was read, so each test starts as a freshly opened page. */
+export function resetSavedSearchSort(): void {
+  stopWatching?.();
+  stopWatching = null;
+  pref = null;
 }
 
 export function useSavedSearchSort(): [SavedSearchSort, (next: SavedSearchSort) => void] {
-  const sort = useSyncExternalStore(subscribe, readSort);
-  return [sort, useCallback(writeSort, [])];
+  return [useSyncExternalStore(subscribe, currentSort), chooseSort];
 }
 
 export function orderSavedSearches(searches: Record<string, SavedSearch>, sort: SavedSearchSort): SavedSearch[] {

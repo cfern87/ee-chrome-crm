@@ -25,6 +25,7 @@ import { recordHistory, actorKey, ACTOR_SETTING_PREFIX } from './history';
 import { memberChatUrl } from './contacts';
 import { readStore as driveReadStore, writeStore as driveWriteStore, mergeStores } from './drive';
 import { mergeSettingsWithBase, reconcileCollections, type SettingsBag } from './settingsMerge';
+import { keepNewerSavedSearchSort } from './savedSearchSort';
 import { getEntitlement, isSignedIn, getStoredSession, FREE_CONTACT_LIMIT } from './license';
 import type { SavedSearch } from './search';
 import type { FollowUpTask } from './tasks';
@@ -1280,6 +1281,9 @@ export async function syncDriveNow(): Promise<boolean> {
   // cache and stamps the last-sync time on success. This is the pass that pulls
   // in other machines' edits, so it must bypass the freshness window.
   await loadStore({ maxAgeMs: 0 });
+  // An open team is read from its own cache, never Drive; Personal — and the
+  // preferences that follow the user, kept there — still has to arrive.
+  if (isTeamWorkspace(await getActiveWorkspaceId())) await loadStoreUncached();
   return true;
 }
 
@@ -1763,9 +1767,11 @@ export async function saveStoreIn(ws: string, input: Store): Promise<SaveResult>
   // the cache BEFORE the plan limit runs — applyContactLimit also removes
   // conversations, and those are refusals to store, not deletions.
   const previous = (await chromeLocalGet()) || (await idbGet());
+  const incoming = normalize(input);
+  incoming.settings = keepNewerSavedSearchSort(previous?.settings, incoming.settings);
   const withTombstones = recordHistory(previous, pruneDiagnostics(previous
-    ? tombstone(normalize(input), removedConversationIds(previous, input))
-    : pruneTombstones(normalize(input))));
+    ? tombstone(incoming, removedConversationIds(previous, input))
+    : pruneTombstones(incoming)));
 
   const { store: limited, blocked } = await applyContactLimit(withTombstones);
 

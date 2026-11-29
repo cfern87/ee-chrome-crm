@@ -45,6 +45,7 @@ import { RATIO_TILE_COLLECTION } from './ratioTiles';
 import { TEMPLATE_COLLECTION } from './templates';
 import { DAILY_REPORT_KEY, DAILY_REPORT_LOG_KEY } from './dailyReport';
 import { PINNED_CONTACTS_KEY } from './storage';
+import { SAVED_SEARCH_SORT_KEY } from './savedSearchSort';
 
 /** The `settings` bag. Untyped by design — it holds every feature's keys. */
 export type SettingsBag = Record<string, unknown>;
@@ -128,7 +129,7 @@ function monotonicKeys(): string[] {
  * (an order nobody arranged) is right. Resolved at call time, as above.
  */
 function stampedKeys(): string[] {
-  return [DASHBOARD_TILE_ORDER_KEY, DAILY_REPORT_KEY, DAILY_REPORT_LOG_KEY];
+  return [DASHBOARD_TILE_ORDER_KEY, DAILY_REPORT_KEY, DAILY_REPORT_LOG_KEY, SAVED_SEARCH_SORT_KEY];
 }
 
 /**

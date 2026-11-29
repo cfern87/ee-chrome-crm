@@ -5,7 +5,8 @@ import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { emptyQuery, type SavedSearch } from '../search';
 import { PinnedSearchChips } from './SearchBuilder';
-import { SavedSearchSelect, SAVED_SEARCH_SORT_KEY, orderSavedSearches } from './SavedSearchSelect';
+import { SavedSearchSelect, orderSavedSearches, resetSavedSearchSort } from './SavedSearchSelect';
+import { EMPTY_STORE, STORAGE_KEY } from '../storage';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -22,8 +23,38 @@ const searches = {
 let root: Root;
 let host: HTMLDivElement;
 
+/** This computer's storage, and what the page asked the background to save. */
+let local: Record<string, any>;
+let sent: any[];
+let changeListeners: Array<(changes: any, area: string) => void>;
+
+const personalWith = (sort?: { mode: string; at: number }) =>
+  ({ ...EMPTY_STORE, savedSearches: searches, settings: sort ? { savedSearchSort: sort } : {} });
+/** Personal rewritten on this computer, as a sync from another one does. */
+const arrive = (sort: { mode: string; at: number }) => act(() => {
+  local[STORAGE_KEY] = personalWith(sort);
+  changeListeners.forEach((l) => l({ [STORAGE_KEY]: { newValue: local[STORAGE_KEY] } }, 'local'));
+});
+
 beforeEach(() => {
-  window.localStorage.clear();
+  resetSavedSearchSort();
+  local = {};
+  sent = [];
+  changeListeners = [];
+  (globalThis as any).chrome = {
+    runtime: { id: 'test', lastError: undefined, sendMessage: (m: any, cb: (r: unknown) => void) => { sent.push(m); cb({ success: true }); } },
+    storage: {
+      local: {
+        get: (k: string, cb: (r: unknown) => void) => cb(k in local ? { [k]: local[k] } : {}),
+        set: (v: object, cb?: () => void) => { Object.assign(local, v); cb?.(); },
+      },
+      sync: { get: (_k: unknown, cb: (r: unknown) => void) => cb({}), set: (_v: unknown, cb?: () => void) => cb?.() },
+      onChanged: {
+        addListener: (l: (changes: any, area: string) => void) => changeListeners.push(l),
+        removeListener: (l: unknown) => { changeListeners = changeListeners.filter((x) => x !== l); },
+      },
+    },
+  };
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
@@ -75,11 +106,34 @@ describe('SavedSearchSelect', () => {
     expect(optionsOf('Second')).toEqual(['Warm', 'cold 10', 'Cold 9', 'Active']);
   });
 
-  it('remembers the choice', async () => {
-    window.localStorage.setItem(SAVED_SEARCH_SORT_KEY, '"az"');
+  it('saves the choice to Personal, so it syncs', async () => {
+    await render(two);
+    await press('A–Z');
+    expect(sent).toEqual([{
+      type: 'MUTATE_STORE',
+      payload: { mutations: [{ op: 'setSavedSearchSort', mode: 'az', at: expect.any(Number) }], workspace: 'personal', here: true },
+    }]);
+  });
+
+  it('starts with the saved choice, and follows one made on another computer', async () => {
+    local[STORAGE_KEY] = personalWith({ mode: 'az', at: 100 });
     await render(two);
     expect(optionsOf('Second')[0]).toBe('Active');
     expect(host.querySelector('[data-saved-search-sort] button[aria-pressed="true"]')!.textContent).toBe('A–Z');
+
+    await arrive({ mode: 'manual', at: 200 });
+    expect(optionsOf('Second')[0]).toBe('Warm');
+  });
+
+  it('keeps a new click over an older copy arriving, even after a fast clock', async () => {
+    const ahead = Date.now() + 3_600_000;
+    local[STORAGE_KEY] = personalWith({ mode: 'az', at: ahead });
+    await render(two);
+    await press('Manual');
+    expect(sent[0].payload.mutations[0].at).toBeGreaterThan(ahead);
+
+    await arrive({ mode: 'az', at: ahead });
+    expect(optionsOf('Second')[0]).toBe('Warm');
   });
 
   it('offers no toggle when there is nothing to sort', async () => {

@@ -32,6 +32,7 @@ import {
 } from './storage';
 import { buildThreadIndex } from './contacts';
 import { sidecarStampKey } from './settingsMerge';
+import { readSavedSearchSort, writeSavedSearchSort, type SavedSearchSort } from './savedSearchSort';
 import { looksLikeName, isDamagedName } from './names';
 import { profileKey } from './csv';
 import {
@@ -152,7 +153,10 @@ export type Mutation =
   | { op: 'completeOpenTasks'; conversationId: string }
   // Upgrade every contact whose stored profile URL matches this page with the
   // canonical thread id read off it.
-  | { op: 'resolveProfileThread'; profileKey: string; threadId: string; chatUrl: string };
+  | { op: 'resolveProfileThread'; profileKey: string; threadId: string; chatUrl: string }
+  // How saved searches are listed, chosen at `at`. Always sent to the Personal
+  // workspace (see savedSearchSort.ts).
+  | { op: 'setSavedSearchSort'; mode: SavedSearchSort; at: number };
 
 /**
  * One sighting of a thread's read state, as seen in the Messenger DOM.
@@ -703,6 +707,14 @@ function applyOne(store: Store, m: Mutation, now: number): MutationOutcome {
 
     case 'runAction':
       return { store, changed: false };
+
+    case 'setSavedSearchSort': {
+      const current = readSavedSearchSort(store.settings);
+      if (current && current.at >= m.at) return { store, changed: false };
+      const out = copy(store);
+      out.settings = writeSavedSearchSort(out.settings, { mode: m.mode, at: m.at });
+      return { store: out, changed: true };
+    }
 
     case 'setPinned': {
       if (m.pinned && !store.conversations[m.conversationId]) return { store, changed: false };
