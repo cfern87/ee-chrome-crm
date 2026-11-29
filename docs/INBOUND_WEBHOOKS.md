@@ -134,7 +134,7 @@ Result (when `status` is `done`):
 ```
 
 `done` means **queued**, not sent. The message joins the normal send queue
-(Campaigns → Active, named after the token's label), so it goes out at the
+(Campaigns → Sending, named after the token's label), so it goes out at the
 usual pace. That can take a few minutes, or longer during a pause between
 batches. When it's sent, the outgoing `message.sent` webhook fires with
 `campaign.id` equal to `messageId`, so you can match the two up.

@@ -102,7 +102,7 @@ function describeOutcome(c: InboundCommandDetail): string {
     return `${c.status === 'failed' ? `Failed: ${c.error || 'unknown error'} — ` : ''}${text}${missing}`;
   }
   if (r && typeof r.messageId === 'string') {
-    return `Queued${r.dryRun ? ' (dry run — typed, not sent)' : ''}. It goes out at the normal sending pace; see Campaigns → Active.`;
+    return `Queued${r.dryRun ? ' (dry run — typed, not sent)' : ''}. It goes out at the normal sending pace; see Campaigns → Sending.`;
   }
   if (r && r.pong) return 'Pong';
   return c.status === 'failed' ? `Failed: ${c.error || 'unknown error'}` : 'Done';

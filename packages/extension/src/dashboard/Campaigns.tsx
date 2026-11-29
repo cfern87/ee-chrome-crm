@@ -16,7 +16,7 @@ import {
   QueueState, QueueMode, activeCampaigns, queueDepth,
   pendingRecipientIndex, runnableCampaigns, estimateCompletion, createCampaign,
   campaignMatchesQuery, matchingRecipients, failedRecipients, failureReport,
-  notSentCount, scheduledCampaigns, campaignWorkspace, type CampaignAudience, } from '../campaigns';
+  notSentCount, campaignWorkspace, type CampaignAudience, } from '../campaigns';
 import {
   addToOrigins, sourceFromOrigins, sourceText, partCounts, audiencePart, readCampaignSource,
   type SelectionOrigin,
@@ -586,7 +586,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
 
         <div style={{ background: color.surface.raised, borderRadius: 10, padding: 18, boxShadow: '0 1px 3px rgba(0,0,0,0.08)', marginBottom: 14 }}>
           <label style={{ display: 'block', fontSize: 12, fontWeight: 600, color: color.text.secondary, marginBottom: 4 }} htmlFor="campaign-name">
-            Campaign name <span style={{ fontWeight: 400, color: color.text.muted }}>(optional — shown in Active and Past sends)</span>
+            Campaign name <span style={{ fontWeight: 400, color: color.text.muted }}>(optional — shown in Upcoming, Sending and Past sends)</span>
           </label>
           <input
             id="campaign-name"
@@ -1404,19 +1404,6 @@ export function ActiveCampaignsView({
   const nextUp = runnableCampaigns(campaigns)[0] || null;
   const paceCfg = pace ? paceToConfig(pace) : undefined;
   const estimate = estimateCompletion(campaigns, queue, Date.now(), { paceFor: (c) => effectivePace(c, paceCfg) });
-  const scheduled = scheduledCampaigns(campaigns);
-  const scheduledList = scheduled.length > 0 && (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: space.sm }}>
-      <Text size="micro" tone="muted" style={{ fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.5 }}>
-        Scheduled ({scheduled.length})
-      </Text>
-      {scheduled.map((c) => <ScheduledCampaignCard key={c.id} campaign={c} store={store} onChanged={onChanged} />)}
-    </div>
-  );
-
-  if (active.length === 0 && scheduled.length > 0) {
-    return <div style={{ display: 'flex', flexDirection: 'column', gap: space.md, maxWidth: 720 }}>{scheduledList}</div>;
-  }
 
   if (active.length === 0) {
     return (
@@ -1436,7 +1423,6 @@ export function ActiveCampaignsView({
       {active.map((c) => (
         <ActiveCampaignCard key={c.id} campaign={c} queue={queue} isNext={nextUp?.id === c.id} onChanged={onChanged} doneAt={estimate.byCampaign[c.id]} assumesResume={estimate.assumesResume} cut={estimate.cutOff[c.id]} openWorkspace={store ? store.workspace || 'personal' : undefined} />
       ))}
-      {scheduledList}
     </div>
   );
 }
@@ -1966,7 +1952,7 @@ export function HistoryPanel({ campaigns, onChanged, store, onViewProfile, onEdi
   const [showArchived, setShowArchived] = useState(false);
   const [page, setPage] = useState(0);
 
-  // Scheduled campaigns haven't sent anything yet; they wait on the Active tab.
+  // Scheduled campaigns haven't sent anything yet; they wait on the Upcoming tab.
   const campaignsAll = campaigns;
   campaigns = useMemo(() => campaignsAll.filter((c) => c.status !== 'scheduled'), [campaignsAll]);
   const archivedCount = campaigns.filter((c) => c.archived).length;

@@ -138,6 +138,7 @@ import {
   AUTOMATION_RUNS_KEY,
   type Automation, type AutomationRun, type AutomationRuns, type UnreadScanReport,
 } from './automations';
+import { upcomingActions, type UpcomingView, type UpcomingWorkspace } from './upcoming';
 import {
   readWebhooks, subscribersOf, buildPayload, deliver, diffContactEvents,
   writeWebhooks, isValidWebhookUrl, presetHook, buildPresetPayload, buildBatchPresetPayload, contactSummary, TEST_CONTACT,
@@ -2292,6 +2293,32 @@ async function scheduledWorkspaces(): Promise<string[]> {
   return [PERSONAL_WORKSPACE, ...teams];
 }
 
+/** Campaigns → Upcoming: the actions that message on a schedule, in every workspace this computer runs. */
+async function upcomingNow(): Promise<UpcomingView> {
+  const names = new Map((await getCachedWorkspaces()).list.map((w) => [w.id, w.name]));
+  const workspaces: UpcomingWorkspace[] = [];
+  for (const ws of await scheduledWorkspaces()) {
+    const store = await loadStoreIn(ws);
+    const mine = new Set<string>();
+    for (const a of readActions(store)) {
+      if (await teamService.mayRunScheduledAutomations(a, ws)) mine.add(a.id);
+    }
+    workspaces.push({
+      workspace: ws,
+      ...(ws === PERSONAL_WORKSPACE ? {} : { workspaceName: names.get(ws) || 'Team' }),
+      store,
+      isMine: (a) => mine.has(a.id),
+    });
+  }
+  return upcomingActions({
+    workspaces,
+    runs: await getAutomationRuns(),
+    isSender: await canSendFromThisMachine(),
+    campaigns: await loadCampaigns(),
+    now: Date.now(),
+  });
+}
+
 async function runDueAutomations(): Promise<void> {
   try {
     if (!(await isSignedIn())) return;
@@ -4234,6 +4261,10 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
         }
         case 'CANCEL_AUTOMATION': {
           sendResponse(await cancelAutomation());
+          break;
+        }
+        case 'GET_UPCOMING': {
+          sendResponse(await upcomingNow());
           break;
         }
         case 'GET_AUTOMATION_RUNS': {

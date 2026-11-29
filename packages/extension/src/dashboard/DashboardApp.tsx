@@ -12,7 +12,7 @@ import {
   FailedSend, collectUnseenFailures, failureKey,
   noticeAckIn, clearedFailureKeysIn, readLegacyNoticeState, clearLegacyNoticeState,
   writeFailedNoticeAck, writeClearedFailures, type LegacyNoticeState,
-  QueueState, QueueMode, defaultQueueState, activeCampaigns, scheduledCampaigns, queueDepth,
+  QueueState, QueueMode, defaultQueueState, activeCampaigns, queueDepth,
   pendingRecipientIndex, runnableCampaigns, failedRecipients,
 } from '../campaigns';
 import { contactsOrigin, actionSource, resendRoute, readCampaignSource } from '../campaignSource';
@@ -58,6 +58,7 @@ import {
   MessagingPanel, ActiveCampaignsView, HistoryPanel, NotificationsDrawer, holdOf, OnlineDot, QueuePreview, emptyComposerDraft,
   type HistoryFocus, type ComposeSeed, type ComposerDraft,
 } from './Campaigns';
+import { UpcomingPanel, useUpcoming, upcomingCount } from './UpcomingPanel';
 import {
   MachineView, sendBg, ensureSignedIn, downloadText, tsStamp, formatRelativeTime, previewTags, SubNav, ReadStateChip, readPace,
   formatDateTime,
@@ -103,7 +104,7 @@ import { PRODUCT_NAME, PRODUCT_SLUG } from '../product';
 type Route = 'dashboard' | 'contacts' | 'tasks' | 'campaigns' | 'automations' | 'tags' | 'settings';
 
 /** Sub-views inside Campaigns. */
-type CampaignView = 'compose' | 'active' | 'past' | 'templates';
+type CampaignView = 'compose' | 'upcoming' | 'active' | 'past' | 'templates';
 
 /** Sub-views inside Tags & fields. */
 type SchemaView = 'tags' | 'fields';
@@ -320,6 +321,8 @@ export default function DashboardApp() {
   const [storedListWidth, setStoredListWidth] = useLocalPref('contactListWidth', LIST_DEFAULT);
   const [listWidth, setListWidth] = useState(storedListWidth);
   const commitListWidth = useCallback((w: number) => setStoredListWidth(w), [setStoredListWidth]);
+
+  const upcoming = useUpcoming(route === 'campaigns', store);
 
   /** Go to a destination, optionally landing on a specific sub-view. */
   const go = useCallback((next: Route, view?: CampaignView) => {
@@ -2873,8 +2876,9 @@ export default function DashboardApp() {
               onChange={setCampaignView}
               items={[
                 { id: 'compose', label: 'Compose' },
-                // Scheduled campaigns wait on the Active tab, not in Past sends.
-                { id: 'active', label: 'Active', count: (activeCampaigns(campaigns).length + scheduledCampaigns(campaigns).length) || undefined },
+                // Everything set to send later, campaigns and repeating actions alike.
+                { id: 'upcoming', label: 'Upcoming', count: upcomingCount(campaigns, upcoming.view) || undefined },
+                { id: 'active', label: 'Sending', count: activeCampaigns(campaigns).length || undefined },
                 // Archived campaigns are absent from the list by default, so
                 // counting them here would contradict what the tab opens.
                 { id: 'past', label: 'Past sends', count: campaigns.filter((c) => !c.archived && c.status !== 'scheduled').length || undefined },
@@ -2909,6 +2913,20 @@ export default function DashboardApp() {
                 onViewHistory={() => setCampaignView('past')}
                 showQueue={false}
                 updateStore={updateStore}
+              />
+            )}
+
+            {campaignView === 'upcoming' && (
+              <UpcomingPanel
+                campaigns={campaigns}
+                store={store}
+                view={upcoming.view}
+                failed={upcoming.failed}
+                updateStore={updateStore}
+                onChanged={refreshCampaigns}
+                onRefresh={upcoming.refresh}
+                onOpenActions={() => go('automations')}
+                onCompose={() => setCampaignView('compose')}
               />
             )}
 
