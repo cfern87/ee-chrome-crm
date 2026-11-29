@@ -323,6 +323,8 @@ export default function DashboardApp() {
   const commitListWidth = useCallback((w: number) => setStoredListWidth(w), [setStoredListWidth]);
 
   const upcoming = useUpcoming(route === 'campaigns', store);
+  /** An action to open in the Actions editor on arrival. */
+  const [actionToOpen, setActionToOpen] = useState<string | null>(null);
 
   /** Go to a destination, optionally landing on a specific sub-view. */
   const go = useCallback((next: Route, view?: CampaignView) => {
@@ -2800,6 +2802,8 @@ export default function DashboardApp() {
           <AutomationsPanel
             store={store}
             updateStore={updateStore}
+            openId={actionToOpen}
+            onOpened={() => setActionToOpen(null)}
             onOpenTags={() => { setSchemaView('tags'); go('tags'); }}
             onOpenSearch={openTileInContacts}
           />
@@ -2925,7 +2929,7 @@ export default function DashboardApp() {
                 updateStore={updateStore}
                 onChanged={refreshCampaigns}
                 onRefresh={upcoming.refresh}
-                onOpenActions={() => go('automations')}
+                onOpenActions={(id) => { setActionToOpen(id ?? null); go('automations'); }}
                 onCompose={() => setCampaignView('compose')}
               />
             )}

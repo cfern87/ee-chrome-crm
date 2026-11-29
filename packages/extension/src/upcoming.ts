@@ -8,7 +8,8 @@
 // Pure module: no chrome, no DOM.
 
 import type { Store } from './storage';
-import { campaignWorkspace, type Campaign } from './campaigns';
+import type { Campaign } from './campaigns';
+import { lastQueuedAt, lastRunAnywhere } from './actionMessages';
 import {
   DAILY_MINUTES, calendarDate, latestOccurrence, describeSchedule, matchSavedSearch, contactsPassingCondition,
   hasRunnableSource, whyNotRunnable, readActions,
@@ -110,16 +111,6 @@ const sendsMessage = (a: Automation) => !!a.message && (!!a.message.template.tri
 const sendsOnEvents = (a: Automation) =>
   a.tagTriggers.length > 0 || !!a.onMessageSent || !!a.onMessageRead || !!a.onReplied;
 
-/** When this action last queued a message, from the campaigns synced to this computer. */
-function lastQueuedAt(campaigns: Campaign[], workspace: string, id: string): number | undefined {
-  let last: number | undefined;
-  for (const c of campaigns) {
-    if (c.automationId !== id || campaignWorkspace(c) !== workspace) continue;
-    if (last === undefined || c.createdAt > last) last = c.createdAt;
-  }
-  return last;
-}
-
 function row(a: Automation, ws: UpcomingWorkspace, input: UpcomingInput): UpcomingAction {
   const { store } = ws;
   const { now } = input;
@@ -134,9 +125,9 @@ function row(a: Automation, ws: UpcomingWorkspace, input: UpcomingInput): Upcomi
 
   let nextAt: number | null = null;
   if (!paused && !blocker) {
-    // Where it runs, its record is what the scheduler reads. Elsewhere the
-    // newest campaign it queued is the only evidence, and only for my own.
-    const last = here ? input.runs[a.id]?.startedAt : mine ? lastQueuedAt(input.campaigns, ws.workspace, a.id) : undefined;
+    // Where it runs, read what the scheduler reads. Elsewhere the newest
+    // campaign it queued is the only evidence, and only for my own.
+    const last = here ? lastRunAnywhere(input.runs[a.id]?.startedAt, input.campaigns, ws.workspace, a.id) : mine ? lastQueuedAt(input.campaigns, ws.workspace, a.id) : undefined;
     if (here || last !== undefined) nextAt = nextRunAt(a, last, now);
     else if (a.calendar || (a.everyMinutes === DAILY_MINUTES && a.runAtHour !== undefined)) {
       // A date or hour is the same on every computer, so show the next one.

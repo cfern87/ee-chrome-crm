@@ -134,11 +134,12 @@ import { MAX_READ_STATE_WRITES } from './mutations';
 import { e2eeVariantOf } from './threadUrl';
 import {
   readActions, shortTagTrigger, resolveUnread, contactsPassingCondition, messageSentTargets, messageReadHits, repliedHits, matchSavedSearch, planActions, planMessage, messageSkipped, isDue, whyNotRunnable, automationChangesOf,
-  tagTriggerHits, withResolvedMessage,
+  tagTriggerHits, withResolvedMessage, normalizeAutomation,
   AUTOMATION_RUNS_KEY,
   type Automation, type AutomationRun, type AutomationRuns, type UnreadScanReport,
 } from './automations';
 import { upcomingActions, type UpcomingView, type UpcomingWorkspace } from './upcoming';
+import { messageHistory, fairOrder, lastRunAnywhere, type ActionMessagePreview } from './actionMessages';
 import {
   readWebhooks, subscribersOf, buildPayload, deliver, diffContactEvents,
   writeWebhooks, isValidWebhookUrl, presetHook, buildPresetPayload, buildBatchPresetPayload, contactSummary, TEST_CONTACT,
@@ -2127,25 +2128,9 @@ async function applyAutomationActionsInner(
   if (message && message.template.trim()) {
     const after = await loadStoreIn(ws);
     const campaigns = await loadCampaigns();
-    // Messaged before = this machine's record plus every recipient of this
-    // automation's campaigns on any machine — minus anyone whose send ended in
-    // an error (failed, or skipped as unread), who is fair game next run.
-    const before = new Set<string>((await getAutomationMessaged())[automation.id] || []);
-    const errored = new Set<string>();
-    for (const c of campaigns) {
-      if (c.automationId !== automation.id) continue;
-      for (const r of c.recipients) {
-        if (r.status === 'error') errored.add(r.threadId);
-        else before.add(r.threadId);
-      }
-    }
-    for (const c of campaigns) {
-      if (c.automationId !== automation.id) continue;
-      for (const r of c.recipients) if (r.status !== 'error') errored.delete(r.threadId);
-    }
-    for (const id of errored) before.delete(id);
+    const { before, lastMessaged } = messageHistory(automation.id, campaigns, (await getAutomationMessaged())[automation.id], ws);
     const queued = new Set(pendingRecipientIndex(campaigns).keys());
-    const mp = planMessage(message, ids, after, before, queued);
+    const mp = planMessage(message, fairOrder(message, ids, lastMessaged), after, before, queued);
     out.messaged = 0;
     out.messageSkipped = messageSkipped(mp);
     if (mp.recipients.length) {
@@ -2165,7 +2150,7 @@ async function applyAutomationActionsInner(
             criteria: [
               ...(chosenBy?.criteria || []),
               ...(automation.when ? queryLines(automation.when, store, 'Only run if') : []),
-              ...(message.oncePerContact ? ['Skipped anyone this action had already messaged'] : []),
+              ...(message.oncePerContact ? ['Skipped anyone this action had already messaged'] : ['Whoever this action messaged longest ago went first']),
               ...(message.maxPerRun > 0 ? [`At most ${message.maxPerRun} messages per run`] : []),
             ],
             count: mp.recipients.length,
@@ -2293,6 +2278,28 @@ async function scheduledWorkspaces(): Promise<string[]> {
   return [PERSONAL_WORKSPACE, ...teams];
 }
 
+/**
+ * For the action editor: who a run of this (unsaved) action would message right
+ * now, worked out exactly as the run would. Saved-search actions only — the
+ * other sources aren't known until a run.
+ */
+async function previewActionMessage(raw: unknown, ws: string): Promise<ActionMessagePreview | null> {
+  const automation = normalizeAutomation(raw);
+  const message = automation?.message;
+  if (!automation || !message || automation.kind !== 'search' || !automation.savedSearchId) return null;
+  const store = await loadStoreIn(ws);
+  const search = store.savedSearches[automation.savedSearchId];
+  if (!search) return null;
+  const ids = contactsPassingCondition(automation, matchSavedSearch(search, store).map((c) => c.id), store);
+  const campaigns = await loadCampaigns();
+  const { before, lastMessaged } = messageHistory(automation.id, campaigns, (await getAutomationMessaged())[automation.id], ws);
+  const plan = planMessage(message, fairOrder(message, ids, lastMessaged), store, before, new Set(pendingRecipientIndex(campaigns).keys()));
+  return {
+    matching: ids.length, messaged: plan.recipients.length,
+    alreadyMessaged: plan.alreadyMessaged, alreadyQueued: plan.alreadyQueued, noChatLink: plan.noChatLink, overCap: plan.overCap,
+  };
+}
+
 /** Campaigns → Upcoming: the actions that message on a schedule, in every workspace this computer runs. */
 async function upcomingNow(): Promise<UpcomingView> {
   const names = new Map((await getCachedWorkspaces()).list.map((w) => [w.id, w.name]));
@@ -2324,6 +2331,8 @@ async function runDueAutomations(): Promise<void> {
     if (!(await isSignedIn())) return;
     if (!(await canSendFromThisMachine())) return;
     const runs = await getAutomationRuns();
+    // A run on another computer counts: it queued a campaign that synced here.
+    const campaigns = await loadCampaigns();
     const now = Date.now();
     // In a team workspace each job runs on one member's computer only (its
     // "Runs on" choice; the owner's by default).
@@ -2331,7 +2340,7 @@ async function runDueAutomations(): Promise<void> {
     for (const ws of await scheduledWorkspaces()) {
       const store = await loadStoreIn(ws);
       for (const a of readActions(store)) {
-        if (!isDue(a, runs[a.id]?.startedAt, now) || whyNotRunnable(a, store)) continue;
+        if (!isDue(a, lastRunAnywhere(runs[a.id]?.startedAt, campaigns, ws, a.id), now) || whyNotRunnable(a, store)) continue;
         if (await teamService.mayRunScheduledAutomations(a, ws)) due.push({ a, ws });
       }
     }
@@ -4261,6 +4270,10 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
         }
         case 'CANCEL_AUTOMATION': {
           sendResponse(await cancelAutomation());
+          break;
+        }
+        case 'PREVIEW_ACTION_MESSAGE': {
+          sendResponse(await previewActionMessage(request.payload?.automation, await requestWorkspace(request)));
           break;
         }
         case 'GET_UPCOMING': {

@@ -21,6 +21,7 @@ import {
   type Automation, type AutomationRuns, type AutomationRun, type AutomationMessage, type TagTrigger, type CalendarRule, type MonthDay,
 } from '../automations';
 import { isDestructive } from '../presets';
+import { repeatTooOften, type ActionMessagePreview } from '../actionMessages';
 import { savedSearchPart } from '../campaignSource';
 import type { CampaignSourcePart } from '../campaigns';
 import {
@@ -68,12 +69,16 @@ function isRisky(a: Automation): boolean {
   return sends || isDestructive({ id: a.id, label: '', order: 0, createdAt: 0, steps: a.steps });
 }
 
-export function AutomationsPanel({ store, updateStore, onOpenTags, onOpenSearch }: {
+export function AutomationsPanel({ store, updateStore, onOpenTags, onOpenSearch, openId, onOpened }: {
   store: Store;
   updateStore: (s: Store) => Promise<SaveResult>;
   onOpenTags: () => void;
   /** Show a saved search's contacts in the contact list. */
   onOpenSearch: (search: SavedSearch) => void;
+  /** Open this action's editor on arrival (Campaigns → Upcoming's "Edit in Actions"). */
+  openId?: string | null;
+  /** The editor for `openId` is open (or it no longer exists). */
+  onOpened?: () => void;
 }) {
   const actions = readActions(store);
   const team = useTeamRunCtx();
@@ -116,6 +121,20 @@ export function AutomationsPanel({ store, updateStore, onOpenTags, onOpenSearch 
     try { chrome.storage.onChanged.addListener(onChanged); } catch { /* no chrome.storage (tests) */ }
     return () => { try { chrome.storage.onChanged.removeListener(onChanged); } catch { /* ditto */ } };
   }, [refreshRuns]);
+
+  // Arriving to edit one action: open its editor and bring it into view.
+  const editorRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!openId) return;
+    if (actions.some((a) => a.id === openId)) {
+      setDraftNew(null);
+      setEditingId(openId);
+    }
+    onOpened?.();
+  }, [openId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (editingId) editorRef.current?.scrollIntoView?.({ block: 'start' });
+  }, [editingId]);
 
   const persist = async (next: Automation[]) => {
     await updateStore({ ...store, settings: writeActions(store.settings, next) });
@@ -248,16 +267,17 @@ export function AutomationsPanel({ store, updateStore, onOpenTags, onOpenSearch 
 
       {actions.map((a, i) => (
         editingId === a.id ? (
-          <ActionEditor
-            key={a.id}
-            initial={a}
-            store={store}
-            team={team}
-            onSave={save}
-            onCancel={() => setEditingId(null)}
-            onOpenTags={onOpenTags}
-            onOpenSearch={onOpenSearch}
-          />
+          <div key={a.id} ref={editorRef}>
+            <ActionEditor
+              initial={a}
+              store={store}
+              team={team}
+              onSave={save}
+              onCancel={() => setEditingId(null)}
+              onOpenTags={onOpenTags}
+              onOpenSearch={onOpenSearch}
+            />
+          </div>
         ) : (
           <div key={a.id} ref={(el) => { cardRefs.current[a.id] = el; }}>
             <ActionCard
@@ -693,7 +713,8 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
     setDraft((d) => (d.calendar ? { ...d, calendar: patch(d.calendar) } : d));
   const setOn = (on: MonthDay) => setCalendar((c) => ({ ...c, on }));
   const name = draft.name.trim() || draft.button?.label.trim() || '';
-  const blocked = whyNotRunnable(draft, store);
+  const blocked = whyNotRunnable(draft, store) ?? repeatTooOften(draft);
+  const preview = useMessagePreview(draft, store);
   const badSendAs = !!draft.message && sendAsInvalid({ sendAs: draft.message.sendAs, sendAsPageId: draft.message.sendAsPageId });
   const canSave = !!name && !blocked && !badSendAs;
 
@@ -783,12 +804,19 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
                 />
                 <Text size="small" weight="semibold">When it runs by itself or from this page</Text>
                 <Stack direction="row" gap="md" wrap align="center">
-                  <Toggle
-                    labelFirst={false}
-                    label="Message each contact only once"
-                    checked={draft.message.oncePerContact}
-                    onChange={(e) => setMessage({ oncePerContact: e.target.checked })}
-                  />
+                  <FormField label="Who gets it each run">
+                    {(fp) => (
+                      <Select
+                        {...fp}
+                        value={draft.message!.oncePerContact ? 'new' : 'every'}
+                        onChange={(e) => setMessage({ oncePerContact: e.target.value === 'new' })}
+                        style={{ width: 320 }}
+                      >
+                        <option value="new">Only people this action hasn’t messaged yet</option>
+                        <option value="every">Everyone who matches, every run</option>
+                      </Select>
+                    )}
+                  </FormField>
                   <FormField label="At most, per run">
                     {(fp) => (
                       <Select {...fp} value={String(draft.message!.maxPerRun)} onChange={(e) => setMessage({ maxPerRun: Number(e.target.value) })} style={{ width: 160 }}>
@@ -797,6 +825,15 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
                     )}
                   </FormField>
                 </Stack>
+                {draft.message.oncePerContact ? (
+                  <Text size="small" tone="muted">People who start matching later get it on a later run, once.</Text>
+                ) : (
+                  <Text size="small" tone="muted">
+                    The same people get it again on every run, so run it once a day or less often. When more match than
+                    the limit, whoever this action messaged longest ago goes first.
+                  </Text>
+                )}
+                {preview && <MessagePreviewLine preview={preview} cap={draft.message.maxPerRun} />}
                 <Text size="small" tone="muted">
                   A button press messages exactly who it was pressed for, after a confirming second click. Runs from a
                   schedule, a tag, a webhook or this page follow the two limits above. Anyone already waiting in a
@@ -1243,6 +1280,42 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
         </Stack>
       </form>
     </Card>
+  );
+}
+
+/**
+ * Who a run of the action as it stands in the editor would message right now,
+ * worked out by the background exactly as a run would. Saved-search actions
+ * with a message only.
+ */
+function useMessagePreview(draft: Automation, store: Store): ActionMessagePreview | null {
+  const [preview, setPreview] = useState<ActionMessagePreview | null>(null);
+  const applies = !!draft.message && draft.kind === 'search' && !!draft.savedSearchId;
+  const key = applies ? JSON.stringify([draft.id, draft.savedSearchId, draft.when, draft.message!.oncePerContact, draft.message!.maxPerRun]) : '';
+  useEffect(() => {
+    if (!key) { setPreview(null); return; }
+    let live = true;
+    const timer = setTimeout(() => {
+      void sendBg<ActionMessagePreview | null>({ type: 'PREVIEW_ACTION_MESSAGE', payload: { automation: draft, workspace: store.workspace || 'personal' } })
+        .then((res) => { if (live) setPreview(res && typeof res.messaged === 'number' ? res : null); });
+    }, 300);
+    return () => { live = false; clearTimeout(timer); };
+  }, [key, store]); // eslint-disable-line react-hooks/exhaustive-deps
+  return preview;
+}
+
+function MessagePreviewLine({ preview: p, cap }: { preview: ActionMessagePreview; cap: number }) {
+  const skipped = [
+    p.alreadyMessaged ? `${p.alreadyMessaged} already messaged` : '',
+    p.alreadyQueued ? `${p.alreadyQueued} already waiting to be sent` : '',
+    p.noChatLink ? `${p.noChatLink} without a chat link` : '',
+  ].filter(Boolean);
+  return (
+    <Text size="small" role="status">
+      <strong>{p.matching}</strong> match now · a run now would message <strong>{p.messaged}</strong>
+      {p.overCap > 0 && <> · {p.overCap} more wait for later runs (limit {cap})</>}
+      {skipped.length > 0 && <> · skipped: {skipped.join(', ')}</>}
+    </Text>
   );
 }
 

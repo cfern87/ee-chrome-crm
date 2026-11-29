@@ -105,7 +105,8 @@ export function UpcomingPanel({ campaigns, store, view, failed, updateStore, onC
   onChanged: () => void;
   /** An action changed. */
   onRefresh: () => void;
-  onOpenActions: () => void;
+  /** With an id: open that action's editor. */
+  onOpenActions: (id?: string) => void;
   onCompose: () => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -138,7 +139,7 @@ export function UpcomingPanel({ campaigns, store, view, failed, updateStore, onC
           openWorkspace={openWorkspace}
           busy={busy}
           onToggle={() => void toggle(row)}
-          onEdit={onOpenActions}
+          onEdit={() => onOpenActions(row.id)}
         />
       ),
     })),
@@ -167,7 +168,7 @@ export function UpcomingPanel({ campaigns, store, view, failed, updateStore, onC
         <Text size="small" tone="muted">
           {eventSenders === 1 ? '1 action also sends' : `${eventSenders} actions also send`} messages when something
           happens to a contact, so there is no set time to list.{' '}
-          <Button size="sm" variant="link" onClick={onOpenActions}>Open Actions</Button>
+          <Button size="sm" variant="link" onClick={() => onOpenActions()}>Open Actions</Button>
         </Text>
       )}
     </div>
