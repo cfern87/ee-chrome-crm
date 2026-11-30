@@ -469,10 +469,13 @@ export default function DashboardApp() {
   // tab does, and is cleared when a campaign starts. See ComposerDraft.
   const [composerDraft, setComposerDraft] = useState<ComposerDraft | null>(null);
 
+  /** The background couldn't save the send queue (campaigns.lastHistoryWriteError). */
+  const [queueSaveError, setQueueSaveError] = useState<string | null>(null);
   const refreshCampaigns = useCallback(async () => {
-    const res = await sendBg<{ campaigns: Campaign[]; queue?: QueueState }>({ type: 'GET_CAMPAIGNS' });
+    const res = await sendBg<{ campaigns: Campaign[]; queue?: QueueState; saveError?: string | null }>({ type: 'GET_CAMPAIGNS' });
     if (res?.campaigns) setCampaigns(res.campaigns);
     if (res?.queue) setQueue(res.queue);
+    if (res) setQueueSaveError(res.saveError || null);
   }, []);
 
   useEffect(() => {
@@ -2922,6 +2925,7 @@ export default function DashboardApp() {
             you to "compose one in the Messaging tab". */}
         {route === 'campaigns' && (
           <Stack gap="lg">
+            {queueSaveError && <Banner tone="danger" live>{queueSaveError}</Banner>}
             <SubNav<CampaignView>
               label="Campaign views"
               current={campaignView}

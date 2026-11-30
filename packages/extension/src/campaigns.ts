@@ -693,10 +693,17 @@ export function historyItemKey(c: Pick<Campaign, 'id' | 'automationId' | 'worksp
  * live copy would merge it straight back in and it would send. An entry is as
  * recent as its latest finished run.
  *
- * Deterministic, so every machine drops the same campaigns and ageing out of
- * history doesn't become a source of cross-machine churn.
+ * Then a size budget: finished campaigns go, oldest first, until the list fits
+ * in `budget` bytes. Chrome gives the extension 10 MB in all, shared with the
+ * contacts, and a few large actions' runs can fill it within weeks. Sizes can
+ * differ a little between machines (logs), so this part can drop a campaign on
+ * one machine first; the synced record of aged-out campaigns then drops it on
+ * the others.
+ *
+ * Otherwise deterministic, so every machine drops the same campaigns and
+ * ageing out of history doesn't become a source of cross-machine churn.
  */
-function trimCampaigns(campaigns: Campaign[]): { kept: Campaign[]; aged: TrimmedCampaigns } {
+function trimCampaigns(campaigns: Campaign[], budget = HISTORY_BYTES_BUDGET): { kept: Campaign[]; aged: TrimmedCampaigns } {
   const latestFirst = (a: Campaign, b: Campaign) => endedAt(b) - endedAt(a) || newestFirst(a, b);
   const items = new Map<string, Campaign[]>();
   for (const c of campaigns) {
@@ -717,6 +724,16 @@ function trimCampaigns(campaigns: Campaign[]): { kept: Campaign[]; aged: Trimmed
   for (const head of heads.slice(MAX_CAMPAIGNS)) {
     for (const c of items.get(historyItemKey(head))!) dropped.add(c);
   }
+  let bytes = 0;
+  for (const c of campaigns) if (!dropped.has(c)) bytes += JSON.stringify(c).length;
+  if (bytes > budget) {
+    const finished = [...items.values()].flat().filter((c) => !dropped.has(c)).sort(latestFirst);
+    while (bytes > budget && finished.length) {
+      const oldest = finished.pop()!;
+      dropped.add(oldest);
+      bytes -= JSON.stringify(oldest).length;
+    }
+  }
   return {
     kept: campaigns.filter((c) => !dropped.has(c)).sort(newestFirst),
     aged: Object.fromEntries([...dropped].map((c) => [c.id, endedAt(c)])),
@@ -725,6 +742,80 @@ function trimCampaigns(campaigns: Campaign[]): { kept: Campaign[]; aged: Trimmed
 
 function endedAt(c: Campaign): number {
   return c.completedAt ?? c.createdAt;
+}
+
+/** How much of the extension's storage history may use, in bytes. */
+export const HISTORY_BYTES_BUDGET = 3 * 1024 * 1024;
+/** What a write that hit the storage limit retries with. */
+const EMERGENCY_BYTES_BUDGET = 1024 * 1024;
+
+/** How long a finished campaign keeps the logs of its clean sends, for looking into a send just after. */
+export const CLEAN_LOG_KEEP_MS = 3 * 24 * 60 * 60 * 1000;
+
+/**
+ * A campaign finished over CLEAN_LOG_KEEP_MS ago, without the diagnostic log
+ * of sends that went through cleanly. That log is about three quarters of a
+ * sent recipient's size; failures keep theirs. The Drive copy already leaves
+ * it out (queueSync.stripForUpload).
+ */
+export function slimFinished(c: Campaign, now = Date.now()): Campaign {
+  if (c.status !== 'completed' && c.status !== 'cancelled') return c;
+  if (now - endedAt(c) < CLEAN_LOG_KEEP_MS) return c;
+  if (!c.recipients.some((r) => r.status === 'sent' && r.log)) return c;
+  return {
+    ...c,
+    recipients: c.recipients.map((r) => {
+      if (r.status !== 'sent' || !r.log) return r;
+      const { log: _dropped, ...rest } = r;
+      return rest;
+    }),
+  };
+}
+
+/** For the emergency retry: no diagnostic logs on finished campaigns at all. */
+function bareFinished(c: Campaign): Campaign {
+  if (c.status !== 'completed' && c.status !== 'cancelled') return c;
+  return { ...c, recipients: c.recipients.map(({ log: _l, ...r }) => r) };
+}
+
+// ---- writes that can fail ----
+//
+// chrome.storage.local refuses a write past the extension's quota, and the
+// list used to be written fire-and-forget. A refused write then lost a
+// recipient's 'sending' claim — the send went ahead, its 'sent' was lost too,
+// and the next tick messaged them again. The list's writes now fail loudly:
+// a refused write is retried once with a much smaller history, and if that is
+// refused too it throws, so the sender stops before the next send.
+
+let historyWriteError: string | null = null;
+
+/** Why the last write of the campaign list was refused, or null once one succeeds. */
+export function lastHistoryWriteError(): string | null {
+  return historyWriteError;
+}
+
+function localSetChecked(key: string, value: unknown): Promise<string | null> {
+  return new Promise((resolve) => {
+    try {
+      chrome.storage.local.set({ [key]: value }, () => resolve(chrome.runtime.lastError?.message || null));
+    } catch (e) {
+      resolve(String((e as Error)?.message || e));
+    }
+  });
+}
+
+async function writeList(campaigns: Campaign[], incoming: TrimmedCampaigns = {}): Promise<void> {
+  const list = await trimForWrite(campaigns, incoming);
+  let error = await localSetChecked(CAMPAIGNS_KEY, list);
+  if (error) {
+    console.warn('[CRM] campaign list write refused — retrying with less history:', error);
+    error = await localSetChecked(CAMPAIGNS_KEY, await trimForWrite(list.map(bareFinished), {}, EMERGENCY_BYTES_BUDGET));
+  }
+  if (error) {
+    historyWriteError = `Chrome refused to save the send queue (${error}). The extension’s storage is probably full. Nothing more is sent until it saves again.`;
+    throw new Error(historyWriteError);
+  }
+  historyWriteError = null;
 }
 
 // ---- the record of aged-out campaigns ----
@@ -759,10 +850,10 @@ export async function loadTrimmed(): Promise<TrimmedCampaigns> {
 // aged out (a caller may be holding a list loaded before a sync dropped them),
 // trim, and remember what went. The record is written before the caller writes
 // the list, so a worker killed in between can't lose it.
-async function trimForWrite(campaigns: Campaign[], incoming: TrimmedCampaigns = {}): Promise<Campaign[]> {
+async function trimForWrite(campaigns: Campaign[], incoming: TrimmedCampaigns = {}, budget = HISTORY_BYTES_BUDGET): Promise<Campaign[]> {
   const stored = await loadTrimmed();
   const known = mergeTrimmed(stored, incoming);
-  const { kept, aged } = trimCampaigns(campaigns.filter((c) => !(c.id in known)));
+  const { kept, aged } = trimCampaigns(campaigns.filter((c) => !(c.id in known)).map((c) => slimFinished(c)), budget);
   const next = mergeTrimmed(known, aged);
   if (JSON.stringify(next) !== JSON.stringify(stored)) await localSet(CAMPAIGNS_TRIMMED_KEY, next);
   return kept;
@@ -772,14 +863,13 @@ async function trimForWrite(campaigns: Campaign[], incoming: TrimmedCampaigns = 
 // diagnostic log so history can't grow without limit.
 export async function saveCampaigns(campaigns: Campaign[]): Promise<void> {
   const previous = await loadCampaigns();
-  const trimmed = (await trimForWrite(stampCampaigns(previous, campaigns)))
-    .map((c) => ({
-      ...c,
-      recipients: c.recipients.map((r) =>
-        r.log && r.log.length > MAX_LOG_LINES ? { ...r, log: capLog(r.log) } : r
-      ),
-    }));
-  await localSet(CAMPAIGNS_KEY, trimmed);
+  const capped = stampCampaigns(previous, campaigns).map((c) => ({
+    ...c,
+    recipients: c.recipients.map((r) =>
+      r.log && r.log.length > MAX_LOG_LINES ? { ...r, log: capLog(r.log) } : r
+    ),
+  }));
+  await writeList(capped);
   await markDirty();
 }
 
@@ -790,7 +880,7 @@ export async function saveCampaigns(campaigns: Campaign[]): Promise<void> {
  * another machine as if this one had just edited it.
  */
 export async function replaceCampaigns(campaigns: Campaign[], trimmed?: TrimmedCampaigns): Promise<void> {
-  await localSet(CAMPAIGNS_KEY, await trimForWrite(campaigns, trimmed));
+  await writeList(campaigns, trimmed);
 }
 
 export async function upsertCampaign(campaign: Campaign): Promise<void> {

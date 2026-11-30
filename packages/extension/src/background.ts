@@ -97,6 +97,7 @@ import {
   activateScheduled,
   type CampaignConfig,
   type CampaignSourcePart,
+  lastHistoryWriteError,
 } from './campaigns';
 import { readPace, paceToConfig, effectivePace } from './pace';
 import { audiencePart, narrowView, queryLines, readCampaignSource, savedSearchPart } from './campaignSource';
@@ -3993,7 +3994,7 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
         case 'GET_CAMPAIGNS': {
           // The queue rides along: the dashboard polls this on a timer and
           // needs both to render the queue header and the per-campaign cards.
-          sendResponse({ campaigns: await loadCampaigns(), queue: await loadQueue() });
+          sendResponse({ campaigns: await loadCampaigns(), queue: await loadQueue(), saveError: lastHistoryWriteError() });
           break;
         }
         case 'GET_QUEUE': {

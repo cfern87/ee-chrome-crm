@@ -51,6 +51,8 @@ export interface Harness {
   onRead(key: string, fn: () => void | Promise<void>, nth?: number): void;
   /** Run fn right after the next write of `key`, before the writer continues (once). */
   onWrite(key: string, fn: () => void | Promise<void>): void;
+  /** Writes of these keys are refused as over quota (chrome.runtime.lastError set, nothing stored). */
+  refuse: Set<string>;
   personal(): Store;
   team(id?: string): Store;
   switchTo(ws: string): Promise<void>;
@@ -118,6 +120,7 @@ export async function bootBackground(seed: Seed = {}): Promise<Harness> {
   const onAlarm: Listener[] = [];
   const readHooks: { key: string; fn: () => void | Promise<void>; nth: number }[] = [];
   const writeHooks: { key: string; fn: () => void | Promise<void> }[] = [];
+  const refuse = new Set<string>();
   const webhooks: WebhookCall[] = [];
   const rpcs: string[] = [];
   const server: Record<string, TeamDoc> = {};
@@ -161,6 +164,12 @@ export async function bootBackground(seed: Seed = {}): Promise<Harness> {
       cb(out);
     },
     set(items: Record<string, unknown>, cb?: () => void) {
+      if (Object.keys(items).some((k) => refuse.has(k))) {
+        const rt = (globalThis as any).chrome.runtime;
+        rt.lastError = { message: 'QUOTA_BYTES quota exceeded' };
+        try { cb?.(); } finally { rt.lastError = undefined; }
+        return;
+      }
       const changes: Record<string, { newValue?: unknown }> = {};
       for (const [k, v] of Object.entries(items)) { mem[k] = clone(v); changes[k] = { newValue: clone(v) }; }
       fire(changes);
@@ -363,6 +372,7 @@ export async function bootBackground(seed: Seed = {}): Promise<Harness> {
     content,
     onRead: (key, fn, nth = 1) => { readHooks.push({ key, fn, nth }); },
     onWrite: (key, fn) => { writeHooks.push({ key, fn }); },
+    refuse,
     personal: () => clone(mem[PERSONAL_KEY]) as Store,
     team: (id = 'acme') => clone(mem[teamKey(id)]) as Store,
     switchTo: async (ws) => { await storage.switchWorkspace(ws); },
