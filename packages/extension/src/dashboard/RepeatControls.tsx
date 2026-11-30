@@ -57,18 +57,50 @@ export function RepeatControls({ value, onChange, hasMessage }: {
             {MONTH_NAMES.map((m, i) => <option key={m} value={i}>{m}</option>)}
           </select>
         ))}
-        {cal && cal.every !== 'week' && field('Day', (
+        {/* The same choices as the Actions editor: a date, or "the first Monday". */}
+        {cal && cal.every !== 'week' && field('Falls on', (
+          <select
+            aria-label="Falls on"
+            value={cal.on.kind}
+            onChange={(e) => setCal({ ...cal, on: e.target.value === 'weekday' ? { kind: 'weekday', nth: 1, weekday: 1 } : { kind: 'day', day: 1 } })}
+            style={selectStyle}
+          >
+            <option value="day">A date</option>
+            <option value="weekday">A weekday, e.g. the first Monday</option>
+          </select>
+        ))}
+        {cal && cal.every !== 'week' && cal.on.kind === 'day' && field('Day', (
           <select
             aria-label="Day of the month"
-            value={cal.on.kind === 'day' ? cal.on.day : ''}
+            value={cal.on.day}
             onChange={(e) => setCal({ ...cal, on: { kind: 'day', day: Number(e.target.value) } })}
             style={selectStyle}
           >
-            {cal.on.kind !== 'day' && <option value="">As set in Actions</option>}
             {Array.from({ length: 31 }, (_, i) => i + 1).map((n) => <option key={n} value={n}>{ordinal(n)}</option>)}
             <option value={-1}>Last day</option>
           </select>
         ))}
+        {cal && cal.every !== 'week' && cal.on.kind === 'weekday' && (() => {
+          const on = cal.on;
+          return (
+            <>
+              {field('Which', (
+                <select aria-label="Which" value={on.nth} onChange={(e) => setCal({ ...cal, on: { ...on, nth: Number(e.target.value) } })} style={selectStyle}>
+                  <option value={1}>First</option>
+                  <option value={2}>Second</option>
+                  <option value={3}>Third</option>
+                  <option value={4}>Fourth</option>
+                  <option value={-1}>Last</option>
+                </select>
+              ))}
+              {field('Weekday', (
+                <select aria-label="Weekday of the month" value={on.weekday} onChange={(e) => setCal({ ...cal, on: { ...on, weekday: Number(e.target.value) } })} style={selectStyle}>
+                  {[1, 2, 3, 4, 5, 6, 0].map((w) => <option key={w} value={w}>{WEEKDAY_NAMES[w]}</option>)}
+                </select>
+              ))}
+            </>
+          );
+        })()}
         {timed && field('At about', (
           <select
             aria-label="At about"

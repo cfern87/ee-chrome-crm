@@ -132,6 +132,20 @@ describe('Compose: Repeating', () => {
     expect(el.textContent).toContain('it runs on your computer and sends from your Facebook');
   });
 
+  it('offers "the first Monday" for monthly repeats, as the Actions editor does', async () => {
+    const { el, saved } = setup({ template: 'Hi', audienceSearchId: 's1', startMode: 'repeat', repeat: { everyMinutes: MONTHLY_MINUTES, calendar: { every: 'month', on: { kind: 'day', day: 1 } }, oncePerContact: true, maxPerRun: 25 } });
+    const pick = (label: string, value: string) => act(() => {
+      const s = el.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(s, value);
+      s.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    pick('Falls on', 'weekday');
+    pick('Which', '-1');
+    pick('Weekday of the month', '5');
+    await act(async () => { button(el, /^Save repeating action/)!.click(); });
+    expect(readActions(saved.at(-1)!)[0]?.calendar).toEqual({ every: 'month', on: { kind: 'weekday', nth: -1, weekday: 5 } });
+  });
+
   it('refuses "everyone, every run" more often than daily', async () => {
     const { el, saved } = setup({
       template: 'Hi', audienceSearchId: 's1', startMode: 'repeat',
