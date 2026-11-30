@@ -7,7 +7,7 @@
 
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { color, radius } from '../ui/primitives';
-import { useLocalPref } from '../ui/prefs';
+import { useSyncedPref } from '../ui/prefs';
 import { bucketTags, showsGroupLabels } from '../tagGrouping';
 import type { Tag, TagGroup, CustomFieldDef } from '../storage';
 import {
@@ -56,8 +56,7 @@ function QueryDndRoot({ query, onChange, children }: {
 /**
  * Whether the tag pickers inside a search filter are split by tag group.
  *
- * Per-machine (localStorage, like every other reading preference — see
- * ui/prefs.ts), and OFF by default, which is the opposite of the contact
+ * A saved preference (ui/prefs.ts), OFF by default, which is the opposite of the contact
  * list's tag filter. That filter is a standing view you set once; a search
  * condition is a picker you open, choose from, and close, and in that moment a
  * heading per group is a row of chrome between you and the chip you came for.
@@ -68,7 +67,7 @@ function QueryDndRoot({ query, onChange, children }: {
 export const SEARCH_TAGS_GROUPED_KEY = 'searchTagsGrouped';
 
 export function useSearchTagGrouping(): [boolean, () => void] {
-  const [grouped, setGrouped] = useLocalPref(SEARCH_TAGS_GROUPED_KEY, false);
+  const [grouped, setGrouped] = useSyncedPref<boolean>(SEARCH_TAGS_GROUPED_KEY, false);
   return [grouped, () => setGrouped((v) => !v)];
 }
 

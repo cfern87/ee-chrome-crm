@@ -2,9 +2,8 @@
 // pause — shared by the dashboard (Settings, the composer, finish estimates)
 // and the background, which reads it live before scheduling every send.
 //
-// Stored in the CRM store (not localStorage) because unlike a pane width this
-// genuinely should follow you between machines — Facebook rate-limits the
-// account, not the browser.
+// Stored in the CRM store, so it follows you between computers — Facebook
+// rate-limits the account, not the browser.
 
 import type { Store } from './storage';
 import { DEFAULTS, type Campaign, type CampaignConfig } from './campaigns';

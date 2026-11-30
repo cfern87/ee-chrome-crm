@@ -47,7 +47,7 @@ import { readActions, readActionButtons } from '../automations';
 import { newTask, nextDueAt, countOpenTasks } from '../tasks';
 import { TasksPanel, type TaskHandlers } from './TasksPanel';
 import { Resizer } from '../ui/SplitPane';
-import { useLocalPref } from '../ui/prefs';
+import { useSyncedPref } from '../ui/prefs';
 import { tint, onColor } from '../ui/contrast';
 import {
   stepsFor, describePreset, isDestructive, needsConfirm, campaignSendsFor, webhookSendsFor,
@@ -124,9 +124,8 @@ const LIST_DEFAULT = 340;
 // how I always want to send". It's a standing preference, so it belongs in
 // Settings; the composer still overrides it per campaign.
 //
-// Stored in the CRM store (not localStorage) because unlike a pane width this
-// genuinely should follow you between machines — Facebook rate-limits the
-// account, not the browser.
+// Stored in the CRM store, so it follows you between computers — Facebook
+// rate-limits the account, not the browser.
 
 /** Pace in the units the UI uses: minutes, and a message count. */
 
@@ -305,21 +304,23 @@ export default function DashboardApp() {
   const [route, setRoute] = useState<Route>('contacts');
   const [campaignView, setCampaignView] = useState<CampaignView>('compose');
   const [schemaView, setSchemaView] = useState<SchemaView>('tags');
-  const [railCollapsed, setRailCollapsed] = useLocalPref('railCollapsed', false);
+  const [railCollapsed, setRailCollapsed] = useSyncedPref<boolean>('railCollapsed', false);
   // Whether tag lists in the Contacts workspace are split under their group
   // headings. Held here rather than inside either component so the tag filter
   // and the contact detail can't end up showing the same tags two ways.
-  const [tagsGrouped, setTagsGrouped] = useLocalPref('tagsGrouped', true);
+  const [tagsGrouped, setTagsGrouped] = useSyncedPref<boolean>('tagsGrouped', true);
   const [drawerOpen, setDrawerOpen] = useState(false);
   // Only reachable when a session expires while this tab sits open, which is
   // exactly when a browser alert is least helpful.
   const [exportError, setExportError] = useState<string | null>(null);
 
   // Contact list column width. Held in React state during a drag (so it tracks
-  // the pointer) and written to the per-machine preference only on release —
+  // the pointer) and written to the saved preference only on release —
   // persisting every pointermove would be dozens of writes per drag.
-  const [storedListWidth, setStoredListWidth] = useLocalPref('contactListWidth', LIST_DEFAULT);
+  const [storedListWidth, setStoredListWidth] = useSyncedPref<number>('contactListWidth', LIST_DEFAULT);
   const [listWidth, setListWidth] = useState(storedListWidth);
+  // The saved width can arrive after the first paint, or from another computer.
+  useEffect(() => { setListWidth(storedListWidth); }, [storedListWidth]);
   const commitListWidth = useCallback((w: number) => setStoredListWidth(w), [setStoredListWidth]);
 
   const upcoming = useUpcoming(route === 'campaigns', store);
@@ -372,7 +373,7 @@ export default function DashboardApp() {
   // Houston" and "anyone tagged Warm Lead OR Referral" are both ordinary
   // questions, and answering either used to mean building an advanced query.
   const [filterTags, setFilterTags] = useState<string[]>([]);
-  const [filterTagMode, setFilterTagMode] = useLocalPref<TagFilterMode>('tagFilterMode', 'all');
+  const [filterTagMode, setFilterTagMode] = useSyncedPref<TagFilterMode>('tagFilterMode', 'all');
   const [archiveScope, setArchiveScope] = useState<ArchiveScope>('active');
   const [dateFilter, setDateFilter] = useState<DateFilter>('all');
 
@@ -423,9 +424,8 @@ export default function DashboardApp() {
 
   // Pagination of the contact list. `pageSize === 0` means "show everything".
   const [page, setPage] = useState(0);
-  // Remembered per machine: how many contacts fit on screen is a property of
-  // the screen, so re-picking it every visit is pure friction.
-  const [pageSize, setPageSize] = useLocalPref('contactsPageSize', 50);
+  // Remembered: re-picking it every visit is pure friction.
+  const [pageSize, setPageSize] = useSyncedPref<number>('contactsPageSize', 50);
 
   const [syncUsage, setSyncUsage] = useState<SyncUsage | null>(null);
 

@@ -45,7 +45,7 @@ import { RATIO_TILE_COLLECTION } from './ratioTiles';
 import { TEMPLATE_COLLECTION } from './templates';
 import { DAILY_REPORT_KEY, DAILY_REPORT_LOG_KEY } from './dailyReport';
 import { PINNED_CONTACTS_KEY } from './storage';
-import { SAVED_SEARCH_SORT_KEY } from './savedSearchSort';
+import { IGNORED_DUPLICATE_COLLECTION, isUiPrefKey } from './uiPrefs';
 
 /** The `settings` bag. Untyped by design — it holds every feature's keys. */
 export type SettingsBag = Record<string, unknown>;
@@ -101,7 +101,7 @@ export interface SettingsCollection<T> {
 function collections(): SettingsCollection<never>[] {
   return [
     PRESET_COLLECTION, WEBHOOK_COLLECTION, CLEARED_FAILURES_COLLECTION, AUTOMATION_COLLECTION, RATIO_TILE_COLLECTION,
-    TEMPLATE_COLLECTION,
+    TEMPLATE_COLLECTION, IGNORED_DUPLICATE_COLLECTION,
   ] as unknown as SettingsCollection<never>[];
 }
 
@@ -129,7 +129,7 @@ function monotonicKeys(): string[] {
  * (an order nobody arranged) is right. Resolved at call time, as above.
  */
 function stampedKeys(): string[] {
-  return [DASHBOARD_TILE_ORDER_KEY, DAILY_REPORT_KEY, DAILY_REPORT_LOG_KEY, SAVED_SEARCH_SORT_KEY];
+  return [DASHBOARD_TILE_ORDER_KEY, DAILY_REPORT_KEY, DAILY_REPORT_LOG_KEY];
 }
 
 /**
@@ -170,7 +170,9 @@ function stampOf(v: unknown): number | undefined {
 }
 
 function overlayStamped(out: SettingsBag, a: SettingsBag | undefined, b: SettingsBag | undefined): SettingsBag {
-  for (const key of stampedKeys()) {
+  // Plus every UI preference (uiPrefs.ts), whose keys aren't known in advance.
+  const uiKeys = Object.keys({ ...a, ...b }).filter(isUiPrefKey);
+  for (const key of [...stampedKeys(), ...uiKeys]) {
     const sa = stampOf(a?.[key]);
     const sb = stampOf(b?.[key]);
     if (sa === undefined && sb === undefined) continue;

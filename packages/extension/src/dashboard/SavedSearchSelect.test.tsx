@@ -5,8 +5,9 @@ import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { emptyQuery, type SavedSearch } from '../search';
 import { PinnedSearchChips } from './SearchBuilder';
-import { SavedSearchSelect, orderSavedSearches, resetSavedSearchSort } from './SavedSearchSelect';
+import { SavedSearchSelect, orderSavedSearches } from './SavedSearchSelect';
 import { EMPTY_STORE, STORAGE_KEY } from '../storage';
+import { resetSyncedPrefs } from '../ui/prefs';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -29,7 +30,7 @@ let sent: any[];
 let changeListeners: Array<(changes: any, area: string) => void>;
 
 const personalWith = (sort?: { mode: string; at: number }) =>
-  ({ ...EMPTY_STORE, savedSearches: searches, settings: sort ? { savedSearchSort: sort } : {} });
+  ({ ...EMPTY_STORE, savedSearches: searches, settings: sort ? { 'ui:savedSearchSort': { value: sort.mode, at: sort.at } } : {} });
 /** Personal rewritten on this computer, as a sync from another one does. */
 const arrive = (sort: { mode: string; at: number }) => act(() => {
   local[STORAGE_KEY] = personalWith(sort);
@@ -37,7 +38,8 @@ const arrive = (sort: { mode: string; at: number }) => act(() => {
 });
 
 beforeEach(() => {
-  resetSavedSearchSort();
+  resetSyncedPrefs();
+  window.localStorage.clear();
   local = {};
   sent = [];
   changeListeners = [];
@@ -111,7 +113,7 @@ describe('SavedSearchSelect', () => {
     await press('A–Z');
     expect(sent).toEqual([{
       type: 'MUTATE_STORE',
-      payload: { mutations: [{ op: 'setSavedSearchSort', mode: 'az', at: expect.any(Number) }], workspace: 'personal', here: true },
+      payload: { mutations: [{ op: 'setUiPref', name: 'savedSearchSort', value: 'az', at: expect.any(Number) }], workspace: 'personal', here: true },
     }]);
   });
 

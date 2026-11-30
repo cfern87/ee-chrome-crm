@@ -3,87 +3,18 @@
 // the same toggle wherever the list appears. The choice is shared: set it in one
 // place and every other list follows, on this computer and the user's others.
 //
-// It is synced with the Personal workspace (savedSearchSort.ts), so it is read
-// from there rather than from whichever store is open.
+// It is a synced preference (ui/prefs.ts).
 
-import React, { useMemo, useSyncExternalStore } from 'react';
+import React, { useMemo } from 'react';
 import { color, radius } from '../ui/primitives';
+import { useSyncedPref } from '../ui/prefs';
 import { sortSavedSearches, type SavedSearch } from '../search';
-import { STORAGE_KEY, loadStoreIn, readPersonalCache } from '../storage';
-import { PERSONAL_WORKSPACE } from '../team';
-import { readSavedSearchSort, type SavedSearchSort, type SavedSearchSortPref } from '../savedSearchSort';
 
-const listeners = new Set<() => void>();
-let pref: SavedSearchSortPref | null = null;
-let stopWatching: (() => void) | null = null;
-
-function show(next: SavedSearchSortPref | null): void {
-  pref = next;
-  listeners.forEach((l) => l());
-}
-
-/** A read of Personal. An older one never undoes a click still being saved. */
-function adopt(settings: Record<string, unknown> | undefined): void {
-  const loaded = readSavedSearchSort(settings);
-  if (loaded && (!pref || loaded.at >= pref.at)) show(loaded);
-}
-
-/** Started by the first list shown, then kept for the life of the page. */
-function watch(): () => void {
-  let live = true;
-  const read = (load: () => Promise<{ settings?: Record<string, unknown> } | null>) => {
-    // Unreadable (signed out, extension reloading): the lists stay as they are.
-    void load().then((s) => { if (live) adopt(s?.settings); }).catch(() => {});
-  };
-  // This computer's copy first, then a reconciled one: with a team open nothing
-  // else on this page reads Personal, where another computer's choice arrives.
-  read(readPersonalCache);
-  read(() => loadStoreIn(PERSONAL_WORKSPACE));
-
-  const onChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
-    if (area === 'local' && changes[STORAGE_KEY]) adopt(changes[STORAGE_KEY].newValue?.settings);
-  };
-  try { chrome.storage.onChanged.addListener(onChanged); } catch { /* not in an extension (tests) */ }
-  return () => {
-    live = false;
-    try { chrome.storage.onChanged.removeListener(onChanged); } catch { /* as above */ }
-  };
-}
-
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  stopWatching ||= watch();
-  return () => { listeners.delete(listener); };
-}
-
-const currentSort = (): SavedSearchSort => pref?.mode ?? 'manual';
-
-function chooseSort(mode: SavedSearchSort): void {
-  // Later than the choice it replaces even if the computer that made that one
-  // has a fast clock.
-  const at = Math.max(Date.now(), (pref?.at ?? 0) + 1);
-  show({ mode, at });
-  try {
-    chrome.runtime.sendMessage(
-      { type: 'MUTATE_STORE', payload: { mutations: [{ op: 'setSavedSearchSort', mode, at }], workspace: PERSONAL_WORKSPACE, here: true } },
-      (res?: { success?: boolean; error?: string }) => {
-        if (chrome.runtime.lastError || !res?.success) console.warn('[CRM] saved search sort not saved:', chrome.runtime.lastError?.message || res?.error);
-      },
-    );
-  } catch (e) {
-    console.warn('[CRM] saved search sort not saved:', e);
-  }
-}
-
-/** Forget what was read, so each test starts as a freshly opened page. */
-export function resetSavedSearchSort(): void {
-  stopWatching?.();
-  stopWatching = null;
-  pref = null;
-}
+export type SavedSearchSort = 'manual' | 'az';
 
 export function useSavedSearchSort(): [SavedSearchSort, (next: SavedSearchSort) => void] {
-  return [useSyncExternalStore(subscribe, currentSort), chooseSort];
+  const [sort, setSort] = useSyncedPref<string>('savedSearchSort', 'manual');
+  return [sort === 'az' ? 'az' : 'manual', setSort];
 }
 
 export function orderSavedSearches(searches: Record<string, SavedSearch>, sort: SavedSearchSort): SavedSearch[] {

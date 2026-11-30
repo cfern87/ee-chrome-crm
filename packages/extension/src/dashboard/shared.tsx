@@ -241,9 +241,8 @@ export function ReadStateChip({ conv, compact }: {
 // how I always want to send". It is a standing preference, so it belongs in
 // Settings; the composer still overrides it per campaign.
 //
-// Stored in the CRM store (not localStorage) because unlike a pane width this
-// genuinely should follow you between machines — Facebook rate-limits the
-// account, not the browser.
+// Stored in the CRM store, so it follows you between computers — Facebook
+// rate-limits the account, not the browser.
 
 // Pace types and helpers live in ../pace (the background reads the same
 // setting when it schedules each send); re-exported so the dashboard keeps

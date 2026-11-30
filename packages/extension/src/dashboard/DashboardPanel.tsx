@@ -32,7 +32,7 @@ import AdvancedSearch from './SearchBuilder';
 import { RatioTileEditor } from './RatioTileEditor';
 import { Button, Chip, EmptyState, Input, SectionTitle, Text, color, radius, space } from '../ui/primitives';
 import { previewTags, formatRelativeTime } from './shared';
-import { useLocalPref } from '../ui/prefs';
+import { useSyncedPref } from '../ui/prefs';
 import {
   readReportConfig, readReportLog, isReportConfigured, formatReportTime, localDay,
 } from '../dailyReport';
@@ -92,7 +92,7 @@ export interface DashboardPanelProps {
  * then one status line once it is. Both link to its Settings section.
  */
 function DailyReportLine({ settings, onConfigure }: { settings: Record<string, unknown> | undefined; onConfigure: () => void }) {
-  const [dismissed, setDismissed] = useLocalPref<boolean>('dashboard.reportPromptDismissed', false);
+  const [dismissed, setDismissed] = useSyncedPref<boolean>('dashboard.reportPromptDismissed', false);
   const cfg = readReportConfig(settings);
   const log = readReportLog(settings);
 

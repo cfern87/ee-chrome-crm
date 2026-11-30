@@ -34,6 +34,8 @@ import { PRODUCT_NAME, WORKER_NOT_LOADED } from './product';
 import { readableFill, chipOutline, ON_DARK } from './ui/contrast';
 import { eyeOffSvgMarkup } from './ui/icons';
 import type { Mutation, ThreadProfile } from './mutations';
+import { createPrefStore } from './uiPrefStore';
+import { readUiPref, type UiMutation } from './uiPrefs';
 import { PLATFORM_URL, SESSION_KEY } from './license';
 
 import { profileKey, normalizeProfileUrl, extractThreadFromProfileUrl, RESERVED_FB_PATHS } from './csv';
@@ -1644,7 +1646,7 @@ let taskTitleFocused = false;
 /** How many open follow-ups the panel lists before pointing at the dashboard. */
 const PANEL_TASKS_VISIBLE = 5;
 
-// ---- Panel preferences (per-browser, via chrome.storage.local) -----------
+// ---- Panel preferences ---------------------------------------------------
 //
 // Whether each of the panel's two tag sections is split by tag group. Two
 // independent preferences, not one: "Tags on this conversation" is usually
@@ -1653,20 +1655,11 @@ const PANEL_TASKS_VISIBLE = 5;
 // how you find one you half-remember. A user who wants one grouped and the
 // other flat shouldn't have to choose.
 //
-// chrome.storage.local, NOT window.localStorage — this content script runs on
-// two different origins (see manifest.json: www.facebook.com AND
-// www.messenger.com), and localStorage is scoped per ORIGIN, not per
-// extension. A preference set while looking at a profile on facebook.com is
-// invisible from messenger.com and vice versa — "grouped by default, click
-// ungroup, open another profile, it's grouped again" is exactly that: the
-// second profile was rendered on the other origin's OWN, untouched default.
-// chrome.storage.local has no such split — it belongs to the extension, not
-// to whichever page happens to be open — which is what "persisted between
-// profile views" actually needs here.
-//
-// Not the CRM store: this is a per-browser reading preference, not data — it
-// shouldn't sync across machines or cost a Drive write.
-const PANEL_PREF_PREFIX = 'fb_crm_panel_';
+// Saved with the user's other UI preferences (uiPrefs.ts), so the panel looks
+// the same on every computer and on both sites it runs on.
+const PANEL_PREF_NAMES = ['tagsGrouped', 'addTagGrouped'];
+/** Where this computer kept them before they synced. */
+const OLD_PANEL_PREF_PREFIX = 'fb_crm_panel_';
 
 // Collapsed panel sections, account-wide (panelSections.ts). Read from the
 // store at the top of each contact render; the section helpers below look here.
@@ -1703,29 +1696,33 @@ function sectionTitleRow(section: PanelSection, title: string, extra = '', keepE
     </div>`;
 }
 
-function readPanelPref(key: string, fallback: boolean): Promise<boolean> {
-  return new Promise((resolve) => {
-    try {
-      const storageKey = PANEL_PREF_PREFIX + key;
-      chrome.storage.local.get(storageKey, (res) => {
-        if (chrome.runtime.lastError) { resolve(fallback); return; }
-        const v = res?.[storageKey];
-        resolve(typeof v === 'boolean' ? v : fallback);
-      });
-    } catch {
-      resolve(fallback); // storage unavailable — just don't persist
-    }
-  });
+const panelPrefs = createPrefStore({
+  legacy: {
+    read: (settings, at) => new Promise((resolve) => {
+      try {
+        chrome.storage.local.get(PANEL_PREF_NAMES.map((n) => OLD_PANEL_PREF_PREFIX + n), (res) => {
+          if (chrome.runtime.lastError) { resolve([]); return; }
+          resolve(PANEL_PREF_NAMES.flatMap((n): UiMutation[] => {
+            const value = res?.[OLD_PANEL_PREF_PREFIX + n];
+            const name = `panel.${n}`;
+            return typeof value === 'boolean' && !readUiPref(settings, name) ? [{ op: 'setUiPref', name, value, at }] : [];
+          }));
+        });
+      } catch {
+        resolve([]); // storage unavailable — nothing to hand over
+      }
+    }),
+  },
+});
+
+async function readPanelPref(key: string, fallback: boolean): Promise<boolean> {
+  await panelPrefs.ready();
+  const v = panelPrefs.current(`panel.${key}`);
+  return typeof v === 'boolean' ? v : fallback;
 }
 
-function writePanelPref(key: string, value: boolean): Promise<void> {
-  return new Promise((resolve) => {
-    try {
-      chrome.storage.local.set({ [PANEL_PREF_PREFIX + key]: value }, () => { void chrome.runtime.lastError; resolve(); });
-    } catch {
-      resolve(); // a preference that won't persist isn't worth failing the click over
-    }
-  });
+function writePanelPref(key: string, value: boolean): void {
+  panelPrefs.set(`panel.${key}`, value);
 }
 
 /**
@@ -2607,7 +2604,7 @@ async function renderPanelContent() {
     .filter(f => f.showInPanel)
     .sort((a, b) => a.order - b.order || a.createdAt - b.createdAt);
 
-  // Independent per section — see the PANEL_PREF_PREFIX comment above.
+  // Independent per section — see the PANEL_PREF_NAMES comment above.
   const [tagsGrouped, addTagGrouped] = await Promise.all([
     readPanelPref('tagsGrouped', true),
     readPanelPref('addTagGrouped', true),
@@ -3464,7 +3461,7 @@ function wirePanelActions(threadId: string) {
     btn.addEventListener('click', async () => {
       const key = btn.dataset.groupToggle!;
       const current = await readPanelPref(key, true);
-      await writePanelPref(key, !current);
+      writePanelPref(key, !current);
       await renderPanel(); // no store change — just re-read the preference and redraw
     });
   });

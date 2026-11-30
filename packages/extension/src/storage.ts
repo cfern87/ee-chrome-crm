@@ -25,7 +25,7 @@ import { recordHistory, actorKey, ACTOR_SETTING_PREFIX } from './history';
 import { memberChatUrl } from './contacts';
 import { readStore as driveReadStore, writeStore as driveWriteStore, mergeStores } from './drive';
 import { mergeSettingsWithBase, reconcileCollections, type SettingsBag } from './settingsMerge';
-import { keepNewerSavedSearchSort } from './savedSearchSort';
+import { keepSavedUiState } from './uiPrefs';
 import { getEntitlement, isSignedIn, getStoredSession, FREE_CONTACT_LIMIT } from './license';
 import type { SavedSearch } from './search';
 import type { FollowUpTask } from './tasks';
@@ -1768,7 +1768,7 @@ export async function saveStoreIn(ws: string, input: Store): Promise<SaveResult>
   // conversations, and those are refusals to store, not deletions.
   const previous = (await chromeLocalGet()) || (await idbGet());
   const incoming = normalize(input);
-  incoming.settings = keepNewerSavedSearchSort(previous?.settings, incoming.settings);
+  incoming.settings = keepSavedUiState(previous?.settings, incoming.settings);
   const withTombstones = recordHistory(previous, pruneDiagnostics(previous
     ? tombstone(incoming, removedConversationIds(previous, input))
     : pruneTombstones(incoming)));

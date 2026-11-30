@@ -14,7 +14,7 @@ import {
 } from '../ui/primitives';
 import { layer } from '../ui/tokens';
 import { tint, onColor } from '../ui/contrast';
-import { useLocalPref } from '../ui/prefs';
+import { useSyncedPref } from '../ui/prefs';
 import {
   HIDDEN_TAG_TITLE, bucketTags, showsGroupLabels, formatRelativeTime, ProfileUrlEditor, ReadStateChip,
 } from './shared';
@@ -243,8 +243,8 @@ export function TagFilter({
   onToggleGrouped: () => void;
   onChange: (ids: string[]) => void;
 }) {
-  const [showHidden, setShowHidden] = useLocalPref('tagFilterShowHidden', false);
-  const [collapsed, setCollapsed] = useLocalPref('tagFilterCollapsed', false);
+  const [showHidden, setShowHidden] = useSyncedPref<boolean>('tagFilterShowHidden', false);
+  const [collapsed, setCollapsed] = useSyncedPref<boolean>('tagFilterCollapsed', false);
   const [expanded, setExpanded] = useState(false);
 
   const activeSet = useMemo(() => new Set(active), [active]);

@@ -32,7 +32,7 @@ import {
   Banner, Button, Card, Input, Select, Stack, Text, Toggle,
   Field as FormField, color, fontSize, fontWeight, radius, space,
 } from '../ui/primitives';
-import { useLocalPref } from '../ui/prefs';
+import { useIgnoredDuplicates, useSyncedPref } from '../ui/prefs';
 import { PRODUCT_SLUG } from '../product';
 import {
   MachineView, sendBg, ensureSignedIn, downloadText, tsStamp, formatBytes, formatDateTime,
@@ -72,7 +72,7 @@ export interface SettingsFocus { view: SettingsView; sectionId: string; nonce: n
 
 export function SettingsPanel({ store, updateStore, conversations, tags, syncUsage, onStoreReplaced, focus }: SettingsPanelProps) {
   const settings = store.settings as Record<string, unknown>;
-  const [view, setView] = useLocalPref<SettingsView>('settingsView', 'account');
+  const [view, setView] = useSyncedPref<SettingsView>('settingsView', 'account', { follow: false });
   useEffect(() => {
     if (focus) setView(focus.view);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per request (nonce)
@@ -1099,13 +1099,8 @@ export function ContactsMaintenance({ store, updateStore }: { store: Store; upda
   // Suggestions the user has looked at and rejected. Without this, two people
   // who genuinely share a name are re-offered on every single scan, and the
   // only way to stop being asked is to merge two unrelated contacts.
-  //
-  // Per-machine (localStorage), like the failed-send dismissals: it records a
-  // judgement about a suggestion, not a change to the data, so nothing is lost
-  // if another machine hasn't heard about it.
-  const [ignored, setIgnored] = useLocalPref<string[]>('ignoredDuplicates', []);
+  const { ignored: ignoredSet, setIgnored } = useIgnoredDuplicates();
   const [showIgnored, setShowIgnored] = useState(false);
-  const ignoredSet = useMemo(() => new Set(ignored), [ignored]);
 
   const cardStyle: React.CSSProperties = { background: color.surface.raised, borderRadius: 10, padding: 20, boxShadow: '0 1px 3px rgba(0,0,0,0.08)', marginBottom: 14 };
 
@@ -1123,15 +1118,6 @@ export function ContactsMaintenance({ store, updateStore }: { store: Store; upda
 
   const scan = () => {
     const found = findDuplicateGroups(store.conversations);
-    // Drop dismissals whose pair no longer exists — merged, deleted, or renamed
-    // apart. A scan sees the whole store, so anything it didn't return can't
-    // come back under the same key, and keeping it would let this list grow for
-    // the life of the install.
-    const live = new Set(found.map(duplicateGroupKey));
-    setIgnored((prev) => {
-      const kept = prev.filter((k) => live.has(k));
-      return kept.length === prev.length ? prev : kept;
-    });
     setGroups(found);
     setShowIgnored(false);
     setStatus(null);
@@ -1149,14 +1135,12 @@ export function ContactsMaintenance({ store, updateStore }: { store: Store; upda
   // one misplaced click shouldn't silently hide a real duplicate with no way
   // back to it.
   const ignoreGroup = (g: DuplicateGroup) => {
-    const key = duplicateGroupKey(g);
-    setIgnored((prev) => (prev.includes(key) ? prev : [...prev, key]));
-    setStatus({ type: 'info', msg: 'Suggestion ignored. It stays hidden on this machine until you restore it.' });
+    setIgnored(duplicateGroupKey(g), true);
+    setStatus({ type: 'info', msg: 'Suggestion ignored. It stays hidden until you restore it.' });
   };
 
   const restoreGroup = (g: DuplicateGroup) => {
-    const key = duplicateGroupKey(g);
-    setIgnored((prev) => prev.filter((k) => k !== key));
+    setIgnored(duplicateGroupKey(g), false);
     setStatus(null);
   };
 
