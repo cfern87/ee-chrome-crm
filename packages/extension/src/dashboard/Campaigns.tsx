@@ -16,7 +16,7 @@ import {
   QueueState, QueueMode, activeCampaigns, queueDepth,
   pendingRecipientIndex, runnableCampaigns, estimateCompletion, createCampaign,
   campaignMatchesQuery, matchingRecipients, failedRecipients, failureReport,
-  notSentCount, campaignWorkspace, type CampaignAudience, } from '../campaigns';
+  notSentCount, campaignWorkspace, historyItemKey, MAX_RUNS_PER_ACTION, type CampaignAudience, } from '../campaigns';
 import {
   addToOrigins, sourceFromOrigins, sourceText, partCounts, audiencePart, readCampaignSource, composerView,
   type SelectionOrigin,
@@ -2079,9 +2079,12 @@ export function HistoryPanel({ campaigns, onChanged, store, onViewProfile, onEdi
     .sort((a, b) => b.createdAt - a.createdAt),
   [campaigns, showArchived, query]);
 
-  const pageCount = Math.max(1, Math.ceil(visible.length / HISTORY_PAGE_SIZE));
+  // One entry per campaign of its own, and one per action holding its runs —
+  // the same entries the history cap counts (campaigns.trimCampaigns).
+  const entries = useMemo(() => historyEntries(visible), [visible]);
+  const pageCount = Math.max(1, Math.ceil(entries.length / HISTORY_PAGE_SIZE));
   const currentPage = Math.min(page, pageCount - 1);
-  const shown = visible.slice(currentPage * HISTORY_PAGE_SIZE, currentPage * HISTORY_PAGE_SIZE + HISTORY_PAGE_SIZE);
+  const shown = entries.slice(currentPage * HISTORY_PAGE_SIZE, currentPage * HISTORY_PAGE_SIZE + HISTORY_PAGE_SIZE);
 
   useEffect(() => { setPage(0); }, [query, showArchived]);
 
@@ -2093,10 +2096,10 @@ export function HistoryPanel({ campaigns, onChanged, store, onViewProfile, onEdi
     const target = campaigns.find((c) => c.id === focus.campaignId);
     if (!target) return;
     if (target.archived && !showArchived) setShowArchived(true);
-    const list = campaigns
+    const list = historyEntries(campaigns
       .filter((c) => (target.archived ? true : !c.archived))
-      .sort((a, b) => b.createdAt - a.createdAt);
-    const i = list.findIndex((c) => c.id === focus.campaignId);
+      .sort((a, b) => b.createdAt - a.createdAt));
+    const i = list.findIndex((e) => e.runs.some((c) => c.id === focus.campaignId));
     if (i >= 0) { setQuery(''); setPage(Math.floor(i / HISTORY_PAGE_SIZE)); }
     // Only when the focus itself moves — re-running this on every campaign poll
     // would drag the user back to this page every three seconds.
@@ -2135,8 +2138,8 @@ export function HistoryPanel({ campaigns, onChanged, store, onViewProfile, onEdi
           {visible.length === 0
             ? 'no matches'
             : pageCount > 1
-              ? `${currentPage * HISTORY_PAGE_SIZE + 1}–${currentPage * HISTORY_PAGE_SIZE + shown.length} of ${visible.length}`
-              : `${visible.length} campaign${visible.length !== 1 ? 's' : ''}`}
+              ? `${currentPage * HISTORY_PAGE_SIZE + 1}–${currentPage * HISTORY_PAGE_SIZE + shown.length} of ${entries.length}`
+              : `${entries.length} entr${entries.length !== 1 ? 'ies' : 'y'}`}
         </Text>
       </div>
 
@@ -2154,20 +2157,25 @@ export function HistoryPanel({ campaigns, onChanged, store, onViewProfile, onEdi
         </Card>
       )}
 
-      {shown.map((c) => (
-        <CampaignHistoryCard
-          key={c.id}
-          campaign={c}
-          onChanged={onChanged}
-          store={store}
-          onViewProfile={onViewProfile}
-          onEditProfileUrl={onEditProfileUrl}
-          onResendFailed={() => onResendFailed(c)}
-          onShowInContacts={onShowInContacts}
-          query={query}
-          focus={focus?.campaignId === c.id ? focus : null}
-        />
-      ))}
+      {shown.map((entry) => {
+        const card = (c: Campaign) => (
+          <CampaignHistoryCard
+            key={c.id}
+            campaign={c}
+            onChanged={onChanged}
+            store={store}
+            onViewProfile={onViewProfile}
+            onEditProfileUrl={onEditProfileUrl}
+            onResendFailed={() => onResendFailed(c)}
+            onShowInContacts={onShowInContacts}
+            query={query}
+            focus={focus?.campaignId === c.id ? focus : null}
+          />
+        );
+        return entry.runs.length === 1
+          ? card(entry.runs[0])
+          : <ActionRunsCard key={entry.key} runs={entry.runs} store={store} open={!!query || entry.runs.some((c) => c.id === focus?.campaignId)} renderRun={card} />;
+      })}
 
       {pageCount > 1 && (
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'center', padding: '4px 0' }}>
@@ -2177,6 +2185,59 @@ export function HistoryPanel({ campaigns, onChanged, store, onViewProfile, onEdi
         </div>
       )}
     </div>
+  );
+}
+
+/** Past sends entries, newest first: an action's runs together, or one campaign. */
+export function historyEntries(campaigns: Campaign[]): Array<{ key: string; runs: Campaign[] }> {
+  const byKey = new Map<string, Campaign[]>();
+  for (const c of campaigns) {
+    const key = historyItemKey(c);
+    const runs = byKey.get(key);
+    if (runs) runs.push(c);
+    else byKey.set(key, [c]);
+  }
+  return [...byKey]
+    .map(([key, runs]) => ({ key, runs: runs.sort((a, b) => b.createdAt - a.createdAt) }))
+    .sort((a, b) => b.runs[0].createdAt - a.runs[0].createdAt);
+}
+
+/** An action's runs as one Past sends entry: totals, then each run on request. */
+function ActionRunsCard({ runs, store, open: openFor, renderRun }: { runs: Campaign[]; store: Store; open: boolean; renderRun: (c: Campaign) => React.ReactNode }) {
+  const [open, setOpen] = useState(openFor);
+  useEffect(() => { if (openFor) setOpen(true); }, [openFor]);
+  const latest = runs[0];
+  const action = readActions(store).find((a) => a.id === latest.automationId);
+  const name = action?.name || latest.name.replace(/ \(automation\)$/, '');
+  let sent = 0, errors = 0, pending = 0;
+  for (const c of runs) {
+    const s = summarize(c);
+    sent += s.sent; errors += s.errors; pending += s.pending;
+  }
+  return (
+    <Card>
+      <div style={{ display: 'flex', gap: 12, alignItems: 'baseline', flexWrap: 'wrap' }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontWeight: 700, fontSize: 14 }}>{name}</div>
+          <div style={{ marginTop: 4, fontSize: 12, color: color.text.muted }}>
+            ↻ Action · {runs.length} run{runs.length !== 1 ? 's' : ''} · last ran {formatDateTime(latest.createdAt)}
+          </div>
+          <div style={{ marginTop: 4, fontSize: 13, color: color.text.secondary }}>
+            {sent} sent{errors > 0 && <span style={{ color: color.danger.base }}> · {errors} failed or skipped</span>}
+            {pending > 0 && ` · ${pending} waiting`}
+          </div>
+        </div>
+        <Button size="sm" variant="secondary" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? 'Hide runs' : 'Show runs'}
+        </Button>
+      </div>
+      {open && (
+        <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {runs.map(renderRun)}
+          <Text size="micro" tone="muted">History keeps an action’s newest {MAX_RUNS_PER_ACTION} finished runs.</Text>
+        </div>
+      )}
+    </Card>
   );
 }
 

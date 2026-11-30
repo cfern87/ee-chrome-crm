@@ -4,7 +4,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
-  CAMPAIGNS_KEY, MAX_CAMPAIGNS, createCampaign, loadCampaigns, mergeCampaignLists,
+  CAMPAIGNS_KEY, MAX_CAMPAIGNS, MAX_RUNS_PER_ACTION, createCampaign, loadCampaigns, mergeCampaignLists,
   replaceCampaigns, saveCampaigns, type Campaign, type CampaignStatus,
 } from './campaigns';
 
@@ -89,5 +89,34 @@ describe('merging across machines', () => {
     const here = mergeCampaignLists([cancelled], finished(MAX_CAMPAIGNS));
     const merged = mergeCampaignLists([stale], here);
     expect(merged.find((c) => c.id === 'old')?.status).toBe('cancelled');
+  });
+});
+
+// Past sends counts an action's runs as one entry, holding its newest runs.
+const run = (id: string, action: string, at: number, workspace = 'personal'): Campaign => ({ ...camp(id, at, 'completed'), automationId: action, workspace });
+
+describe.each(writers)('%s history cap, by entry', (_name, write) => {
+  it('keeps an action’s newest runs only, and counts the action once', async () => {
+    const runs = Array.from({ length: MAX_RUNS_PER_ACTION + 5 }, (_, i) => run(`r${i}`, 'a1', 5000 + i));
+    const kept = ids(await write([...runs, ...finished(MAX_CAMPAIGNS - 1)]));
+    expect(kept.filter((id) => id.startsWith('r')).sort()).toEqual(runs.slice(5).map((c) => c.id).sort());
+    expect(kept.filter((id) => id.startsWith('f'))).toHaveLength(MAX_CAMPAIGNS - 1);
+  });
+
+  it('drops an action whole once 50 newer entries exist, as recent as its latest run', async () => {
+    // a1 last ran before every one-off; a2 last ran after them.
+    const a1 = [run('x1', 'a1', 100), run('x2', 'a1', 200)];
+    const a2 = [run('y1', 'a2', 100), run('y2', 'a2', 99_000)];
+    const kept = ids(await write([...a1, ...a2, ...finished(MAX_CAMPAIGNS - 1)]));
+    expect(kept).not.toContain('x1');
+    expect(kept).not.toContain('x2');
+    expect(kept).toContain('y1');
+    expect(kept).toContain('y2');
+  });
+
+  it('keeps the same action in two workspaces as two entries', async () => {
+    const runs = [...Array.from({ length: MAX_RUNS_PER_ACTION }, (_, i) => run(`p${i}`, 'a1', 5000 + i)),
+      ...Array.from({ length: MAX_RUNS_PER_ACTION }, (_, i) => run(`q${i}`, 'a1', 5000 + i, 'acme'))];
+    expect(await write(runs)).toHaveLength(2 * MAX_RUNS_PER_ACTION);
   });
 });

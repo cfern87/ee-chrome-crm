@@ -670,25 +670,53 @@ function newestFirst(a: Campaign, b: Campaign): number {
   return b.createdAt - a.createdAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
+/** Finished runs of one action kept in history; its older runs age out. */
+export const MAX_RUNS_PER_ACTION = 10;
+
 /**
- * The history cap: newest first, keeping at most MAX_CAMPAIGNS FINISHED
- * campaigns. Scheduled, running and paused ones are never dropped and don't
- * count toward the cap — they still have messages to send.
+ * One entry in Past sends: an action's runs together (by workspace, since a
+ * copied workspace keeps the same action ids), or a campaign of its own.
+ */
+export function historyItemKey(c: Pick<Campaign, 'id' | 'automationId' | 'workspace'>): string {
+  return c.automationId ? `a:${campaignWorkspace(c)}:${c.automationId}` : `c:${c.id}`;
+}
+
+/**
+ * The history cap, counted in Past sends entries: at most MAX_CAMPAIGNS of
+ * them, where a campaign of its own is one entry and an action is one entry
+ * holding its newest MAX_RUNS_PER_ACTION finished runs. Scheduled, running and
+ * paused campaigns are never dropped and don't count — they still have
+ * messages to send.
  *
  * Finished campaigns age out by when they finished, not when they were made. One
  * that waited a long time must outlast the save that ends it, or Drive's still
- * live copy would merge it straight back in and it would send.
+ * live copy would merge it straight back in and it would send. An entry is as
+ * recent as its latest finished run.
  *
  * Deterministic, so every machine drops the same campaigns and ageing out of
  * history doesn't become a source of cross-machine churn.
  */
 function trimCampaigns(campaigns: Campaign[]): { kept: Campaign[]; aged: TrimmedCampaigns } {
-  const dropped = new Set(
-    campaigns
-      .filter((c) => c.status === 'completed' || c.status === 'cancelled')
-      .sort((a, b) => endedAt(b) - endedAt(a) || newestFirst(a, b))
-      .slice(MAX_CAMPAIGNS),
-  );
+  const latestFirst = (a: Campaign, b: Campaign) => endedAt(b) - endedAt(a) || newestFirst(a, b);
+  const items = new Map<string, Campaign[]>();
+  for (const c of campaigns) {
+    if (c.status !== 'completed' && c.status !== 'cancelled') continue;
+    const key = historyItemKey(c);
+    const runs = items.get(key);
+    if (runs) runs.push(c);
+    else items.set(key, [c]);
+  }
+  const dropped = new Set<Campaign>();
+  const heads: Campaign[] = [];
+  for (const runs of items.values()) {
+    runs.sort(latestFirst);
+    for (const old of runs.slice(MAX_RUNS_PER_ACTION)) dropped.add(old);
+    heads.push(runs[0]);
+  }
+  heads.sort(latestFirst);
+  for (const head of heads.slice(MAX_CAMPAIGNS)) {
+    for (const c of items.get(historyItemKey(head))!) dropped.add(c);
+  }
   return {
     kept: campaigns.filter((c) => !dropped.has(c)).sort(newestFirst),
     aged: Object.fromEntries([...dropped].map((c) => [c.id, endedAt(c)])),
