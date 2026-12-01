@@ -156,6 +156,29 @@ describe('Compose: Repeating', () => {
     expect(saved).toHaveLength(0);
   });
 
+  it('narrows the saved search for this action only', async () => {
+    const { el, saved } = setup({ template: 'Hi', audienceSearchId: 's1', startMode: 'repeat' });
+    expect(button(el, /^Save repeating action/)!.textContent).toContain('1 matching now');
+    const toggle = [...el.querySelectorAll('label')].find((l) => l.textContent === 'Further narrow these results')!;
+    await act(async () => { toggle.querySelector('input')!.click(); });
+
+    // Switched on but nothing chosen: it must not be saved as "everyone in Hot".
+    expect(button(el, /^Save repeating action/)!.textContent).not.toContain('matching now');
+    await act(async () => { button(el, /^Save repeating action/)!.click(); });
+    expect(el.textContent).toContain('Finish every condition under');
+    expect(saved).toHaveLength(0);
+
+    const narrowing = el.querySelector<HTMLElement>('[aria-label="Further narrow these results"]')!;
+    await act(async () => { button(narrowing, /^\+ Choose$/)!.click(); });
+    await act(async () => { button(narrowing, /^VIP$/)!.click(); });
+    expect(button(el, /^Save repeating action/)!.textContent).toContain('0 matching now');
+    await act(async () => { button(el, /^Save repeating action/)!.click(); });
+    expect(readActions(saved.at(-1)!)[0]).toMatchObject({
+      savedSearchId: 's1', when: { children: [{ field: 'tags', values: ['vip'] }] },
+    });
+    expect(saved.at(-1)!.savedSearches).toEqual(base.savedSearches);
+  });
+
   it('turns a tag audience into a saved search it can repeat on', async () => {
     const { el, saved } = setup({ template: 'Hi', startMode: 'repeat', audienceKind: 'tags', audienceTagIds: ['vip'] });
     await act(async () => { button(el, /^Save repeating action/)!.click(); });

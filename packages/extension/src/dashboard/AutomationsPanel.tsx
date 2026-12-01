@@ -16,6 +16,7 @@ import type { Store, SaveResult } from '../storage';
 import {
   readActions, writeActions, newAction, hasRunnableSource,
   whyNotRunnable, describeSchedule, describeRun, describeActions, describeTriggers, matchSavedSearch,
+  contactsPassingCondition, filterIsComplete,
   AUTOMATION_RUNS_KEY, DEPTH_OPTIONS, SCHEDULE_OPTIONS, MAX_AUTOMATIONS, MESSAGE_CAP_OPTIONS, DEFAULT_MESSAGE_CAP,
   DAILY_MINUTES, formatHour, isCalendarMinutes, calendarFor, MONTH_NAMES, WEEKDAY_NAMES, ordinal,
   type Automation, type AutomationRuns, type AutomationRun, type AutomationMessage, type TagTrigger, type CalendarRule, type MonthDay,
@@ -25,9 +26,10 @@ import { repeatTooOften, type ActionMessagePreview } from '../actionMessages';
 import { savedSearchPart } from '../campaignSource';
 import type { CampaignSourcePart } from '../campaigns';
 import {
-  emptyQuery, newCondition, newSavedSearch, buildFields, conditionIssue,
-  type SavedSearch, type QueryContext, type QueryGroup, type QueryNode, type FieldDef,
+  emptyQuery, newCondition, newGroup, newSavedSearch, normalizeQuery, describeQuery,
+  type SavedSearch, type QueryContext, type QueryGroup,
 } from '../search';
+import { NarrowFilter } from './NarrowFilter';
 import { QueryEditor, SavedSearchPreview } from './SearchBuilder';
 import { SavedSearchSelect, useOrderedSavedSearches } from './SavedSearchSelect';
 import {
@@ -359,6 +361,8 @@ function ActionCard({
   const scheduled = a.everyMinutes > 0;
   const automatic = scheduled || a.tagTriggers.length > 0 || !!a.onMessageSent || !!a.onMessageRead || !!a.onReplied;
   const search = scheduled && a.kind === 'search' && a.savedSearchId ? store.savedSearches[a.savedSearchId] : undefined;
+  // Not put into words while part of it can't be applied: the words would leave that part out.
+  const filterWords = a.when && filterIsComplete(a.when, store) ? describeQuery(a.when, { ...store, now: Date.now() }) : '';
   const stopping = stoppingLocal || !!run?.stopping;
   const shownRun = run && stopping ? { ...run, stopping: true } : run;
   const triggers = describeTriggers(a, store);
@@ -434,7 +438,7 @@ function ActionCard({
             as="div"
             size="small"
             tone={lastRunBad ? 'danger' : 'muted'}
-            title={[`Does: ${does}`, lastRun].filter(Boolean).join('\n')}
+            title={[`Does: ${does}`, filterWords && `Only if: ${filterWords}`, lastRun].filter(Boolean).join('\n')}
             style={{ ...oneLine, paddingLeft: 14 }}
           >
             {does}{lastRun ? ` · ${lastRun}` : ''}
@@ -470,10 +474,11 @@ function ActionCard({
               {scheduled && team && <Text size="small" tone="muted">· schedule runs on {describeRunner(a.runOn, team)}</Text>}
             </Stack>
             <Text size="small" tone="secondary"><strong>Does:</strong> {does}</Text>
-            {search && (
+            {filterWords && <Text size="small" tone="secondary"><strong>Only if:</strong> {filterWords}</Text>}
+            {search && filterIsComplete(a.when, store) && (
               <Text size="small" tone="muted">
-                The schedule’s search matches {matchSavedSearch(search, store).length} now ·{' '}
-                <Button size="sm" variant="link" onClick={() => onOpenSearch(search)}>show them</Button>
+                <MatchCount search={search} when={a.when} store={store} lead="The schedule’s search matches" /> ·{' '}
+                <Button size="sm" variant="link" onClick={() => onOpenSearch(narrowedSearch(search, a.when))}>show them</Button>
               </Text>
             )}
             {lastRun && <Text size="small" tone={lastRunBad ? 'danger' : 'muted'}>{lastRun}</Text>}
@@ -514,13 +519,28 @@ function ActionCard({
 const CUSTOM_LIST = '__custom__';
 
 /**
- * Every condition filled in and no group left empty. The search ignores an
- * unfinished condition, so running on one would reach more people than meant —
- * everyone, if it's the only one.
+ * What a run on `search` would reach once the action's filter has had its say,
+ * as a search of its own to open in Contacts. It gets an id no saved search
+ * has, so nothing done there can overwrite the saved one.
  */
-function isCompleteQuery(node: QueryNode, fields: FieldDef[]): boolean {
-  if (node.type === 'condition') return !conditionIssue(node, fields);
-  return node.children.length > 0 && node.children.every((c) => isCompleteQuery(c, fields));
+function narrowedSearch(search: SavedSearch, when: QueryGroup | undefined): SavedSearch {
+  if (!when) return search;
+  return {
+    ...search,
+    id: `narrowed:${search.id}`,
+    name: `${search.name} (narrowed)`,
+    query: newGroup('and', [normalizeQuery(search.query), when]),
+  };
+}
+
+/** "Matches 12 contacts right now", or how many of them the action's filter lets through. */
+function MatchCount({ search, when, store, lead = 'Matches' }: {
+  search: SavedSearch; when: QueryGroup | undefined; store: Store; lead?: string;
+}) {
+  const ids = matchSavedSearch(search, store).map((c) => c.id);
+  if (!when) return <>{lead} <strong>{ids.length}</strong> contact{ids.length === 1 ? '' : 's'} right now</>;
+  const passing = contactsPassingCondition({ when }, ids, store).length;
+  return <>{lead} <strong>{passing}</strong> of {ids.length} contact{ids.length === 1 ? '' : 's'} right now, after the filter</>;
 }
 
 /**
@@ -557,14 +577,16 @@ function RunOnPanel({ actions, store, runningIds, editingId, onCancel, onRun }: 
 
   const [query, setQuery] = useState<QueryGroup>(() => ({ ...emptyQuery(), children: [newCondition()] }));
   const complete = useMemo(
-    () => isCompleteQuery(query, buildFields(store.fieldDefs, store.tags, store.tagGroups)),
-    [query, store.fieldDefs, store.tags, store.tagGroups],
+    () => filterIsComplete(query, store),
+    [query, store.fieldDefs, store.tags, store.tagGroups], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const search = useMemo(
     () => (custom ? (complete ? newSavedSearch('Custom search', query, 0) : undefined) : store.savedSearches[listId]),
     [custom, complete, query, listId, store.savedSearches],
   );
-  const ids = useMemo(() => (search ? matchSavedSearch(search, store).map((c) => c.id) : []), [search, store]);
+  const listed = useMemo(() => (search ? matchSavedSearch(search, store).map((c) => c.id) : []), [search, store]);
+  // The action's own filter applies to this run too, so count who it lets through.
+  const ids = useMemo(() => (action ? contactsPassingCondition(action, listed, store) : listed), [action, listed, store]);
 
   // The confirming click only counts for the action and contacts it was asked about.
   const target = `${actionId}|${ids.join(',')}`;
@@ -626,7 +648,9 @@ function RunOnPanel({ actions, store, runningIds, editingId, onCancel, onRun }: 
           )}
           {(custom || search) && (
             <Text size="small" tone="muted" role="status">
-              {search ? `${ids.length} contact${ids.length === 1 ? '' : 's'} right now` : 'Finish every condition to see who it matches.'}
+              {!search ? 'Finish every condition to see who it matches.'
+                : ids.length === listed.length ? `${ids.length} contact${ids.length === 1 ? '' : 's'} right now`
+                  : `${ids.length} of ${listed.length} contacts right now. The rest don’t pass this action’s filter.`}
             </Text>
           )}
           <Stack direction="row" gap="sm" align="center" wrap>
@@ -702,9 +726,16 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
     () => ({ now: Date.now(), tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs, savedSearches: store.savedSearches }),
     [store.tags, store.tagGroups, store.fieldDefs, store.savedSearches],
   );
-  const matchCount = useMemo(() => (search ? matchSavedSearch(search, store).length : 0), [search, store]);
 
   const scheduled = draft.everyMinutes > 0;
+  // On a saved-search schedule the filter is edited right under the search it narrows.
+  const narrowsSearch = scheduled && draft.kind === 'search';
+  const filterReady = filterIsComplete(draft.when, store);
+  const setWhen = (when: QueryGroup | undefined) => setDraft((d) => {
+    const { when: _w, ...rest } = d;
+    return when ? { ...rest, when } : rest;
+  });
+  const alsoStartedOtherWays = !!draft.button || draft.tagTriggers.length > 0 || !!draft.onMessageSent || !!draft.onMessageRead || !!draft.onReplied;
   // Once a month / year: which day. Narrowed once here so the controls below can use it.
   const cal = draft.calendar;
   const calWeek = cal && cal.every === 'week' ? cal : null;
@@ -1078,10 +1109,22 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
                     “Save current” — then pick it here.
                   </Banner>
                 )}
+                {draft.kind === 'search' && (search || draft.when) && (
+                  <NarrowFilter
+                    when={draft.when}
+                    store={store}
+                    onChange={setWhen}
+                    hint={alsoStartedOtherWays ? 'It also applies to this action’s button and other triggers.' : undefined}
+                  />
+                )}
                 {search && (
-                  <Text size="small" tone="muted">
-                    Matches <strong>{matchCount}</strong> contact{matchCount === 1 ? '' : 's'} right now ·{' '}
-                    <Button size="sm" variant="link" onClick={() => onOpenSearch(search)}>show them</Button>
+                  <Text size="small" tone="muted" role="status">
+                    {filterReady ? (
+                      <>
+                        <MatchCount search={search} when={draft.when} store={store} /> ·{' '}
+                        <Button size="sm" variant="link" onClick={() => onOpenSearch(narrowedSearch(search, draft.when))}>show them</Button>
+                      </>
+                    ) : 'Finish every condition in the filter to see who passes it'}
                     {' · '}
                     <Button size="sm" variant="link" aria-expanded={showSearch} onClick={() => setShowSearch((v) => !v)}>
                       {showSearch ? 'hide search' : 'preview search'}
@@ -1258,18 +1301,20 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
 
           {/* 3. Conditions */}
           <Section title="3. Only run if… (optional)">
-            {draft.when ? (
+            {narrowsSearch ? (
+              <Text size="small" tone="muted">
+                Set with “Further narrow these results”, under the saved search in section 2.
+              </Text>
+            ) : draft.when ? (
               <StepCondition
                 key={draft.when.id}
                 when={draft.when}
                 store={store}
                 title="Only contacts where"
                 hint="checked whatever starts it, against the contact as they are when it runs. Everyone else is skipped, message included."
-                onChange={(when) => setDraft((d) => ({ ...d, when }))}
-                onRemove={() => setDraft((d) => {
-                  const { when: _w, ...rest } = d;
-                  return rest;
-                })}
+                saveDelayMs={0}
+                onChange={setWhen}
+                onRemove={() => setWhen(undefined)}
               />
             ) : (
               <Stack direction="row" gap="sm" align="center" wrap>
@@ -1301,7 +1346,8 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
  */
 function useMessagePreview(draft: Automation, store: Store): ActionMessagePreview | null {
   const [preview, setPreview] = useState<ActionMessagePreview | null>(null);
-  const applies = !!draft.message && draft.kind === 'search' && !!draft.savedSearchId;
+  // No numbers on a half-built filter: they would count the people it is meant to leave out.
+  const applies = !!draft.message && draft.kind === 'search' && !!draft.savedSearchId && filterIsComplete(draft.when, store);
   const key = applies ? JSON.stringify([draft.id, draft.savedSearchId, draft.when, draft.message!.oncePerContact, draft.message!.maxPerRun]) : '';
   useEffect(() => {
     if (!key) { setPreview(null); return; }

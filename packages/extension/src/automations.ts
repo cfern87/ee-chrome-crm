@@ -48,7 +48,10 @@ import {
   normalizeSteps, stepsFor, describePreset, readPresetActions, writePresetActions,
   type PresetStep, type PresetAction,
 } from './presets';
-import { filterByQuery, normalizeQuery, isQueryEmpty, matchesQuery, type QueryGroup, type QueryContext, type SavedSearch } from './search';
+import {
+  filterByQuery, normalizeQuery, isQueryEmpty, matchesQuery, isCompleteQuery, buildFields,
+  type QueryGroup, type QueryContext, type SavedSearch,
+} from './search';
 import { writeCollection, type SettingsBag, type SettingsCollection } from './settingsMerge';
 import type { SendAsMode } from './campaigns';
 import { resolveMessage, templateName } from './templates';
@@ -715,11 +718,28 @@ export function hasRunnableSource(automation: Automation, store: Pick<Store, 'sa
   return automation.kind === 'tagUnread' || !!(automation.savedSearchId && store.savedSearches?.[automation.savedSearchId]);
 }
 
+/**
+ * Is the action-wide filter usable as written? One with a part that can't be
+ * applied (unfinished, or on a field since deleted) would be skipped by the
+ * search, letting through people it was meant to leave out.
+ */
+export function filterIsComplete(
+  when: QueryGroup | undefined, store: Partial<Pick<Store, 'fieldDefs' | 'tags' | 'tagGroups'>>,
+): boolean {
+  return !when || isCompleteQuery(when, buildFields(store.fieldDefs || {}, store.tags, store.tagGroups));
+}
+
 /** Why an automation can't run yet, or null when it can. */
-export function whyNotRunnable(automation: Automation, store: Pick<Store, 'tags' | 'savedSearches'>): string | null {
+export function whyNotRunnable(
+  automation: Automation,
+  store: Pick<Store, 'tags' | 'savedSearches'> & Partial<Pick<Store, 'fieldDefs' | 'tagGroups'>>,
+): string | null {
   // Only a schedule needs a source: the other triggers bring their own contacts.
   if (automation.everyMinutes > 0 && !hasRunnableSource(automation, store)) {
     return 'Choose the saved search the schedule should act on.';
+  }
+  if (!filterIsComplete(automation.when, store)) {
+    return 'Its filter has an unfinished condition, or one on something since deleted. Finish or remove it.';
   }
   if (automation.tagTriggers.some((t) => !store.tags?.[t.tagId])) {
     return 'A tag that starts it no longer exists. Choose another, or remove that trigger.';
@@ -808,7 +828,8 @@ export function describeTriggers(a: Automation, store: Pick<Store, 'tags' | 'sav
   if (a.everyMinutes > 0) {
     const src = a.kind === 'tagUnread'
       ? 'unread conversations'
-      : (a.savedSearchId && store.savedSearches[a.savedSearchId] ? `“${store.savedSearches[a.savedSearchId].name}”` : 'a deleted search');
+      : (a.savedSearchId && store.savedSearches[a.savedSearchId] ? `“${store.savedSearches[a.savedSearchId].name}”` : 'a deleted search')
+        + (a.when ? ' (narrowed)' : '');
     out.push(`${describeSchedule(a.everyMinutes, a.runAtHour, a.calendar)} on ${src}${a.enabled ? '' : ' (paused)'}`);
   }
   for (const t of a.tagTriggers) out.push(`${shortTagTrigger(t, store)}${a.enabled ? '' : ' (paused)'}`);
@@ -1135,6 +1156,8 @@ export interface AutomationRun {
   unreadFound?: number;
   /** 'search' source: how many contacts the saved search matched. */
   matched?: number;
+  /** With an action-wide filter: how many of those it let through. */
+  passed?: number;
   /** Contacts the actions changed / left alone. (Named for the tag-only days.) */
   tagged?: number;
   alreadyTagged?: number;
@@ -1172,6 +1195,7 @@ export function describeRun(run: AutomationRun): string {
     : run.matched !== undefined
       ? [`${run.matched} matched the search`]
       : [`${run.unreadFound ?? 0} unread found`];
+  if (run.passed !== undefined && run.passed !== run.matched) parts.push(`${run.passed} passed the filter`);
   parts.push(`${run.tagged ?? 0} updated`);
   if (run.alreadyTagged) parts.push(`${run.alreadyTagged} unchanged`);
   if (run.created) parts.push(`${run.created} added to CRM`);

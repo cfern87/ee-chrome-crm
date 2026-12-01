@@ -51,6 +51,8 @@ export function withFrequency(r: RepeatDraft, everyMinutes: number): RepeatDraft
 export interface RepeatActionInput {
   name: string;
   savedSearchId: string;
+  /** Extra conditions on top of the saved search (Automation.when). */
+  when?: QueryGroup;
   repeat: RepeatDraft;
   template: string;
   templateId?: string;
@@ -73,6 +75,7 @@ export function repeatAction(input: RepeatActionInput): Automation {
     name: input.name,
     kind: 'search',
     savedSearchId: input.savedSearchId,
+    ...(input.when ? { when: input.when } : {}),
     enabled: true,
     everyMinutes: r.everyMinutes,
     ...(r.calendar ? { calendar: r.calendar } : {}),

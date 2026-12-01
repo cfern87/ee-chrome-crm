@@ -2051,7 +2051,8 @@ async function applyAutomationActions(automation: Automation, allIds: string[], 
   for (const id of ctx.alwaysLog || []) touch(id);
   let failed = false;
   try {
-    return await applyAutomationActionsInner(automation, ids, touch, ctx.triggerDepth ?? 0, ctx.workspace, ctx.chosenBy);
+    const result = await applyAutomationActionsInner(automation, ids, touch, ctx.triggerDepth ?? 0, ctx.workspace, ctx.chosenBy);
+    return automation.when ? { ...result, passed: ids.length } : result;
   } catch (e) {
     failed = true;
     throw e;

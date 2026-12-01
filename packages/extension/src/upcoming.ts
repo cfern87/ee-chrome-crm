@@ -9,10 +9,11 @@
 
 import type { Store } from './storage';
 import type { Campaign } from './campaigns';
+import { describeQuery } from './search';
 import { lastQueuedAt, lastRunAnywhere } from './actionMessages';
 import {
   DAILY_MINUTES, calendarDate, latestOccurrence, describeSchedule, matchSavedSearch, contactsPassingCondition,
-  hasRunnableSource, whyNotRunnable, readActions,
+  hasRunnableSource, whyNotRunnable, readActions, filterIsComplete,
   type Automation, type AutomationRuns, type CalendarRule,
 } from './automations';
 
@@ -153,8 +154,10 @@ function row(a: Automation, ws: UpcomingWorkspace, input: UpcomingInput): Upcomi
     runner: here ? 'this computer' : mine ? 'your sending computer' : a.runOn ? `${a.runOn}’s computer` : 'the team owner’s computer',
     audience: a.kind === 'tagUnread'
       ? 'Unread conversations in Messenger'
-      : search ? `Saved search “${search.name}”` : 'No saved search',
-    ...(search ? { matching: contactsPassingCondition(a, matchSavedSearch(search, store, now).map((c) => c.id), store, now).length } : {}),
+      : search
+        ? `Saved search “${search.name}”${!a.when ? '' : filterIsComplete(a.when, store) ? `, only if ${describeQuery(a.when, { ...store, now })}` : ', with a filter'}`
+        : 'No saved search',
+    ...(search && filterIsComplete(a.when, store) ? { matching: contactsPassingCondition(a, matchSavedSearch(search, store, now).map((c) => c.id), store, now).length } : {}),
     repeat: `${a.message!.oncePerContact ? 'Only people it hasn’t messaged yet' : 'Everyone who matches, every run'} · up to ${a.message!.maxPerRun} per run`,
     ...(blocker ? { blocker } : {}),
   };

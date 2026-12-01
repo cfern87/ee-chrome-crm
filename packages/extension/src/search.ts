@@ -622,6 +622,16 @@ export function conditionIssue(cond: Condition, fields: FieldDef[]): string | nu
   }
 }
 
+/**
+ * Every condition ready to apply and no group left empty. The evaluator skips
+ * what it can't apply, so anything less would match more people than the query
+ * says — everyone, if its only condition is the unusable one.
+ */
+export function isCompleteQuery(node: QueryNode, fields: FieldDef[]): boolean {
+  if (node.type === 'condition') return !conditionIssue(node, fields);
+  return node.children.length > 0 && node.children.every((c) => isCompleteQuery(c, fields));
+}
+
 // ---------------------------------------------------------------------------
 // Value access
 // ---------------------------------------------------------------------------

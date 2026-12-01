@@ -44,7 +44,9 @@ import type { SendAsMode } from '../campaigns';
 import { TemplateInsertPicker, SaveAsTemplate, LinkedTemplateSelect } from './MessageTemplates';
 import { readTemplates, resolveMessage } from '../templates';
 import { effectivePace } from '../pace';
-import { readActions, writeActions, MAX_AUTOMATIONS } from '../automations';
+import { readActions, writeActions, contactsPassingCondition, filterIsComplete, MAX_AUTOMATIONS } from '../automations';
+import { NarrowFilter } from './NarrowFilter';
+import type { QueryGroup } from '../search';
 import { repeatTooOften } from '../actionMessages';
 import { defaultRepeat, repeatAction, tagsAsSearch, type RepeatDraft } from '../composeRepeat';
 import { RepeatControls } from './RepeatControls';
@@ -248,6 +250,8 @@ export interface ComposerDraft {
   audienceTagIds?: string[];
   audienceMatch?: 'any' | 'all';
   audienceSearchId?: string;
+  /** Repeating on a saved search: extra conditions for this action only (Automation.when). */
+  audienceNarrow?: QueryGroup;
   /** Picker narrowed to these ids (see ComposeSeed.restrict), or null for everyone. */
   restrictTo: string[] | null;
   /** Where a narrowed picker came from, shown above it. */
@@ -392,10 +396,16 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [audienceKind, audienceTagIds.join(','), audienceMatch, draft.audienceSearchId, selectedWithUrl.map((c) => c.id).join(',')]);
   // "Right now that's N people" for a tag / saved-search audience.
-  const audiencePreview = useMemo(
-    () => (audienceKind !== 'contacts' && draftAudience ? resolveAudience(draftAudience, store) : null),
-    [audienceKind, draftAudience, store],
-  );
+  // A repeating action can narrow its saved search with conditions of its own.
+  const narrow = isRepeat && audienceKind === 'savedSearch' ? draft.audienceNarrow : undefined;
+  const narrowReady = filterIsComplete(narrow, store);
+  const audiencePreview = useMemo(() => {
+    if (audienceKind === 'contacts' || !draftAudience || !narrowReady) return null;
+    const all = resolveAudience(draftAudience, store);
+    if (!narrow) return all;
+    const passes = new Set(contactsPassingCondition({ when: narrow }, Object.keys(store.conversations), store));
+    return { ...all, recipients: all.recipients.filter((r) => passes.has(r.threadId)) };
+  }, [audienceKind, draftAudience, store, narrow, narrowReady]);
   const readyCount = audiencePreview ? audiencePreview.recipients.length : selectedWithUrl.length;
 
   // "If you start this now": the new campaign dropped into the live queue, so
@@ -508,6 +518,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
     if (audienceKind === 'tags') { setError('Save these tags as a search first, under Recipients: a repeating message runs on a saved search.'); return; }
     const searchId = draft.audienceSearchId;
     if (!searchId || !store.savedSearches[searchId]) { setError('Pick a saved search.'); return; }
+    if (!narrowReady) { setError('Finish every condition under “Further narrow these results”, or switch it off.'); return; }
     const tooOften = repeatTooOften({ everyMinutes: repeat.everyMinutes, message: { template: message, skipIfUnread, dryRun, oncePerContact: repeat.oncePerContact, maxPerRun: repeat.maxPerRun } });
     if (tooOften) { setError(tooOften); return; }
     if (sendAsInvalid(sendAsValue)) { setError('The Page id must be digits only, or left blank for any Page.'); return; }
@@ -520,6 +531,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
     const action = repeatAction({
       name,
       savedSearchId: searchId,
+      ...(narrow ? { when: narrow } : {}),
       repeat,
       template: message,
       ...(linkedTemplate ? { templateId: linkedTemplate.id } : {}),
@@ -1013,6 +1025,8 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
               match={audienceMatch}
               searchId={draft.audienceSearchId}
               preview={audiencePreview}
+              narrowing={isRepeat}
+              narrow={draft.audienceNarrow}
               onChange={patch}
             />
           )}
@@ -1143,7 +1157,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
  * saved search — and who it matches right now, as a preview.
  */
 function AudienceRuleEditor({
-  kind, store, tagBuckets, showTagBucketLabels, tagIds, match, searchId, preview, onChange,
+  kind, store, tagBuckets, showTagBucketLabels, tagIds, match, searchId, preview, narrowing, narrow, onChange,
 }: {
   kind: 'tags' | 'savedSearch';
   store: Store;
@@ -1153,6 +1167,9 @@ function AudienceRuleEditor({
   match: 'any' | 'all';
   searchId?: string;
   preview: ReturnType<typeof resolveAudience> | null;
+  /** Repeating, where the saved search can be narrowed for this action. */
+  narrowing: boolean;
+  narrow?: QueryGroup;
   onChange: (p: Partial<ComposerDraft>) => void;
 }) {
   const hasSearches = Object.keys(store.savedSearches || {}).length > 0;
@@ -1206,6 +1223,21 @@ function AudienceRuleEditor({
             before={<option value="">Choose a saved search…</option>}
           />
         )
+      )}
+      {kind === 'savedSearch' && narrowing && searchId && store.savedSearches[searchId] && (
+        <div style={{ marginTop: 10 }}>
+          <NarrowFilter when={narrow} store={store} onChange={(audienceNarrow) => onChange({ audienceNarrow })} />
+          {!filterIsComplete(narrow, store) && (
+            <div role="status" style={{ marginTop: 6, fontSize: 12, color: color.warning.base }}>
+              Finish every condition to see who it matches.
+            </div>
+          )}
+        </div>
+      )}
+      {kind === 'savedSearch' && !narrowing && narrow && (
+        <div role="status" style={{ marginTop: 10, fontSize: 12, color: color.warning.base, lineHeight: 1.4 }}>
+          Your extra filter applies to Repeating only. A one-off scheduled send goes to everyone in the saved search.
+        </div>
       )}
       <div style={{ marginTop: 12, fontSize: 12, color: color.text.muted, lineHeight: 1.4 }}>
         Worked out again at the start time, so this list can change before then.

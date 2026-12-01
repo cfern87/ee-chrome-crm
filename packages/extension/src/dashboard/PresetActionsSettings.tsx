@@ -931,8 +931,10 @@ const CONDITION_SAVE_MS = 600;
  * store write and a sync. The latest onChange is read through a ref so a save
  * that lands after another edit to the preset doesn't write back a stale copy.
  */
-export function StepCondition({ when, store, onChange, onRemove, title = 'Only if', hint = 'checked against the contact as it was when the button was pressed' }: {
+export function StepCondition({ when, store, onChange, onRemove, title = 'Only if', hint = 'checked against the contact as it was when the button was pressed', saveDelayMs = CONDITION_SAVE_MS }: {
   when: QueryGroup;
+  /** 0 = hand every edit up at once, for a caller that only keeps a draft. */
+  saveDelayMs?: number;
   title?: string;
   hint?: string;
   store: Store;
@@ -955,7 +957,8 @@ export function StepCondition({ when, store, onChange, onRemove, title = 'Only i
     setDraft(next);
     pending.current = next;
     if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(flush, CONDITION_SAVE_MS);
+    if (!saveDelayMs) { flush(); return; }
+    timer.current = setTimeout(flush, saveDelayMs);
   };
 
   return (

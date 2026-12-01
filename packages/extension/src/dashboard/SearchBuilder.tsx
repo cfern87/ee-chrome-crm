@@ -167,7 +167,7 @@ function MultiChipSelect({ choices, buckets, showBucketLabels, grouping, sortCon
   const chipFor = (c: Choice) => {
     const on = selected.includes(c.value);
     return (
-      <button
+      <button type="button"
         key={c.value}
         onClick={() => toggle(c.value)}
         style={{
@@ -201,7 +201,7 @@ function MultiChipSelect({ choices, buckets, showBucketLabels, grouping, sortCon
               }}
             >
               {c?.label || 'deleted'}
-              <button
+              <button type="button"
                 onClick={() => toggle(v)}
                 title="Remove"
                 style={{ border: 'none', background: 'none', color: 'inherit', cursor: 'pointer', padding: 0, fontSize: 12, lineHeight: 1 }}
@@ -211,7 +211,7 @@ function MultiChipSelect({ choices, buckets, showBucketLabels, grouping, sortCon
             </span>
           );
         })}
-        <button onClick={() => setOpen(!open)} style={{ ...addBtn, padding: '2px 8px' }}>
+        <button type="button" onClick={() => setOpen(!open)} style={{ ...addBtn, padding: '2px 8px' }}>
           {open ? 'Done' : '+ Choose'}
         </button>
       </div>
@@ -230,7 +230,7 @@ function MultiChipSelect({ choices, buckets, showBucketLabels, grouping, sortCon
                 />
               )}
               {grouping && (
-                <button
+                <button type="button"
                   onClick={grouping.onToggle}
                   aria-pressed={grouping.grouped}
                   title={grouping.grouped ? 'Show every tag in one list' : 'Split the tags by tag group'}
@@ -546,7 +546,7 @@ function ConditionRow({ cond, fields, ctx, tagGrouping, onChange, onRemove }: Co
 
         {renderOperands()}
 
-        <button onClick={onRemove} title="Remove this condition" style={{ ...iconBtn, marginLeft: 'auto' }}>×</button>
+        <button type="button" onClick={onRemove} title="Remove this condition" style={{ ...iconBtn, marginLeft: 'auto' }}>×</button>
       </div>
 
       {issue && (
@@ -630,7 +630,7 @@ function GroupEditor({ group, fields, ctx, tagGrouping, depth, onChange, onRemov
         {/* AND / OR */}
         <div style={{ display: 'flex', border: `1px solid ${accent}`, borderRadius: 5, overflow: 'hidden' }}>
           {(['and', 'or'] as Combinator[]).map((c) => (
-            <button
+            <button type="button"
               key={c}
               onClick={() => onChange({ ...group, combinator: c })}
               style={{
@@ -664,17 +664,17 @@ function GroupEditor({ group, fields, ctx, tagGrouping, depth, onChange, onRemov
         </span>
 
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 5 }}>
-          <button onClick={() => onChange({ ...group, children: [...group.children, newCondition()] })} style={addBtn}>
+          <button type="button" onClick={() => onChange({ ...group, children: [...group.children, newCondition()] })} style={addBtn}>
             + Condition
           </button>
-          <button
+          <button type="button"
             onClick={() => onChange({ ...group, children: [...group.children, newGroup(group.combinator === 'and' ? 'or' : 'and', [newCondition()])] })}
             title="Add a nested group, so you can mix AND and OR"
             style={addBtn}
           >
             + Group
           </button>
-          {onRemove && <button onClick={onRemove} title="Remove this group" style={iconBtn}>×</button>}
+          {onRemove && <button type="button" onClick={onRemove} title="Remove this group" style={iconBtn}>×</button>}
         </div>
       </div>
 
@@ -906,7 +906,7 @@ function PresetBar({
 
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 5 }}>
           {active && dirty && (
-            <button
+            <button type="button"
               onClick={onUpdateActive}
               title={`Overwrite "${active.name}" with the current query`}
               style={{ ...addBtn, border: `1px solid ${color.accent.base}`, background: color.accent.base, color: color.surface.raised }}
@@ -914,11 +914,11 @@ function PresetBar({
               Update “{active.name}”
             </button>
           )}
-          <button onClick={() => { setNaming(!naming); setManaging(false); }} style={addBtn}>
+          <button type="button" onClick={() => { setNaming(!naming); setManaging(false); }} style={addBtn}>
             {naming ? 'Cancel' : '+ Save current'}
           </button>
           {presets.length > 0 && (
-            <button onClick={() => { setManaging(!managing); setNaming(false); }} style={addBtn}>
+            <button type="button" onClick={() => { setManaging(!managing); setNaming(false); }} style={addBtn}>
               {managing ? 'Done' : 'Manage'}
             </button>
           )}
@@ -943,7 +943,7 @@ function PresetBar({
             aria-label="Description"
             style={{ ...control, flex: 1 }}
           />
-          <button
+          <button type="button"
             onClick={submitNew}
             disabled={!draftName.trim()}
             style={{
@@ -994,13 +994,13 @@ function PresetBar({
                       style={{ ...control, flex: 2, minWidth: 180 }}
                     />
                   )}
-                  <button
+                  <button type="button"
                     onClick={() => commitEdit(p)}
                     style={addBtn}
                   >
                     Save
                   </button>
-                  <button onClick={() => setRenamingId(null)} style={iconBtn}>×</button>
+                  <button type="button" onClick={() => setRenamingId(null)} style={iconBtn}>×</button>
                 </>
               ) : (
                 <>
@@ -1013,9 +1013,9 @@ function PresetBar({
                       ? <><span style={{ color: color.text.secondary }}>{p.description}</span> · {describeQuery(p.query, ctx)}</>
                       : describeQuery(p.query, ctx)}
                   </span>
-                  <button onClick={() => onReorder(p.id, -1)} disabled={i === 0} title="Move up" style={{ ...iconBtn, opacity: i === 0 ? 0.4 : 1 }}>↑</button>
-                  <button onClick={() => onReorder(p.id, 1)} disabled={i === presets.length - 1} title="Move down" style={{ ...iconBtn, opacity: i === presets.length - 1 ? 0.4 : 1 }}>↓</button>
-                  <button
+                  <button type="button" onClick={() => onReorder(p.id, -1)} disabled={i === 0} title="Move up" style={{ ...iconBtn, opacity: i === 0 ? 0.4 : 1 }}>↑</button>
+                  <button type="button" onClick={() => onReorder(p.id, 1)} disabled={i === presets.length - 1} title="Move down" style={{ ...iconBtn, opacity: i === presets.length - 1 ? 0.4 : 1 }}>↓</button>
+                  <button type="button"
                     onClick={() => onTogglePin(p.id)}
                     title={p.pinned ? 'Unpin from the quick bar' : 'Pin to the quick bar'}
                     style={{ ...iconBtn, color: p.pinned ? color.warning.base : color.text.muted }}
@@ -1025,21 +1025,21 @@ function PresetBar({
                   {/* A preset and a Dashboard tile are the same record asked in
                       two moods — "show me" and "how many" — so a query built
                       here can be counted without being rebuilt there. */}
-                  <button
+                  <button type="button"
                     onClick={() => onToggleDashboard(p.id)}
                     title={p.onDashboard ? 'Remove this count tile from the Dashboard' : 'Show a live count of this query on the Dashboard'}
                     style={{ ...iconBtn, color: p.onDashboard ? color.accent.base : color.text.muted, fontWeight: p.onDashboard ? 700 : 600 }}
                   >
                     {p.onDashboard ? '▦ On dashboard' : '▦ Dashboard'}
                   </button>
-                  <button
+                  <button type="button"
                     onClick={() => { setRenamingId(p.id); setRenameDraft(p.name); setDescribeDraft(p.description || ''); }}
                     title={onDescribe ? 'Rename or describe this search' : 'Rename this search'}
                     style={iconBtn}
                   >
                     {onDescribe ? 'Edit' : 'Rename'}
                   </button>
-                  <button
+                  <button type="button"
                     onClick={() => onCopy(p.id)}
                     title="Make a copy of this search to change without touching the original"
                     style={iconBtn}
@@ -1048,17 +1048,17 @@ function PresetBar({
                   </button>
                   {confirmDelete === p.id ? (
                     <>
-                      <button
+                      <button type="button"
                         onClick={() => { onDelete(p.id); setConfirmDelete(null); }}
                         style={{ ...iconBtn, background: color.danger.base, color: color.surface.raised, border: `1px solid ${color.danger.base}`, fontWeight: 700 }}
                       >
                         Delete?
                       </button>
-                      <button onClick={() => setConfirmDelete(null)} style={iconBtn}>No</button>
+                      <button type="button" onClick={() => setConfirmDelete(null)} style={iconBtn}>No</button>
                       <DeleteTileWarning names={usedByTiles?.(p.id) ?? []} />
                     </>
                   ) : (
-                    <button onClick={() => setConfirmDelete(p.id)} style={{ ...iconBtn, color: color.danger.base }}>Delete</button>
+                    <button type="button" onClick={() => setConfirmDelete(p.id)} style={{ ...iconBtn, color: color.danger.base }}>Delete</button>
                   )}
                 </>
               )}
@@ -1168,7 +1168,7 @@ export function PinnedSearchChips({ savedSearches, activeId, onApply, onClear, c
       {pinned.map((p) => {
         const isActive = p.id === activeId;
         return (
-          <button
+          <button type="button"
             key={p.id}
             onClick={() => (isActive ? onClear() : onApply(p))}
             title={searchTooltip(p, ctx)}
@@ -1287,7 +1287,7 @@ export default function AdvancedSearch(props: AdvancedSearchProps) {
         >
           {describeQuery(query, ctx)}
         </span>
-        <button
+        <button type="button"
           onClick={() => onQueryChange(newGroup('and', []))}
           disabled={empty}
           style={{ ...iconBtn, color: empty ? color.border.control : color.danger.base, cursor: empty ? 'not-allowed' : 'pointer', fontWeight: 600 }}
