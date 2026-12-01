@@ -68,12 +68,17 @@ afterEach(() => {
 });
 
 const render = (node: React.ReactElement) => act(() => root.render(node));
+const selectNamed = (label: string) => host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+/** The options that pick something — the sort choices below them left out. */
 const optionsOf = (label: string) =>
-  [...host.querySelectorAll(`select[aria-label="${label}"] option`)].map((o) => o.textContent);
-const press = (name: string) => act(() => {
-  [...host.querySelectorAll('[data-saved-search-sort] button')]
-    .find((b) => b.textContent === name)!
-    .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  [...selectNamed(label).querySelectorAll('option')].filter((o) => !o.closest('optgroup')).map((o) => o.textContent);
+const sortChoices = (label: string) =>
+  [...selectNamed(label).querySelectorAll('optgroup option')].map((o) => o.textContent!.trim());
+/** Choose a sort at the foot of a dropdown. */
+const press = (name: 'Manual' | 'A–Z', label = 'First') => act(() => {
+  const select = selectNamed(label);
+  select.value = `crm-sort:${name === 'Manual' ? 'manual' : 'az'}`;
+  select.dispatchEvent(new Event('change', { bubbles: true }));
 });
 
 describe('orderSavedSearches', () => {
@@ -84,18 +89,18 @@ describe('orderSavedSearches', () => {
 });
 
 describe('SavedSearchSelect', () => {
+  let picked: string[] = [];
+  beforeEach(() => { picked = []; });
   const two = (
     <>
-      <SavedSearchSelect aria-label="First" savedSearches={searches} before={<option value="">Pick</option>} after={<option value="x">Custom</option>} />
-      <SavedSearchSelect aria-label="Second" savedSearches={searches} sortToggle={false} />
+      <SavedSearchSelect aria-label="First" savedSearches={searches} value="d" onChange={(e) => picked.push(e.target.value)} before={<option value="">Pick</option>} after={<option value="x">Custom</option>} />
+      <SavedSearchSelect aria-label="Second" savedSearches={searches} value="" onChange={() => {}} />
       <PinnedSearchChips savedSearches={searches} activeId={null} onApply={() => {}} onClear={() => {}} ctx={{ now: 0, tags: {}, tagGroups: {}, fieldDefs: {} }} />
     </>
   );
-  const chips = () => [...host.querySelectorAll('button')]
-    .filter((b) => !b.closest('[data-saved-search-sort]'))
-    .map((b) => b.textContent);
+  const chips = () => [...host.querySelectorAll('button')].map((b) => b.textContent);
 
-  it('starts in the manual order and one toggle re-sorts every list', async () => {
+  it('starts in the manual order, and one dropdown’s sort choice re-sorts every list', async () => {
     await render(two);
     expect(optionsOf('First')).toEqual(['Pick', 'Warm', 'cold 10', 'Cold 9', 'Active', 'Custom']);
 
@@ -104,8 +109,23 @@ describe('SavedSearchSelect', () => {
     expect(optionsOf('Second')).toEqual(['Active', 'Cold 9', 'cold 10', 'Warm']);
     expect(chips()).toEqual(['Active', 'Cold 9', 'cold 10', 'Warm']);
 
-    await press('Manual');
+    await press('Manual', 'Second');
     expect(optionsOf('Second')).toEqual(['Warm', 'cold 10', 'Cold 9', 'Active']);
+  });
+
+  it('keeps what was picked when sorting, and marks the order in use', async () => {
+    await render(two);
+    expect(sortChoices('First')).toEqual(['✓ Manual', 'A–Z']);
+    await press('A–Z');
+    expect(sortChoices('First')).toEqual(['Manual', '✓ A–Z']);
+    expect(selectNamed('First').value).toBe('d');
+    expect(picked).toEqual([]);
+
+    await act(() => {
+      selectNamed('First').value = 'a';
+      selectNamed('First').dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(picked).toEqual(['a']);
   });
 
   it('saves the choice to Personal, so it syncs', async () => {
@@ -121,7 +141,7 @@ describe('SavedSearchSelect', () => {
     local[STORAGE_KEY] = personalWith({ mode: 'az', at: 100 });
     await render(two);
     expect(optionsOf('Second')[0]).toBe('Active');
-    expect(host.querySelector('[data-saved-search-sort] button[aria-pressed="true"]')!.textContent).toBe('A–Z');
+    expect(sortChoices('Second')).toEqual(['Manual', '✓ A–Z']);
 
     await arrive({ mode: 'manual', at: 200 });
     expect(optionsOf('Second')[0]).toBe('Warm');
@@ -138,8 +158,8 @@ describe('SavedSearchSelect', () => {
     expect(optionsOf('Second')[0]).toBe('Warm');
   });
 
-  it('offers no toggle when there is nothing to sort', async () => {
-    await render(<SavedSearchSelect aria-label="Only" savedSearches={{ w: searches.w }} />);
-    expect(host.querySelector('[data-saved-search-sort]')).toBeNull();
+  it('offers no sort choice when there is nothing to sort', async () => {
+    await render(<SavedSearchSelect aria-label="Only" savedSearches={{ w: searches.w }} value="" onChange={() => {}} />);
+    expect(sortChoices('Only')).toEqual([]);
   });
 });

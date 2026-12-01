@@ -900,7 +900,7 @@ function PresetBar({
             dirty={dirty}
             onApply={onApply}
             ctx={ctx}
-            style={{ flex: '1 1 180px', maxWidth: 440 }}
+            style={{ flex: '1 1 180px', maxWidth: 340 }}
           />
         )}
 
@@ -1120,7 +1120,6 @@ export function SavedSearchPicker({ savedSearches, activeId, dirty, onApply, onC
   return (
     <SavedSearchSelect
       savedSearches={savedSearches}
-      wrapperStyle={style}
       aria-label={label}
       data-saved-search-picker
       value={value}
@@ -1133,11 +1132,12 @@ export function SavedSearchPicker({ savedSearches, activeId, dirty, onApply, onC
       }}
       style={{
         ...selectStyle,
-        flex: '1 1 130px', minWidth: 0, maxWidth: '100%', textOverflow: 'ellipsis',
+        minWidth: 0, maxWidth: '100%', textOverflow: 'ellipsis',
         fontWeight: active ? 700 : 400,
         borderColor: active ? color.accent.base : color.border.control,
         color: active ? color.accent.base : count ? color.text.primary : color.text.muted,
         cursor: count ? 'pointer' : 'not-allowed',
+        ...style,
       }}
       // Without onClear there is nothing for the blank row to do while a
       // search is active, so it is only a placeholder.

@@ -16,7 +16,7 @@
 import React, { useMemo, useState } from 'react';
 import type { QueryContext, SavedSearch } from '../search';
 import { SavedSearchPreview } from './SearchBuilder';
-import { SavedSearchSelect, SavedSearchSortToggle } from './SavedSearchSelect';
+import { SavedSearchSelect } from './SavedSearchSelect';
 import { intersectionSize, nextLetter, ratioTileId, type RatioTile } from '../ratioTiles';
 import { shortnameProblem, type ShortnameOwner } from '../dashboardTiles';
 import { TileShortnameField } from './TileShortnameField';
@@ -83,8 +83,6 @@ export function RatioTileEditor({ tile, isNew, savedSearches, ctx, idsFor, other
     previewing[letter] && savedSearches[terms[letter]] ? <SavedSearchPreview search={savedSearches[terms[letter]]} ctx={ctx} /> : null
   );
 
-  /** One toggle per editor mode covers every picker in it. */
-  const sortToggle = Object.keys(savedSearches).length > 1 ? <SavedSearchSortToggle /> : null;
   const simple = readSimple(tokens);
   const intersect = simple ? simple.intersect : true;
 
@@ -161,12 +159,7 @@ export function RatioTileEditor({ tile, isNew, savedSearches, ctx, idsFor, other
 
   // --- pieces ---
 
-  const pickerLayout = {
-    className: 'crm-select',
-    sortToggle: false,
-    wrapperStyle: { flex: '0 1 260px' },
-    style: { flex: 1, minWidth: 180, maxWidth: 260 },
-  };
+  const pickerLayout = { className: 'crm-select', style: { minWidth: 180, maxWidth: 260 } };
 
   const picker = (letter: string, label: string) => (
     <SavedSearchSelect
@@ -252,7 +245,6 @@ export function RatioTileEditor({ tile, isNew, savedSearches, ctx, idsFor, other
             {picker('A', 'Search A — the part')}
             <Text weight="medium">out of</Text>
             {picker('B', 'Search B — the whole')}
-            {sortToggle}
           </div>
           {(['A', 'B'] as const).map((l) => terms[l] && savedSearches[terms[l]] && (
             <div key={l}>
@@ -278,10 +270,7 @@ export function RatioTileEditor({ tile, isNew, savedSearches, ctx, idsFor, other
         <div style={{ display: 'flex', flexDirection: 'column', gap: space.md, marginBottom: 16 }}>
           {/* The searches, one letter each. */}
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>
-              <Text size="small" weight="medium" tone="secondary">Searches</Text>
-              {sortToggle}
-            </div>
+            <Text size="small" weight="medium" tone="secondary">Searches</Text>
             <div style={{ display: 'flex', flexDirection: 'column', gap: space.xs, marginTop: 6 }}>
               {Object.keys(terms).sort().map((letter) => (
                 <div key={letter} style={{ display: 'flex', alignItems: 'center', gap: space.sm }}>

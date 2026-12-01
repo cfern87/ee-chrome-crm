@@ -1219,7 +1219,7 @@ function AudienceRuleEditor({
             aria-label="Saved search"
             value={searchId || ''}
             onChange={(e) => onChange({ audienceSearchId: e.target.value || undefined })}
-            style={{ flex: '1 1 200px', minWidth: 0, padding: '7px 9px', border: `1px solid ${color.border.control}`, borderRadius: 6, fontSize: 13 }}
+            style={{ width: '100%', padding: '7px 9px', border: `1px solid ${color.border.control}`, borderRadius: 6, fontSize: 13 }}
             before={<option value="">Choose a saved search…</option>}
           />
         )

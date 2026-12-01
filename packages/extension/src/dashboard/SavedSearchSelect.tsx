@@ -1,7 +1,8 @@
 // The one way saved searches are listed for picking: in the user's own order
-// (the arrows under Contacts → Advanced search → Manage) or A–Z, chosen with
-// the same toggle wherever the list appears. The choice is shared: set it in one
-// place and every other list follows, on this computer and the user's others.
+// (the arrows under Contacts → Advanced search → Manage) or A–Z, chosen at the
+// foot of the dropdown itself — it only matters while the list is open. The
+// choice is shared: set it in one place and every other list follows, on this
+// computer and the user's others.
 //
 // It is a synced preference (ui/prefs.ts).
 
@@ -35,6 +36,7 @@ const SORT_OPTIONS: { value: SavedSearchSort; label: string; title: string }[] =
   { value: 'az', label: 'A–Z', title: 'Alphabetical by name' },
 ];
 
+/** The same choice as buttons, for a picker that isn't a dropdown. */
 export function SavedSearchSortToggle() {
   const [sort, setSort] = useSavedSearchSort();
   return (
@@ -71,40 +73,60 @@ export function SavedSearchSortToggle() {
   );
 }
 
-export interface SavedSearchSelectProps extends Omit<React.SelectHTMLAttributes<HTMLSelectElement>, 'children'> {
+/** Marks the options that sort the list rather than pick from it. */
+const SORT_VALUE = 'crm-sort:';
+
+export interface SavedSearchSelectProps extends Omit<React.SelectHTMLAttributes<HTMLSelectElement>, 'children' | 'value'> {
   savedSearches: Record<string, SavedSearch> | undefined;
+  value: string;
   /** Options above the searches (a placeholder). */
   before?: React.ReactNode;
   /** Options below them ("Custom search…"). */
   after?: React.ReactNode;
-  optionLabel?: (search: SavedSearch) => React.ReactNode;
+  optionLabel?: (search: SavedSearch) => string;
   optionTitle?: (search: SavedSearch) => string;
-  /** Off for a second list right beside one that already shows the toggle. */
-  sortToggle?: boolean;
-  /** For the select and its toggle together; `style` is the select's own. */
-  wrapperStyle?: React.CSSProperties;
 }
 
 /**
- * A dropdown of saved searches with the sort toggle beside it. Every other prop
- * goes to the <select>; pass `className="crm-select"` for the form-field look.
+ * A dropdown of saved searches, ending in the sort choice. `onChange` only
+ * hears about real picks. Every other prop goes to the <select>; pass
+ * `className="crm-select"` for the form-field look.
  */
 export function SavedSearchSelect({
-  savedSearches, before, after, optionLabel, optionTitle, sortToggle = true, wrapperStyle, ...select
+  savedSearches, before, after, optionLabel, optionTitle, onChange, ...select
 }: SavedSearchSelectProps) {
+  const [sort, setSort] = useSavedSearchSort();
   const searches = useOrderedSavedSearches(savedSearches);
   return (
-    <span style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, minWidth: 0, ...wrapperStyle }}>
-      <select {...select}>
-        {before}
-        {searches.map((s) => (
-          <option key={s.id} value={s.id} title={optionTitle?.(s)}>
-            {optionLabel ? optionLabel(s) : s.name}
-          </option>
-        ))}
-        {after}
-      </select>
-      {sortToggle && searches.length > 1 && <SavedSearchSortToggle />}
-    </span>
+    <select
+      {...select}
+      onChange={(e) => {
+        const el = e.currentTarget as HTMLSelectElement & { showPicker?: () => void };
+        const chosen = SORT_OPTIONS.find((o) => SORT_VALUE + o.value === el.value);
+        if (!chosen) { onChange?.(e); return; }
+        el.value = select.value; // sorting isn't picking
+        setSort(chosen.value);
+        // Back open, to pick from the re-sorted list. Where the browser won't,
+        // the next click shows it.
+        requestAnimationFrame(() => { try { el.showPicker?.(); } catch { /* not allowed */ } });
+      }}
+    >
+      {before}
+      {searches.map((s) => (
+        <option key={s.id} value={s.id} title={optionTitle?.(s)}>
+          {optionLabel ? optionLabel(s) : s.name}
+        </option>
+      ))}
+      {after}
+      {searches.length > 1 && (
+        <optgroup label="Sort this list">
+          {SORT_OPTIONS.map((o) => (
+            <option key={o.value} value={SORT_VALUE + o.value} title={o.title}>
+              {o.value === sort ? '✓ ' : '\u2003 '}{o.label}
+            </option>
+          ))}
+        </optgroup>
+      )}
+    </select>
   );
 }
