@@ -134,7 +134,7 @@ import {
 import { MAX_READ_STATE_WRITES } from './mutations';
 import { e2eeVariantOf } from './threadUrl';
 import {
-  readActions, shortTagTrigger, resolveUnread, contactsPassingCondition, messageSentTargets, messageReadHits, repliedHits, matchSavedSearch, planActions, planMessage, messageSkipped, isDue, whyNotRunnable, automationChangesOf,
+  readActions, shortTagTrigger, resolveUnread, contactsPassingCondition, filterIsComplete, FILTER_PROBLEM, messageSentTargets, messageReadHits, repliedHits, matchSavedSearch, planActions, planMessage, messageSkipped, isDue, whyNotRunnable, automationChangesOf,
   tagTriggerHits, withResolvedMessage, normalizeAutomation,
   AUTOMATION_RUNS_KEY,
   type Automation, type AutomationRun, type AutomationRuns, type UnreadScanReport,
@@ -2038,7 +2038,14 @@ async function noteAutomationMessaged(automationId: string, threadIds: string[])
  */
 async function applyAutomationActions(automation: Automation, allIds: string[], ctx: RunLogContext): Promise<Partial<AutomationRun>> {
   // "Only run if...": everyone else is left out of the steps AND the message.
-  const ids = automation.when ? contactsPassingCondition(automation, allIds, await loadStoreIn(ctx.workspace)) : allIds;
+  let ids = allIds;
+  if (automation.when) {
+    const store = await loadStoreIn(ctx.workspace);
+    // Checked again here: an unread scan takes minutes, long enough for a
+    // field the filter uses to be deleted after the run was allowed to start.
+    if (!filterIsComplete(automation.when, store)) throw new Error(FILTER_PROBLEM);
+    ids = contactsPassingCondition(automation, allIds, store);
+  }
   // Who this run touched, and the changes history has no event of its own for.
   // Written to each of them as one 'a' event at the end — in `finally`, so a
   // run that fails half-way still shows on the contacts it did reach.

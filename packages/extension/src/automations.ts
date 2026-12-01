@@ -607,8 +607,11 @@ export function writeActions(settings: SettingsBag | undefined, next: Automation
  * campaignSendsFor, webhookSendsFor, needsConfirm): the message becomes an
  * "add to campaign" step at the end.
  */
-export function readActionButtons(store: Pick<Store, 'settings'>): PresetAction[] {
-  return readActions(store).filter((a) => a.button).map(actionAsButton);
+export function readActionButtons(store: Pick<Store, 'settings' | 'tags' | 'tagGroups' | 'fieldDefs'>): PresetAction[] {
+  return readActions(store).filter((a) => a.button).map((a) => {
+    const button = actionAsButton(a);
+    return filterIsComplete(a.when, store) ? button : { ...button, blocked: FILTER_PROBLEM };
+  });
 }
 
 /** `step` gated by `cond` as well as by its own "If…". */
@@ -729,6 +732,9 @@ export function filterIsComplete(
   return !when || isCompleteQuery(when, buildFields(store.fieldDefs || {}, store.tags, store.tagGroups));
 }
 
+/** What's said when an action is refused because its filter isn't complete. */
+export const FILTER_PROBLEM = 'Its filter has an unfinished condition, or one on something since deleted. Finish or remove it.';
+
 /** Why an automation can't run yet, or null when it can. */
 export function whyNotRunnable(
   automation: Automation,
@@ -739,7 +745,7 @@ export function whyNotRunnable(
     return 'Choose the saved search the schedule should act on.';
   }
   if (!filterIsComplete(automation.when, store)) {
-    return 'Its filter has an unfinished condition, or one on something since deleted. Finish or remove it.';
+    return FILTER_PROBLEM;
   }
   if (automation.tagTriggers.some((t) => !store.tags?.[t.tagId])) {
     return 'A tag that starts it no longer exists. Choose another, or remove that trigger.';

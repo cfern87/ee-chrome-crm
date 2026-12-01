@@ -127,6 +127,11 @@ export interface PresetAction {
   steps: PresetStep[];
   createdAt: number;
   updatedAt?: number;
+  /**
+   * Why a press must do nothing, in words for the user. Worked out as the
+   * button is read (automations.readActionButtons), never stored.
+   */
+  blocked?: string;
 }
 
 /** Presets that delete need a confirmation click; nothing else does. */
@@ -381,6 +386,7 @@ export function newPresetAction(label: string, order: number): PresetAction {
  * that is gone.
  */
 export function stepsFor(preset: PresetAction, conv: Conversation, store: Store, now = Date.now()): Mutation[] {
+  if (preset.blocked) return [];
   const out: Mutation[] = [];
   const id = conv.id;
 
@@ -602,6 +608,7 @@ export function campaignSendsFor(
 ): PresetCampaignSend[] {
   const ctx: QueryContext = { now, tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs, history: store.history, savedSearches: store.savedSearches };
   const out: PresetCampaignSend[] = [];
+  if (preset.blocked) return out;
   for (const step of preset.steps) {
     if (step.kind !== 'addToCampaign') continue;
     const template = resolveMessage(store, step.templateId, step.template);
@@ -651,6 +658,7 @@ export function webhookSendsFor(
 ): PresetWebhookSend[] {
   const ctx: QueryContext = { now, tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs, history: store.history, savedSearches: store.savedSearches };
   const out: PresetWebhookSend[] = [];
+  if (preset.blocked) return out;
   for (const step of preset.steps) {
     if (step.kind !== 'sendWebhook' || !step.url.trim()) continue;
     const ids = new Set<string>();

@@ -44,6 +44,7 @@ import { ICON_DASHBOARD, ICON_CONTACTS, ICON_TASKS, ICON_CAMPAIGNS, ICON_AUTOMAT
 import { AutomationsPanel } from './AutomationsPanel';
 import { MessageTemplatesPanel } from './MessageTemplates';
 import { readActions, readActionButtons } from '../automations';
+import { BlockedActionsNote, blockedButton } from './ContactExtras';
 import { newTask, nextDueAt, countOpenTasks } from '../tasks';
 import { TasksPanel, type TaskHandlers } from './TasksPanel';
 import { Resizer } from '../ui/SplitPane';
@@ -1348,6 +1349,12 @@ export default function DashboardApp() {
     const preset = readActionButtons(storeRef.current).find((p) => p.id === presetId);
     setBulkPresetArmed(null);
     if (!preset) return;
+    // Blocked since the button was drawn: say so rather than "applied to 0".
+    if (preset.blocked) {
+      setBulkPresetWarn(true);
+      setBulkPresetResult(`“${preset.label}” didn’t run. ${preset.blocked}`);
+      return;
+    }
     setBulkPresetWarn(false);
     const { ids: _ids, ...chosenBy } = contactsSelection(Array.from(selectedIds));
     const { changed, skipped, notes } = await runPreset(
@@ -1368,10 +1375,17 @@ export default function DashboardApp() {
     }
   };
 
-  const handleDetailPreset = async (convId: string, preset: PresetAction) => {
+  const handleDetailPreset = async (convId: string, pressed: PresetAction) => {
+    // Read again, as the bulk press does: what it filters on may be gone since the button was drawn.
+    const preset = readActionButtons(storeRef.current).find((p) => p.id === pressed.id);
+    if (!preset) return;
     // Dropped if another contact has been opened since the press.
     const show = (running: boolean, result: { text: string; warn: boolean } | null) =>
       setDetailAction((cur) => (cur?.convId === convId ? { ...cur, running, result } : cur));
+    if (preset.blocked) {
+      setDetailAction({ convId, armedId: null, running: false, result: { text: `“${preset.label}” didn’t run. ${preset.blocked}`, warn: true } });
+      return;
+    }
     setDetailAction({ convId, armedId: null, running: true, result: null });
     let warn = false;
     const { changed, notes } = await runPreset(
@@ -3250,7 +3264,7 @@ function BulkPane(p: {
     padding: '6px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: 'pointer', ...extra,
   });
   const heading: React.CSSProperties = { fontSize: 11, fontWeight: 700, color: color.text.secondary, textTransform: 'uppercase', letterSpacing: 0.4, margin: `${space.md}px 0 ${space.xs}px` };
-  const armed = p.armedId ? p.actions.find((a) => a.id === p.armedId) : undefined;
+  const armed = p.armedId ? p.actions.find((a) => a.id === p.armedId && !a.blocked) : undefined;
   return (
     <Card>
       <div aria-busy={p.busy} style={p.busy ? { pointerEvents: 'none', opacity: 0.6, cursor: 'progress' } : undefined}>
@@ -3288,26 +3302,29 @@ function BulkPane(p: {
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               {p.actions.map((a) => {
                 const destructive = isDestructive(a);
-                const isArmed = p.armedId === a.id;
+                const isArmed = armed?.id === a.id;
                 const bg = isArmed || destructive ? color.danger.base : a.color || color.surface.raised;
                 return (
                   <button
                     key={a.id}
-                    title={a.description || describePreset(a, p.store)}
+                    disabled={!!a.blocked}
+                    title={a.blocked || a.description || describePreset(a, p.store)}
                     onClick={() => p.onAction(a)}
                     style={{
                       background: bg,
                       color: isArmed || destructive || a.color ? onColor(bg) : color.text.primary,
                       border: `1px solid ${isArmed || destructive ? color.danger.base : a.color || color.border.control}`,
                       padding: '5px 11px', borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: 'pointer',
+                      ...(a.blocked ? blockedButton : {}),
                     }}
                   >
-                    {isArmed ? `Yes, “${a.label}” ${p.count} contacts` : a.label}
+                    {a.blocked ? `⚠ ${a.label}` : isArmed ? `Yes, “${a.label}” ${p.count} contacts` : a.label}
                   </button>
                 );
               })}
-              {p.armedId && <button onClick={p.onCancelArmed} style={btn({ color: color.text.secondary, border: `1px solid ${color.border.control}` })}>Cancel</button>}
+              {armed && <button onClick={p.onCancelArmed} style={btn({ color: color.text.secondary, border: `1px solid ${color.border.control}` })}>Cancel</button>}
             </div>
+            <BlockedActionsNote actions={p.actions} onFix={p.onManageActions} />
             {armed && (
               <div style={{ fontSize: 12, color: color.danger.base, fontWeight: 600, marginTop: 6 }}>
                 {isDestructive(armed)
@@ -3315,7 +3332,7 @@ function BulkPane(p: {
                   : 'This action messages people: everyone selected goes into one campaign. Click it again to queue it.'}
               </div>
             )}
-            {p.result && !p.armedId && (
+            {p.result && !armed && (
               <div role="status" style={{ fontSize: 12, color: p.resultWarn ? color.danger.base : color.success.base, marginTop: 6 }}>
                 {p.resultWarn ? '⚠' : '✓'} {p.result}
               </div>

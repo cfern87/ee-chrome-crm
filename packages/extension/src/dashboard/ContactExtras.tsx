@@ -27,23 +27,40 @@ export interface QuickActionsState {
   onCancel: () => void;
 }
 
+/** How an action button looks while it can't run: plainly off, whatever its colour. */
+export const blockedButton: React.CSSProperties = {
+  background: color.surface.sunken, color: color.text.muted, border: `1px dashed ${color.border.control}`, cursor: 'not-allowed',
+};
+
+/** Why each blocked action is off, in view rather than only in its tooltip. */
+export function BlockedActionsNote({ actions, onFix }: { actions: PresetAction[]; onFix?: () => void }) {
+  const blocked = actions.filter((a) => a.blocked);
+  if (!blocked.length) return null;
+  return (
+    <div role="note" style={{ fontSize: 12, color: color.warning.base, marginTop: 6, lineHeight: 1.4 }}>
+      {blocked.map((a) => <div key={a.id}>⚠ “{a.label}” is off. {a.blocked}</div>)}
+      {onFix && <Button size="sm" variant="link" onClick={onFix}>Fix in Actions</Button>}
+    </div>
+  );
+}
+
 export function ContactQuickActions({ store, name, state }: { store: Store; name: string; state: QuickActionsState }) {
   const { actions, armedId, running, result, onAction, onCancel } = state;
   if (actions.length === 0) return null;
-  const armed = armedId ? actions.find((a) => a.id === armedId) : undefined;
+  const armed = armedId ? actions.find((a) => a.id === armedId && !a.blocked) : undefined;
   return (
     <div style={{ marginBottom: 20 }}>
       <div style={detailHeading}>Actions</div>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
         {actions.map((a) => {
-          const isArmed = armedId === a.id;
+          const isArmed = armed?.id === a.id;
           const red = isArmed || isDestructive(a);
           const bg = red ? color.danger.base : a.color || color.surface.raised;
           return (
             <button
               key={a.id}
-              disabled={running}
-              title={a.description || describePreset(a, store)}
+              disabled={running || !!a.blocked}
+              title={a.blocked || a.description || describePreset(a, store)}
               onClick={() => onAction(a)}
               style={{
                 background: bg,
@@ -51,14 +68,16 @@ export function ContactQuickActions({ store, name, state }: { store: Store; name
                 border: `1px solid ${red ? color.danger.base : a.color || color.border.control}`,
                 padding: '5px 11px', borderRadius: 6, fontSize: 12, fontWeight: 600,
                 cursor: running ? 'progress' : 'pointer', opacity: running ? 0.6 : 1,
+                ...(a.blocked ? blockedButton : {}),
               }}
             >
-              {isArmed ? `Apply “${a.label}”?` : a.label}
+              {a.blocked ? `⚠ ${a.label}` : isArmed ? `Apply “${a.label}”?` : a.label}
             </button>
           );
         })}
         {armed && <Button size="sm" variant="secondary" onClick={onCancel}>Cancel</Button>}
       </div>
+      <BlockedActionsNote actions={actions} />
       {armed && (
         <div style={{ fontSize: 12, color: color.danger.base, fontWeight: 600, marginTop: 6 }}>
           {isDestructive(armed)

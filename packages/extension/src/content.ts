@@ -1963,6 +1963,10 @@ function presetActionsHtml(presets: PresetAction[], store: Store, armedId: strin
     const armed = armedId === p.id;
     const destructive = isDestructive(p);
     const title = escapeHtml(p.description || describePreset(p, store));
+    // Still pressable, so the press can say why: a tooltip alone is easy to miss.
+    if (p.blocked) {
+      return `<button class="fb-crm-preset-btn fb-crm-preset-blocked" data-preset="${p.id}" aria-disabled="true" title="${escapeHtml(p.blocked)}">⚠ ${escapeHtml(p.label)}</button>`;
+    }
     if (armed) {
       return `<button class="fb-crm-preset-btn fb-crm-preset-armed" data-preset-confirm="${p.id}" title="${title}">Apply “${escapeHtml(p.label)}”?</button>
         <button class="fb-crm-preset-btn" data-preset-cancel="1" title="Cancel">✕</button>`;
@@ -3474,6 +3478,13 @@ function wirePanelActions(threadId: string) {
     const preset = readActionButtons(store).find((p) => p.id === presetId);
     const conv = store.conversations[threadId];
     if (!preset || !conv) return;
+    // Before anything else, the removed-thread marking below included.
+    if (preset.blocked) {
+      presetArmed = null;
+      presetNotice = { text: `“${preset.label}” didn’t run. ${preset.blocked} Edit it on the dashboard’s Actions page.`, error: true };
+      await renderPanel();
+      return;
+    }
 
     // A preset that deletes has to mark the contact removed before the write,
     // for the same reason the footer's delete does: auto-capture and the
@@ -3520,7 +3531,7 @@ function wirePanelActions(threadId: string) {
       const id = btn.dataset.preset!;
       const store = await getStore();
       const preset = readActionButtons(store).find((p) => p.id === id);
-      if (preset && needsConfirm(preset)) {
+      if (preset && !preset.blocked && needsConfirm(preset)) {
         presetArmed = id;
         presetNotice = null;
         await renderPanel();

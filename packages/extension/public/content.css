@@ -352,6 +352,13 @@
    clicks — the first only arms the confirmation below. */
 .fb-crm-preset-danger { border-color: #f0b7b7; color: #c53030; }
 
+/* An action that can't run until it is fixed (PresetAction.blocked). */
+.fb-crm-preset-blocked {
+  border-style: dashed;
+  color: #65676b;
+  cursor: help;
+}
+
 .fb-crm-preset-armed {
   background: #e53e3e;
   border-color: #e53e3e;
