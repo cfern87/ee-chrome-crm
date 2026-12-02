@@ -272,6 +272,8 @@ export function DashboardPanel({
   const [draftShortname, setDraftShortname] = useState('');
   /** The tile whose Remove is waiting on a second click, if any. */
   const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
+  /** True while "Reset to default order" waits for a second click. */
+  const [confirmingReset, setConfirmingReset] = useState(false);
   /** Tile id being dragged, and where it would land. */
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropAt, setDropAt] = useState<DropTarget>(null);
@@ -556,17 +558,30 @@ export function DashboardPanel({
     <div style={{ maxWidth: 900 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, marginBottom: 14 }}>
         <SectionTitle>Saved queries</SectionTitle>
-        {tiles.length > 1 && (
+        {tiles.length > 1 && (confirmingReset && isCustomOrder ? (
+          <span style={{ display: 'flex', gap: space.xs, marginLeft: 'auto', alignItems: 'center' }}>
+            <span style={{ fontSize: 12, color: color.text.secondary }}>Put every tile back in the default order? Your arrangement will be lost.</span>
+            <Button
+              size="sm"
+              variant="danger-solid"
+              onClick={() => { setConfirmingReset(false); onReorderTiles([]); }}
+              title="Replaces your custom tile arrangement with the default order"
+            >
+              Reset order
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setConfirmingReset(false)}>Keep my order</Button>
+          </span>
+        ) : (
           <Button
             variant="ghost"
-            onClick={() => onReorderTiles([])}
+            onClick={() => setConfirmingReset(true)}
             disabled={!isCustomOrder}
             title={isCustomOrder ? 'Put the tiles back in their default order' : 'The tiles are already in their default order'}
             style={{ marginLeft: 'auto' }}
           >
             Reset to default order
           </Button>
-        )}
+        ))}
         <Button
           onClick={startNewRatio}
           title="A tile that combines saved searches into one number — a rate like “Replied out of Messaged”"

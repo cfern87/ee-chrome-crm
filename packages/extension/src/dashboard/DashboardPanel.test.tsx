@@ -73,6 +73,10 @@ const handleFor = (el: Element, id: string) =>
   el.querySelector(`[data-tile-id="${id}"] button[draggable]`) as HTMLButtonElement;
 const resetButton = (el: Element) =>
   Array.from(el.querySelectorAll('button')).find((b) => b.textContent === 'Reset to default order')!;
+const confirmButton = (el: Element) =>
+  Array.from(el.querySelectorAll('button')).find((b) => b.textContent === 'Reset order')!;
+const keepButton = (el: Element) =>
+  Array.from(el.querySelectorAll('button')).find((b) => b.textContent === 'Keep my order')!;
 
 function key(target: Element, k: string) {
   act(() => { target.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })); });
@@ -127,14 +131,29 @@ describe('DashboardPanel tile order', () => {
     expect(writes).toEqual([['search:c', 'search:a', 'search:b']]);
   });
 
-  it('resets to the default order', () => {
+  it('resets to the default order only after a confirmation', () => {
     const writes: string[][] = [];
     const el = mount(writes);
     key(handleFor(el, 'search:c'), 'Home');
     expect(tileNames(el)).toEqual(['search:c', 'search:a', 'search:b']);
     act(() => { resetButton(el).click(); });
+    // The first click only asks; nothing is written yet.
+    expect(writes).toHaveLength(1);
+    expect(tileNames(el)).toEqual(['search:c', 'search:a', 'search:b']);
+    act(() => { confirmButton(el).click(); });
     expect(writes.at(-1)).toEqual([]);
     expect(tileNames(el)).toEqual(['search:a', 'search:b', 'search:c']);
     expect(resetButton(el).disabled).toBe(true);
+  });
+
+  it('keeps a custom order when the reset is cancelled', () => {
+    const writes: string[][] = [];
+    const el = mount(writes);
+    key(handleFor(el, 'search:c'), 'Home');
+    act(() => { resetButton(el).click(); });
+    act(() => { keepButton(el).click(); });
+    expect(writes).toHaveLength(1);
+    expect(tileNames(el)).toEqual(['search:c', 'search:a', 'search:b']);
+    expect(resetButton(el).disabled).toBe(false);
   });
 });
