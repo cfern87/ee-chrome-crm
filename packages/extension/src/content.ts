@@ -35,6 +35,7 @@ import { readableFill, chipOutline, ON_DARK } from './ui/contrast';
 import { eyeOffSvgMarkup } from './ui/icons';
 import type { Mutation, ThreadProfile } from './mutations';
 import { createPrefStore } from './uiPrefStore';
+import { launcherSignals, launcherTooltip, launcherPrefName, type LauncherContext } from './launcherSignals';
 import { readUiPref, type UiMutation } from './uiPrefs';
 import { PLATFORM_URL, SESSION_KEY } from './license';
 
@@ -1394,6 +1395,7 @@ if (isExtensionAlive()) {
       storeCache = null;
       invalidateThreadIndex();
       scheduleSidebarInject();
+      void refreshLauncherSignals();
       // Skip the panel rebuild if this change is the echo of our own save —
       // the action handlers already call renderPanel() explicitly when needed.
       // Rebuilding here on every self-write created a render→save→onChanged
@@ -2193,9 +2195,10 @@ function buildLauncher() {
   try {
     const btn = document.createElement('button');
     btn.id = 'fb-crm-launcher';
-    btn.textContent = '🏷️ CRM';
+    btn.innerHTML = '<span class="fb-crm-launcher-label">🏷️ CRM</span><span class="fb-crm-launcher-signals" aria-live="polite"></span>';
     btn.title = PRODUCT_NAME;
     btn.addEventListener('click', togglePanel);
+    launcherSignalsHtml = '';
 
     console.log('[CRM] Appending button to document.body (body exists?', !!document.body, ')');
     document.body.appendChild(btn);
@@ -2217,8 +2220,73 @@ function buildLauncher() {
 
     panelEl = panel;
     console.log('[CRM] buildLauncher complete, panelEl set');
+    void refreshLauncherSignals();
   } catch (e) {
     console.error('[CRM] buildLauncher error:', e);
+  }
+}
+
+// ---- What the button says about the open conversation ----
+//
+// The panel is usually closed, so the button carries what must not be missed
+// while typing — overdue / pending to-dos and the like (launcherSignals.ts).
+// Each signal is switched on or off in Settings → Behavior, synced per person.
+// Recomputed on navigation, on store changes, after a panel render and on the
+// 2s safety tick (which is also what turns a to-do overdue on time). Writes the
+// DOM only when the result changed.
+
+let launcherSignalsHtml = '';
+let launcherRefreshing = false;
+/** A refresh asked for while one was running: run again once it ends (it may have read the old page). */
+let launcherRefreshAgain = false;
+let launcherPrefsWatched = false;
+
+async function refreshLauncherSignals(): Promise<void> {
+  const btn = document.getElementById('fb-crm-launcher');
+  if (!btn) return;
+  if (launcherRefreshing) { launcherRefreshAgain = true; return; }
+  launcherRefreshing = true;
+  try {
+    if (!launcherPrefsWatched) {
+      launcherPrefsWatched = true;
+      panelPrefs.subscribe(() => { void refreshLauncherSignals(); });
+    }
+    const threadId = isMessagesPage() ? getActiveThreadId() : null;
+    let ctx: LauncherContext | null = null;
+    if (threadId && await isSignedIn()) {
+      const store = await getStore();
+      ctx = {
+        conv: findConversationForThread(store, threadId),
+        now: Date.now(),
+        tags: store.tags || {},
+        tagGroups: store.tagGroups || {},
+      };
+    }
+    const signals = ctx
+      ? launcherSignals(ctx, (id) => {
+          const v = panelPrefs.current(launcherPrefName(id));
+          return typeof v === 'boolean' ? v : undefined;
+        })
+      : [];
+    const html = signals
+      .map((s) => `<span class="fb-crm-launcher-signal fb-crm-launcher-signal--${s.tone}" data-signal="${escapeAttr(s.id)}">${escapeHtml(s.text)}</span>`)
+      .join('');
+    const title = ctx ? launcherTooltip(ctx, PRODUCT_NAME) : PRODUCT_NAME;
+    const live = document.getElementById('fb-crm-launcher');
+    if (!live) return;
+    if (html !== launcherSignalsHtml) {
+      launcherSignalsHtml = html;
+      const holder = live.querySelector('.fb-crm-launcher-signals');
+      if (holder) holder.innerHTML = html;
+      live.classList.toggle('fb-crm-launcher--has-signals', signals.length > 0);
+      live.classList.toggle('fb-crm-launcher--danger', signals.some((s) => s.tone === 'danger'));
+    }
+    if (live.title !== title) live.title = title;
+  } catch (e) {
+    console.warn('[CRM] launcher signals not updated:', e);
+  } finally {
+    launcherRefreshing = false;
+    if (launcherRefreshAgain) { launcherRefreshAgain = false; void refreshLauncherSignals(); }
   }
 }
 
@@ -2415,6 +2483,7 @@ async function renderPanel(): Promise<void> {
   restorePanelScroll();
   revealQuickTagFunnel();
   if (panelAnchor) positionPanelAt(panelAnchor);
+  void refreshLauncherSignals();
 }
 
 // Where the panel body was scrolled to, for the contact it was showing. Every
@@ -4066,6 +4135,7 @@ function watchNavigation() {
       if (shouldShowLauncher()) {
         console.log('[CRM] Navigated to Messenger/profile page, building launcher');
         buildLauncher();
+        void refreshLauncherSignals();
         if (isMessagesPage()) scheduleSidebarInject();
       } else {
         console.log('[CRM] Navigated away from Messenger/profile page, removing launcher');
@@ -4348,6 +4418,7 @@ function init() {
   setInterval(() => {
     if (shouldShowLauncher()) {
       buildLauncher();      // no-op if it already exists; self-heals if removed
+      void refreshLauncherSignals();
       if (!document.getElementById('fb-crm-launcher')) {
         // Only worth saying when something is actually wrong — the routine
         // "still there, injecting" chatter every 2s just buries real messages.

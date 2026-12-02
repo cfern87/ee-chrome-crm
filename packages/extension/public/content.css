@@ -22,6 +22,31 @@
 
 #fb-crm-launcher:hover { filter: brightness(1.08); }
 
+/* What the open conversation needs you to know, carried on the button itself
+   (launcherSignals.ts) so it's seen with the panel closed. */
+#fb-crm-launcher { display: inline-flex; align-items: center; gap: 8px; max-width: min(560px, calc(100vw - 40px)); }
+#fb-crm-launcher.fb-crm-launcher--has-signals { padding: 6px 8px 6px 14px; }
+#fb-crm-launcher.fb-crm-launcher--danger {
+  box-shadow: 0 0 0 2px #fff, 0 0 0 4px #e41e3f, 0 4px 12px rgba(0, 0, 0, 0.25);
+}
+.fb-crm-launcher-label { white-space: nowrap; }
+.fb-crm-launcher-signals { display: inline-flex; gap: 4px; min-width: 0; overflow: hidden; }
+.fb-crm-launcher-signals:empty { display: none; }
+.fb-crm-launcher-signal {
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.fb-crm-launcher-signal--danger { background: #e41e3f; color: #fff; }
+.fb-crm-launcher-signal--attention { background: #fff; color: #054aa6; }
+.fb-crm-launcher-signal--info { background: rgba(255, 255, 255, 0.2); color: #fff; font-weight: 600; }
+
 /* ---- Floating panel ---- */
 
 #fb-crm-panel {
