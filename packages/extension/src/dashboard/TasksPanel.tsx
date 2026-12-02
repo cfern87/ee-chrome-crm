@@ -11,7 +11,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import type { Conversation } from '../storage';
 import {
   sortTasks, formatDue, isOverdue, dueToInputs, inputsToDue, priorityOf, tasksOf,
-  rescheduleDue, RESCHEDULE_DAYS, TASK_PRIORITIES, TASK_TITLE_MAX, TASK_NOTES_MAX,
+  rescheduleDue, inFollowUps, RESCHEDULE_DAYS, TASK_PRIORITIES, TASK_TITLE_MAX, TASK_NOTES_MAX,
   type FollowUpTask, type NewTaskInput, type TaskPatch, type TaskPriority,
 } from '../tasks';
 import {
@@ -420,7 +420,7 @@ export function ContactPicker({ conversations, value, onChange }: {
     const needle = q.trim().toLowerCase();
     if (!needle) return [];
     return conversations
-      .filter((c) => (c.participantName || '').toLowerCase().includes(needle))
+      .filter((c) => inFollowUps(c) && (c.participantName || '').toLowerCase().includes(needle))
       .sort((a, b) => (b.lastMessageTime || 0) - (a.lastMessageTime || 0))
       .slice(0, 8);
   }, [q, conversations]);
@@ -462,7 +462,6 @@ export function ContactPicker({ conversations, value, onChange }: {
               }}
             >
               {c.participantName || 'Unknown'}
-              {c.archived && <span style={{ color: color.text.muted }}> · archived</span>}
             </button>
           ))}
         </div>

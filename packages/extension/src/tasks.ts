@@ -334,10 +334,22 @@ export interface TaskEntry {
   conv: Conversation;
 }
 
-/** Every task in the store, each paired with its contact. Unsorted. */
+/**
+ * Whether a contact takes part in follow-ups at all. Archived ones don't: their
+ * tasks stay on the record (unarchiving brings them back) but are not listed,
+ * counted or nudged about. Anything that works ACROSS contacts, or prompts the
+ * user to act, asks this rather than deciding for itself. Search is separate:
+ * it has its own archive scope, chosen by the user.
+ */
+export function inFollowUps(conv: Pick<Conversation, 'archived'>): boolean {
+  return !conv.archived;
+}
+
+/** Every follow-up in the store, each paired with its contact. Unsorted. */
 export function allTasks(store: Pick<Store, 'conversations'>): TaskEntry[] {
   const out: TaskEntry[] = [];
   for (const conv of Object.values(store.conversations)) {
+    if (!inFollowUps(conv)) continue;
     for (const task of tasksOf(conv)) out.push({ task, conv });
   }
   return out;
@@ -347,11 +359,10 @@ export function countOpenTasks(store: Pick<Store, 'conversations'>): { open: num
   const now = Date.now();
   let open = 0;
   let overdue = 0;
-  for (const conv of Object.values(store.conversations)) {
-    for (const t of openTasksOf(conv)) {
-      open++;
-      if (isOverdue(t, now)) overdue++;
-    }
+  for (const { task } of allTasks(store)) {
+    if (task.done) continue;
+    open++;
+    if (isOverdue(task, now)) overdue++;
   }
   return { open, overdue };
 }

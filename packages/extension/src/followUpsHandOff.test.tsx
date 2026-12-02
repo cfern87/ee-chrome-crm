@@ -30,7 +30,7 @@ describe('Follow-ups → Contacts', () => {
   const listed = () => NAMES.filter((n) => [...container!.querySelectorAll('[role="option"]')].some((o) => o.textContent?.includes(n)));
   const click = async (el: Element) => { await act(async () => { (el as HTMLElement).click(); }); };
 
-  it('lists exactly the people behind the follow-ups, archived ones included, until cleared', async () => {
+  it('lists exactly the people behind the follow-ups, never archived ones, until cleared', async () => {
     const h = await bootBackground({
       personal: storeOf([
         person('a', 'Ann Zed', { tasks: [task('t1')] }),
@@ -47,10 +47,10 @@ describe('Follow-ups → Contacts', () => {
     expect(listed()).toEqual(['Ann Zed', 'Bob Zed']);
 
     await click(find(/^Follow-ups/));
-    await click(find(/^View 2 matching contacts/));
+    await click(find(/^View 1 matching contact/));
 
-    expect(listed()).toEqual(['Ann Zed', 'Cat Moss']);
-    expect(container.textContent).toContain('Showing 2 of 2 contacts from Follow-ups: All open');
+    expect(listed()).toEqual(['Ann Zed']);
+    expect(container.textContent).toMatch(/Showing 1 of 1 contacts? from Follow-ups: All open/);
 
     await click(find(/^Show all contacts$/));
     expect(listed()).toEqual(['Ann Zed', 'Bob Zed']);
