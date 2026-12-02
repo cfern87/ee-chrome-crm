@@ -2055,7 +2055,7 @@ function tasksSectionHtml(conv: Conversation): string {
           <div class="fb-crm-task-title">${pri === 'high' ? '<span class="fb-crm-task-pri">!</span>' : ''}${escapeHtml(t.title)}</div>
           <div class="fb-crm-task-due">${escapeHtml(formatDue(t, now))}</div>
           <div class="fb-crm-task-resched" role="group" aria-label="Reschedule">${RESCHEDULE_DAYS
-            .map((n) => `<button type="button" data-task-resched="${escapeAttr(t.id)}" data-days="${n}" title="Due ${n} days from today">+${n}d</button>`)
+            .map((n) => `<button type="button" data-task-resched="${escapeAttr(t.id)}" data-days="${n}" title="${n === 1 ? 'Due tomorrow' : `Due ${n} days from today`}">+${n}d</button>`)
             .join('')}</div>
         </div>
       </div>`;

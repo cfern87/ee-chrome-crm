@@ -322,7 +322,7 @@ export function TaskRow({ task, conv, now, handlers, conversationId, onOpenConta
                   key={n}
                   size="sm"
                   variant="ghost"
-                  title={`Due ${n} days from today`}
+                  title={n === 1 ? 'Due tomorrow' : `Due ${n} days from today`}
                   onClick={() => handlers.onUpdateTask(conversationId, task.id, rescheduleDue(task, n, Date.now()))}
                   style={{ padding: '0 6px', minHeight: 0, height: 20, fontSize: 11 }}
                 >

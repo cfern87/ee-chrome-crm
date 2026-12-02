@@ -217,7 +217,7 @@ export function dueFromOffset(days: number, time: string | undefined, now: numbe
 }
 
 /** The one-click reschedule offsets offered on every open task, in days. */
-export const RESCHEDULE_DAYS = [3, 5, 7, 10];
+export const RESCHEDULE_DAYS = [1, 3, 5, 7, 10];
 
 /**
  * New due date for "+N days": counted from today, not from the old due date —
