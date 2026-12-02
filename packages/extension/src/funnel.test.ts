@@ -32,6 +32,11 @@ function conv(tags: string[]): Conversation {
   };
 }
 
+const NOV_3 = new Date(2026, 10, 3, 12).getTime();
+const DEC_1 = new Date(2026, 11, 1, 12).getTime();
+const day = (at: number) => new Date(at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+const dated = (stamps: Record<string, number>): Conversation => ({ ...conv(Object.keys(stamps)), tagAddedAt: stamps });
+
 // A four-stage "Stage" funnel, deliberately declared out of order so the tests
 // exercise tagDisplayOrder rather than object key order.
 const STAGES = {
@@ -127,7 +132,7 @@ describe('stageEditsFor', () => {
 
 describe('describeStage', () => {
   it('names the stage and the position', () => {
-    expect(describeStage(funnel(conv(['qualified'])))).toBe('stage: qualified (3 of 4)');
+    expect(describeStage(funnel(conv(['qualified'])))).toBe('stage: qualified (3 of 4), set date not recorded');
   });
 
   it('says so when the contact has not entered', () => {
@@ -144,7 +149,7 @@ describe('stagePosition and stageTitle', () => {
   it('names the stage a segment moves to, and the one the contact is at', () => {
     const view = funnel(conv(['qualified']));
     expect(stageTitle(view, 0)).toMatch(/^Move to stage 1 of 4: \S+/);
-    expect(stageTitle(view, 2)).toBe('Currently at stage 3 of 4: qualified — click to clear stage');
+    expect(stageTitle(view, 2)).toBe('Currently at stage 3 of 4: qualified (set date not recorded) — click to clear stage');
   });
 });
 
@@ -168,7 +173,33 @@ describe('additive funnels (the default)', () => {
 
   it('titles say add / remove rather than move / clear', () => {
     const view = additive(conv(['contacted', 'won']));
-    expect(stageTitle(view, 0)).toBe('Add stage 1 of 4: New');
-    expect(stageTitle(view, 1)).toBe('Has stage 2 of 4: contacted — click to remove this tag');
+    expect(stageTitle(view, 0)).toContain('Click to add stage 1 of 4: New');
+    expect(stageTitle(view, 1)).toContain('Click to remove contacted');
+  });
+
+  it('a single held stage says when it was set', () => {
+    const view = additive(dated({ contacted: NOV_3 }));
+    expect(stageTitle(view, 1)).toBe(`Has stage 2 of 4: contacted (set ${day(NOV_3)}) — click to remove this tag`);
+    expect(describeStage(view)).toBe(`stage: contacted (2 of 4), set ${day(NOV_3)}`);
+  });
+
+  it('several held stages are each listed with their own date, from any segment', () => {
+    const view = additive(dated({ contacted: NOV_3, won: DEC_1 }));
+    const list = `• 2. contacted — set ${day(NOV_3)}
+• 4. won — set ${day(DEC_1)}`;
+    expect(stageTitle(view, 0)).toBe(`2 of 4 stages set:
+${list}
+Click to add stage 1 of 4: New`);
+    expect(stageTitle(view, 3)).toBe(`2 of 4 stages set:
+${list}
+Click to remove won`);
+    expect(describeStage(view)).toBe(`stage: 2 of 4 stages set
+${list}`);
+  });
+
+  it('an exclusive funnel dates only the stage it is at', () => {
+    const view = funnel(dated({ contacted: NOV_3, won: DEC_1 }));
+    expect(stageTitle(view, 3)).toBe(`Currently at stage 4 of 4: won (set ${day(DEC_1)}) — click to clear stage`);
+    expect(describeStage(view)).toBe(`stage: won (4 of 4), set ${day(DEC_1)}`);
   });
 });

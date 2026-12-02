@@ -2602,7 +2602,6 @@ export default function DashboardApp() {
                     <span style={{ flex: 1, fontWeight: 600, color: color.accent.base, minWidth: 0 }}>
                       {selectedIds.size} selected
                       {offPageSelected > 0 && <span style={{ fontWeight: 500, color: color.text.secondary }}> · {offPageSelected} on other pages</span>}
-                      <span style={{ fontWeight: 500, color: color.text.secondary }}> · actions on the right</span>
                     </span>
                   ) : (
                     <label style={{ flex: 1, cursor: 'pointer', fontWeight: 500, color: color.text.secondary }}>
@@ -3335,7 +3334,7 @@ function BulkPane(p: {
       <div aria-busy={p.busy} style={p.busy ? { pointerEvents: 'none', opacity: 0.6, cursor: 'progress' } : undefined}>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: space.sm }}>
           <Text size="strong" weight="bold" style={{ flex: 1 }}>
-            {p.count} selected
+            Bulk Actions for {p.count} {p.count === 1 ? 'Contact' : 'Contacts'}
             {p.offPage > 0 && <span style={{ fontWeight: 500, fontSize: 12, color: color.text.secondary }}> · {p.offPage} on other pages</span>}
           </Text>
           <Button size="sm" variant="link" onClick={p.onClear}>Clear selection</Button>
