@@ -49,7 +49,7 @@ import {
   type PresetStep, type PresetAction,
 } from './presets';
 import {
-  filterByQuery, normalizeQuery, isQueryEmpty, matchesQuery, isCompleteQuery, buildFields,
+  filterByQuery, normalizeQuery, isQueryEmpty, matchesQuery, isCompleteQuery, canApplyQuery, buildFields,
   type QueryGroup, type QueryContext, type SavedSearch,
 } from './search';
 import { writeCollection, type SettingsBag, type SettingsCollection } from './settingsMerge';
@@ -607,10 +607,11 @@ export function writeActions(settings: SettingsBag | undefined, next: Automation
  * campaignSendsFor, webhookSendsFor, needsConfirm): the message becomes an
  * "add to campaign" step at the end.
  */
-export function readActionButtons(store: Pick<Store, 'settings' | 'tags' | 'tagGroups' | 'fieldDefs'>): PresetAction[] {
+export function readActionButtons(store: Pick<Store, 'settings' | 'tags' | 'tagGroups' | 'fieldDefs' | 'savedSearches'>): PresetAction[] {
   return readActions(store).filter((a) => a.button).map((a) => {
     const button = actionAsButton(a);
-    return filterIsComplete(a.when, store) ? button : { ...button, blocked: FILTER_PROBLEM };
+    const problem = actionFilterProblem(a, store);
+    return problem ? { ...button, blocked: problem } : button;
   });
 }
 
@@ -726,14 +727,36 @@ export function hasRunnableSource(automation: Automation, store: Pick<Store, 'sa
  * applied (unfinished, or on a field since deleted) would be skipped by the
  * search, letting through people it was meant to leave out.
  */
-export function filterIsComplete(
-  when: QueryGroup | undefined, store: Partial<Pick<Store, 'fieldDefs' | 'tags' | 'tagGroups'>>,
-): boolean {
-  return !when || isCompleteQuery(when, buildFields(store.fieldDefs || {}, store.tags, store.tagGroups));
+export function filterIsComplete(when: QueryGroup | undefined, store: FilterStore): boolean {
+  return !when || isCompleteQuery(when, buildFields(store.fieldDefs || {}, store.tags, store.tagGroups), store.savedSearches);
 }
+
+/** What a filter is checked against: what its conditions can refer to. */
+type FilterStore = Partial<Pick<Store, 'fieldDefs' | 'tags' | 'tagGroups' | 'savedSearches'>>;
 
 /** What's said when an action is refused because its filter isn't complete. */
 export const FILTER_PROBLEM = 'Its filter has an unfinished condition, or one on something since deleted. Finish or remove it.';
+
+/** The same, for a step's own "If…". */
+export const STEP_PROBLEM = 'A step’s “If…” has an unfinished condition, or one on something since deleted. Finish or remove it.';
+
+/** Why the action's own conditions ("Only run if…" and each step's "If…") can't all be applied, or null. */
+export function actionFilterProblem(a: Pick<Automation, 'when' | 'steps'>, store: FilterStore): string | null {
+  if (!filterIsComplete(a.when, store)) return FILTER_PROBLEM;
+  return a.steps.every((s) => filterIsComplete(s.when, store)) ? null : STEP_PROBLEM;
+}
+
+/**
+ * Why a saved search can't safely choose who gets something, or null. In the
+ * contact list a condition it can't apply is skipped where you can see it;
+ * unattended, that quietly reaches people the search was meant to leave out.
+ * A search with no conditions is fine: it means everyone.
+ */
+export function savedSearchProblem(search: SavedSearch, store: FilterStore): string | null {
+  const fields = buildFields(store.fieldDefs || {}, store.tags, store.tagGroups);
+  return canApplyQuery(normalizeQuery(search.query), fields, store.savedSearches, [search.id]) ? null
+    : `The saved search “${search.name}” has a condition that can’t be applied (unfinished, or on something since deleted). Fix it in Contacts.`;
+}
 
 /** Why an automation can't run yet, or null when it can. */
 export function whyNotRunnable(
@@ -744,9 +767,10 @@ export function whyNotRunnable(
   if (automation.everyMinutes > 0 && !hasRunnableSource(automation, store)) {
     return 'Choose the saved search the schedule should act on.';
   }
-  if (!filterIsComplete(automation.when, store)) {
-    return FILTER_PROBLEM;
-  }
+  const source = automation.everyMinutes > 0 && automation.kind === 'search' && automation.savedSearchId
+    ? store.savedSearches?.[automation.savedSearchId] : undefined;
+  const problem = (source && savedSearchProblem(source, store)) || actionFilterProblem(automation, store);
+  if (problem) return problem;
   if (automation.tagTriggers.some((t) => !store.tags?.[t.tagId])) {
     return 'A tag that starts it no longer exists. Choose another, or remove that trigger.';
   }

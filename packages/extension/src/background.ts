@@ -134,7 +134,7 @@ import {
 import { MAX_READ_STATE_WRITES } from './mutations';
 import { e2eeVariantOf } from './threadUrl';
 import {
-  readActions, shortTagTrigger, resolveUnread, contactsPassingCondition, filterIsComplete, FILTER_PROBLEM, messageSentTargets, messageReadHits, repliedHits, matchSavedSearch, planActions, planMessage, messageSkipped, isDue, whyNotRunnable, automationChangesOf,
+  readActions, shortTagTrigger, resolveUnread, contactsPassingCondition, actionFilterProblem, savedSearchProblem, messageSentTargets, messageReadHits, repliedHits, matchSavedSearch, planActions, planMessage, messageSkipped, isDue, whyNotRunnable, automationChangesOf,
   tagTriggerHits, withResolvedMessage, normalizeAutomation,
   AUTOMATION_RUNS_KEY,
   type Automation, type AutomationRun, type AutomationRuns, type UnreadScanReport,
@@ -1984,6 +1984,8 @@ async function runSearchAutomationJob(id: string, trigger: AutomationRun['trigge
     if (!ids) {
       const search = automation.savedSearchId ? store.savedSearches[automation.savedSearchId] : undefined;
       if (!search) throw new Error('It has no saved search to run on. Use “Run on…” to choose who.');
+      const problem = savedSearchProblem(search, store);
+      if (problem) throw new Error(problem);
       ids = matchSavedSearch(search, store).map((c) => c.id);
       chosenBy = savedSearchPart(search, store);
     }
@@ -2039,12 +2041,13 @@ async function noteAutomationMessaged(automationId: string, threadIds: string[])
 async function applyAutomationActions(automation: Automation, allIds: string[], ctx: RunLogContext): Promise<Partial<AutomationRun>> {
   // "Only run if...": everyone else is left out of the steps AND the message.
   let ids = allIds;
-  if (automation.when) {
+  if (automation.when || automation.steps.some((s) => s.when)) {
     const store = await loadStoreIn(ctx.workspace);
     // Checked again here: an unread scan takes minutes, long enough for a
-    // field the filter uses to be deleted after the run was allowed to start.
-    if (!filterIsComplete(automation.when, store)) throw new Error(FILTER_PROBLEM);
-    ids = contactsPassingCondition(automation, allIds, store);
+    // field a condition uses to be deleted after the run was allowed to start.
+    const problem = actionFilterProblem(automation, store);
+    if (problem) throw new Error(problem);
+    if (automation.when) ids = contactsPassingCondition(automation, allIds, store);
   }
   // Who this run touched, and the changes history has no event of its own for.
   // Written to each of them as one 'a' event at the end — in `finally`, so a
@@ -2299,7 +2302,7 @@ async function previewActionMessage(raw: unknown, ws: string): Promise<ActionMes
   if (!automation || !message || automation.kind !== 'search' || !automation.savedSearchId) return null;
   const store = await loadStoreIn(ws);
   const search = store.savedSearches[automation.savedSearchId];
-  if (!search) return null;
+  if (!search || savedSearchProblem(search, store) || actionFilterProblem(automation, store)) return null;
   const ids = contactsPassingCondition(automation, matchSavedSearch(search, store).map((c) => c.id), store);
   const campaigns = await loadCampaigns();
   const { before, lastMessaged } = messageHistory(automation.id, campaigns, (await getAutomationMessaged())[automation.id], ws);
@@ -2753,6 +2756,12 @@ async function startDueScheduled(all: Campaign[], now = Date.now()): Promise<boo
       store = { ...EMPTY_STORE };
     }
     const res = resolveAudience(c.audience, store, now);
+    // Its saved search can't be applied as written. Left scheduled, not marked
+    // sent to nobody: it starts once the search is fixed.
+    if (res.blocked) {
+      console.warn(`[CRM] scheduled campaign "${c.name}" is held. ${res.blocked}`);
+      continue;
+    }
     // A linked saved template is read now, from the same copy of the workspace
     // as the contacts.
     activateScheduled(c, res.recipients, res.matched, now, resolveMessage(store, c.templateId, c.template));

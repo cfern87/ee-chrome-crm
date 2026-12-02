@@ -623,13 +623,36 @@ export function conditionIssue(cond: Condition, fields: FieldDef[]): string | nu
 }
 
 /**
- * Every condition ready to apply and no group left empty. The evaluator skips
- * what it can't apply, so anything less would match more people than the query
- * says — everyone, if its only condition is the unusable one.
+ * Can every condition be applied as written, those in the saved searches it
+ * refers to included? The evaluator skips a condition it can't apply, and
+ * treats a deleted or circular reference as matching nobody — which "is none
+ * of" turns into everybody. An empty query passes: it says "everyone".
  */
-export function isCompleteQuery(node: QueryNode, fields: FieldDef[]): boolean {
-  if (node.type === 'condition') return !conditionIssue(node, fields);
-  return node.children.length > 0 && node.children.every((c) => isCompleteQuery(c, fields));
+export function canApplyQuery(
+  node: QueryNode, fields: FieldDef[], savedSearches: Record<string, SavedSearch> | undefined, visiting: string[] = [],
+): boolean {
+  if (node.type === 'group') return node.children.every((c) => canApplyQuery(c, fields, savedSearches, visiting));
+  if (conditionIssue(node, fields)) return false;
+  if (node.field !== 'savedSearch') return true;
+  return (node.values || []).every((id) => {
+    const search = savedSearches?.[id];
+    return !!search && !visiting.includes(id)
+      && canApplyQuery(normalizeQuery(search.query), fields, savedSearches, [...visiting, id]);
+  });
+}
+
+function hasEmptyGroup(node: QueryNode): boolean {
+  return node.type === 'group' && (node.children.length === 0 || node.children.some(hasEmptyGroup));
+}
+
+/**
+ * For a filter added to an action: every condition ready to apply and no group
+ * left empty. Anything less would match more people than it says.
+ */
+export function isCompleteQuery(
+  node: QueryNode, fields: FieldDef[], savedSearches?: Record<string, SavedSearch>,
+): boolean {
+  return !hasEmptyGroup(node) && canApplyQuery(node, fields, savedSearches);
 }
 
 // ---------------------------------------------------------------------------

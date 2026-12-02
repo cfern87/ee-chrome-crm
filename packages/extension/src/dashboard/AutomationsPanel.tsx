@@ -16,7 +16,7 @@ import type { Store, SaveResult } from '../storage';
 import {
   readActions, writeActions, newAction, hasRunnableSource,
   whyNotRunnable, describeSchedule, describeRun, describeActions, describeTriggers, matchSavedSearch,
-  contactsPassingCondition, filterIsComplete,
+  contactsPassingCondition, filterIsComplete, actionFilterProblem, savedSearchProblem,
   AUTOMATION_RUNS_KEY, DEPTH_OPTIONS, SCHEDULE_OPTIONS, MAX_AUTOMATIONS, MESSAGE_CAP_OPTIONS, DEFAULT_MESSAGE_CAP,
   DAILY_MINUTES, formatHour, isCalendarMinutes, calendarFor, MONTH_NAMES, WEEKDAY_NAMES, ordinal,
   type Automation, type AutomationRuns, type AutomationRun, type AutomationMessage, type TagTrigger, type CalendarRule, type MonthDay,
@@ -475,7 +475,7 @@ function ActionCard({
             </Stack>
             <Text size="small" tone="secondary"><strong>Does:</strong> {does}</Text>
             {filterWords && <Text size="small" tone="secondary"><strong>Only if:</strong> {filterWords}</Text>}
-            {search && filterIsComplete(a.when, store) && (
+            {search && !savedSearchProblem(search, store) && !actionFilterProblem(a, store) && (
               <Text size="small" tone="muted">
                 <MatchCount search={search} when={a.when} store={store} lead="The schedule’s search matches" /> ·{' '}
                 <Button size="sm" variant="link" onClick={() => onOpenSearch(narrowedSearch(search, a.when))}>show them</Button>
@@ -584,7 +584,11 @@ function RunOnPanel({ actions, store, runningIds, editingId, onCancel, onRun }: 
     () => (custom ? (complete ? newSavedSearch('Custom search', query, 0) : undefined) : store.savedSearches[listId]),
     [custom, complete, query, listId, store.savedSearches],
   );
-  const listed = useMemo(() => (search ? matchSavedSearch(search, store).map((c) => c.id) : []), [search, store]);
+  const searchProblem = search && !custom ? savedSearchProblem(search, store) : null;
+  const listed = useMemo(
+    () => (search && !searchProblem ? matchSavedSearch(search, store).map((c) => c.id) : []),
+    [search, searchProblem, store],
+  );
   // The action's own filter applies to this run too, so count who it lets through.
   const ids = useMemo(() => (action ? contactsPassingCondition(action, listed, store) : listed), [action, listed, store]);
 
@@ -649,6 +653,7 @@ function RunOnPanel({ actions, store, runningIds, editingId, onCancel, onRun }: 
           {(custom || search) && (
             <Text size="small" tone="muted" role="status">
               {!search ? 'Finish every condition to see who it matches.'
+                : searchProblem ? searchProblem
                 : ids.length === listed.length ? `${ids.length} contact${ids.length === 1 ? '' : 's'} right now`
                   : `${ids.length} of ${listed.length} contacts right now. The rest don’t pass this action’s filter.`}
             </Text>
@@ -731,6 +736,7 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
   // On a saved-search schedule the filter is edited right under the search it narrows.
   const narrowsSearch = scheduled && draft.kind === 'search';
   const filterReady = filterIsComplete(draft.when, store);
+  const searchProblem = search ? savedSearchProblem(search, store) : null;
   const setWhen = (when: QueryGroup | undefined) => setDraft((d) => {
     const { when: _w, ...rest } = d;
     return when ? { ...rest, when } : rest;
@@ -781,6 +787,7 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
               // with a second "add to campaign" step keeps showing it.
               hideKinds={draft.steps.some((s) => s.kind === 'addToCampaign') ? [] : ['addToCampaign']}
               selfId={draft.id}
+              conditionSaveMs={0}
             />
             <Button size="sm" variant="link" onClick={onOpenTags} style={{ alignSelf: 'flex-start' }}>Manage tags</Button>
 
@@ -1119,7 +1126,7 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
                 )}
                 {search && (
                   <Text size="small" tone="muted" role="status">
-                    {filterReady ? (
+                    {searchProblem ? searchProblem : filterReady ? (
                       <>
                         <MatchCount search={search} when={draft.when} store={store} /> ·{' '}
                         <Button size="sm" variant="link" onClick={() => onOpenSearch(narrowedSearch(search, draft.when))}>show them</Button>
@@ -1347,7 +1354,8 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
 function useMessagePreview(draft: Automation, store: Store): ActionMessagePreview | null {
   const [preview, setPreview] = useState<ActionMessagePreview | null>(null);
   // No numbers on a half-built filter: they would count the people it is meant to leave out.
-  const applies = !!draft.message && draft.kind === 'search' && !!draft.savedSearchId && filterIsComplete(draft.when, store);
+  const source = draft.kind === 'search' && draft.savedSearchId ? store.savedSearches[draft.savedSearchId] : undefined;
+  const applies = !!draft.message && !!source && !savedSearchProblem(source, store) && !actionFilterProblem(draft, store);
   const key = applies ? JSON.stringify([draft.id, draft.savedSearchId, draft.when, draft.message!.oncePerContact, draft.message!.maxPerRun]) : '';
   useEffect(() => {
     if (!key) { setPreview(null); return; }

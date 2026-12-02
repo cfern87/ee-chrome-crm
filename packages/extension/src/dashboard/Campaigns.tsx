@@ -44,7 +44,7 @@ import type { SendAsMode } from '../campaigns';
 import { TemplateInsertPicker, SaveAsTemplate, LinkedTemplateSelect } from './MessageTemplates';
 import { readTemplates, resolveMessage } from '../templates';
 import { effectivePace } from '../pace';
-import { readActions, writeActions, contactsPassingCondition, filterIsComplete, MAX_AUTOMATIONS } from '../automations';
+import { readActions, writeActions, contactsPassingCondition, filterIsComplete, savedSearchProblem, MAX_AUTOMATIONS } from '../automations';
 import { NarrowFilter } from './NarrowFilter';
 import type { QueryGroup } from '../search';
 import { repeatTooOften } from '../actionMessages';
@@ -518,6 +518,8 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
     if (audienceKind === 'tags') { setError('Save these tags as a search first, under Recipients: a repeating message runs on a saved search.'); return; }
     const searchId = draft.audienceSearchId;
     if (!searchId || !store.savedSearches[searchId]) { setError('Pick a saved search.'); return; }
+    const searchProblem = savedSearchProblem(store.savedSearches[searchId], store);
+    if (searchProblem) { setError(searchProblem); return; }
     if (!narrowReady) { setError('Finish every condition under “Further narrow these results”, or switch it off.'); return; }
     const tooOften = repeatTooOften({ everyMinutes: repeat.everyMinutes, message: { template: message, skipIfUnread, dryRun, oncePerContact: repeat.oncePerContact, maxPerRun: repeat.maxPerRun } });
     if (tooOften) { setError(tooOften); return; }
@@ -568,6 +570,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
         setError(audienceKind === 'tags' ? 'Pick at least one tag.' : audienceKind === 'savedSearch' ? 'Pick a saved search.' : 'Select at least one recipient with a saved chat URL.');
         return;
       }
+      if (audiencePreview?.blocked) { setError(audiencePreview.blocked); return; }
     } else if (selectedWithUrl.length === 0) { setError('Select at least one recipient with a saved chat URL.'); return; }
     if (minDelay > maxDelay) { setError('Min delay cannot be greater than max delay.'); return; }
     if (pauseMin > pauseMax) { setError('Min pause cannot be greater than max pause.'); return; }
@@ -1239,6 +1242,11 @@ function AudienceRuleEditor({
           Your extra filter applies to Repeating only. A one-off scheduled send goes to everyone in the saved search.
         </div>
       )}
+      {preview?.blocked && (
+        <div role="alert" style={{ marginTop: 10, fontSize: 12, color: color.warning.base, lineHeight: 1.4 }}>
+          {preview.blocked}
+        </div>
+      )}
       <div style={{ marginTop: 12, fontSize: 12, color: color.text.muted, lineHeight: 1.4 }}>
         Worked out again at the start time, so this list can change before then.
       </div>
@@ -1632,7 +1640,9 @@ export function ScheduledCampaignCard({ campaign, store, onChanged }: { campaign
         </div>
       )}
       <div style={{ marginTop: 8, fontSize: 13, color: color.text.secondary }}>
-        {overdue
+        {now?.blocked
+          ? <span style={{ color: color.warning.base }}>{overdue ? 'Held, not sent.' : 'Won’t start as things are.'} {now.blocked} It starts once that’s fixed, or cancel it.</span>
+          : overdue
           ? <>Due to start — waiting for the sending machine{campaign.dryRun ? ' (dry run)' : ''}.</>
           : <>Starts {formatDateTime(campaign.startAt)}{campaign.dryRun ? ' (dry run)' : ''} · in <Countdown to={campaign.startAt} /></>}
       </div>
@@ -1649,7 +1659,7 @@ export function ScheduledCampaignCard({ campaign, store, onChanged }: { campaign
       </div>
       {!editing ? (
         <div style={{ display: 'flex', gap: 12, marginTop: 10, flexWrap: 'wrap', alignItems: 'baseline' }}>
-          <Button size="sm" disabled={busy} onClick={() => reschedule(null)}>Start now</Button>
+          <Button size="sm" disabled={busy || !!now?.blocked} onClick={() => reschedule(null)}>Start now</Button>
           <button style={link} disabled={busy} onClick={() => { setValue(toLocalDateTime(campaign.startAt && campaign.startAt > Date.now() ? campaign.startAt : Date.now() + 3600_000)); setErr(null); setEditing(true); }}>
             Change start time
           </button>
