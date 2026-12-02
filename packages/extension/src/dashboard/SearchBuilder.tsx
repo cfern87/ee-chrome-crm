@@ -5,7 +5,7 @@
 // node it owns and a callback that hands a replacement back to its parent — so
 // there is no lookup-by-id and no risk of a stale subtree overwriting a sibling.
 
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { color, radius } from '../ui/primitives';
 import { useSyncedPref } from '../ui/prefs';
 import { bucketTags, showsGroupLabels } from '../tagGrouping';
@@ -15,8 +15,9 @@ import {
   FieldDef, QueryContext,
   buildFields, findField, operatorsFor, operatorDef,
   newGroup, newCondition, switchConditionField, conditionIssue, describeQuery, isQueryEmpty, sortSavedSearches,
-  TODAY_TOKEN, isTodayToken, moveNode, savedSearchRefIssue,
+  TODAY_TOKEN, isTodayToken, moveNode, savedSearchRefIssue, GROUP_NOTE_MAX,
 } from '../search';
+import { CollapsedGroup, NoteField, groupHeading, useCollapsedGroups } from './GroupNote';
 import { SavedSearchSelect, SavedSearchSortToggle, useOrderedSavedSearches } from './SavedSearchSelect';
 
 // ---- drag and drop -------------------------------------------------------
@@ -36,6 +37,9 @@ interface QueryDnd {
 }
 
 const QueryDndContext = createContext<QueryDnd | null>(null);
+
+/** Set by SavedSearchPreview: everything shown, nothing to collapse or type in. */
+const ReadOnlyContext = createContext(false);
 
 function QueryDndRoot({ query, onChange, children }: {
   query: QueryGroup;
@@ -587,6 +591,24 @@ function GroupEditor({ group, fields, ctx, tagGrouping, depth, onChange, onRemov
 
   const accent = depthColor(depth);
 
+  // The note is part of the search; whether the group is folded up behind it is
+  // how this person likes to see it (a synced preference).
+  const readOnly = useContext(ReadOnlyContext);
+  const collapse = useCollapsedGroups();
+  const hasNote = !!group.note?.trim();
+  const [addingNote, setAddingNote] = useState(false);
+  const collapsed = !readOnly && hasNote && collapse.isCollapsed(group.id);
+  // Focus follows the control that was used, which expanding removes.
+  const refocus = useRef(false);
+  const collapseBtn = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!collapsed && refocus.current) { refocus.current = false; collapseBtn.current?.focus(); }
+  }, [collapsed]);
+  const setNote = (text: string) => {
+    const { note: _old, ...rest } = group;
+    onChange(text ? { ...rest, note: text } : rest);
+  };
+
   // Where a drop would land in THIS group, drawn as a line. Every group keeps
   // its own, and the innermost one under the pointer claims the event, so a
   // nested group's rows win over the row that contains the whole group.
@@ -616,6 +638,19 @@ function GroupEditor({ group, fields, ctx, tagGrouping, depth, onChange, onRemov
   };
   const line = <div aria-hidden="true" style={{ height: 3, borderRadius: 2, background: color.accent.base, margin: '-1px 0' }} />;
 
+  if (collapsed) {
+    return (
+      <CollapsedGroup
+        group={group}
+        fields={fields}
+        ctx={ctx}
+        depth={depth}
+        accentFor={depthColor}
+        onExpand={() => { refocus.current = true; collapse.setCollapsed(group.id, false); }}
+      />
+    );
+  }
+
   return (
     <div
       style={{
@@ -626,7 +661,34 @@ function GroupEditor({ group, fields, ctx, tagGrouping, depth, onChange, onRemov
         padding: 8,
       }}
     >
+      {readOnly && hasNote && (
+        <div style={{ fontSize: 12, color: color.text.primary, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', marginBottom: 6 }}>{group.note}</div>
+      )}
+      {/* width 0 + min-width 100%: a long note wraps rather than widening the panel. */}
+      {!readOnly && (group.note !== undefined || addingNote) && (
+        <div style={{ width: 0, minWidth: '100%' }}>
+          <NoteField
+            value={group.note || ''}
+            maxLength={GROUP_NOTE_MAX}
+            autoFocus={addingNote}
+            onChange={setNote}
+            onDone={() => { setAddingNote(false); if (group.note !== undefined && !hasNote) setNote(''); }}
+          />
+        </div>
+      )}
+
       <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: group.children.length ? 8 : 0, flexWrap: 'wrap' }}>
+        {!readOnly && hasNote && (
+          <button type="button"
+            ref={collapseBtn}
+            onClick={() => collapse.setCollapsed(group.id, true)}
+            aria-expanded={true}
+            title="Hide the conditions and show only the note"
+            style={iconBtn}
+          >
+            ▾ Collapse
+          </button>
+        )}
         {/* AND / OR */}
         <div style={{ display: 'flex', border: `1px solid ${accent}`, borderRadius: 5, overflow: 'hidden' }}>
           {(['and', 'or'] as Combinator[]).map((c) => (
@@ -658,12 +720,15 @@ function GroupEditor({ group, fields, ctx, tagGrouping, depth, onChange, onRemov
         </label>
 
         <span style={{ fontSize: 11, color: color.text.muted }}>
-          {group.children.length === 0
-            ? 'empty — matches everyone'
-            : group.combinator === 'and' ? 'all of these must be true' : 'any of these can be true'}
+          {groupHeading(group)}
         </span>
 
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 5 }}>
+          {!readOnly && group.note === undefined && !addingNote && (
+            <button type="button" onClick={() => setAddingNote(true)} title="Describe what this group is for" style={addBtn}>
+              + Note
+            </button>
+          )}
           <button type="button" onClick={() => onChange({ ...group, children: [...group.children, newCondition()] })} style={addBtn}>
             + Condition
           </button>
@@ -813,13 +878,15 @@ export function SavedSearchPreview({ search, ctx }: { search: SavedSearch; ctx: 
         Preview only — edit this search in Contacts{scope}
       </div>
       <fieldset disabled style={{ border: 'none', margin: 0, padding: 0, minWidth: 0, pointerEvents: 'none', opacity: 0.9 }}>
-        <QueryEditor
-          query={search.query}
-          onChange={() => { /* read only */ }}
-          tags={ctx.tags}
-          tagGroups={ctx.tagGroups}
-          fieldDefs={ctx.fieldDefs}
-        />
+        <ReadOnlyContext.Provider value={true}>
+          <QueryEditor
+            query={search.query}
+            onChange={() => { /* read only */ }}
+            tags={ctx.tags}
+            tagGroups={ctx.tagGroups}
+            fieldDefs={ctx.fieldDefs}
+          />
+        </ReadOnlyContext.Provider>
       </fieldset>
     </div>
   );
