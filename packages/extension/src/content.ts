@@ -21,7 +21,7 @@ import {
 import type { Store, Tag, Conversation, CustomFieldDef, TagGroup } from './storage';
 import { bucketTags, showsGroupLabels, tagDisplayOrder, type TagBucket } from './tagGrouping';
 import { quickTagOptions, quickTagPick } from './quickTag';
-import { funnelsFor, hiddenFunnelIds, stageEditsFor, isNoOpStageEdit, describeStage, stagePosition, stageTitle, type FunnelView, removeFromFunnelEdits } from './funnel';
+import { funnelsFor, hiddenFunnelIds, stageEditsFor, isNoOpStageEdit, describeStage, stagePosition, stageTitle, type FunnelView, removeFromFunnelEdits, isExclusiveFunnel, neighbourStages, stepEditsFor } from './funnel';
 import {
   stepsFor, describePreset, isDestructive, needsConfirm, campaignSendsFor, webhookSendsFor,
   type PresetAction, type PresetCampaignSend, type PresetWebhookSend,
@@ -1633,6 +1633,9 @@ const expandedFunnels = new Set<string>();
 // clicks like delete: the ✕ arms it (holds the group id) and the confirm row
 // under the title does it. Reset with the conversation and on panel close.
 let funnelRemoveArmed: string | null = null;
+// A one-tag funnel is moved with Back / Next over its bar; "Custom" makes the
+// stages themselves clickable until one is picked. Holds that group's id.
+let funnelCustom: string | null = null;
 
 // In-progress "add follow-up" row, module-scoped for the same reason as
 // newTagDraft. `due` is a day offset as a string ('' = no due date, 'custom' =
@@ -1804,6 +1807,10 @@ function tagSectionHtml(opts: {
  * second, faster route to the same tags, not a replacement, so removing a
  * stage by hand keeps working the way it always did.
  *
+ * A funnel that allows several tags is a row of buttons, one per tag. A one-tag
+ * funnel is a position to move, so its bar is a readout with a stepper over it
+ * on hover or keyboard focus (funnelStepperHtml).
+ *
  * Every stage is labelled. This panel is narrow, so a long funnel WRAPS onto a
  * second row rather than shrinking each stage to a nameless sliver — labels
  * used to be dropped past four stages, which left a row of coloured blocks and
@@ -1887,6 +1894,9 @@ function funnelBarsHtml(allViews: FunnelView[], hiddenIds: string[]): string {
     }
     if (completed && !expanded) return header;
 
+    const custom = funnelCustom === view.group.id;
+    if (isExclusiveFunnel(view.group) && !custom) return header + funnelStepperHtml(view, accent);
+
     const steps = view.stages.map((stage, i) => {
       const reached = i <= view.currentIndex;
       const current = i === view.currentIndex;
@@ -1904,11 +1914,55 @@ function funnelBarsHtml(allViews: FunnelView[], hiddenIds: string[]): string {
       >${escapeHtml(stage.name)}</button>`;
     }).join('');
 
+    const customHint = custom && isExclusiveFunnel(view.group)
+      ? `<div class="fb-crm-funnel__custom-row">Click any stage to jump to it
+          <button class="fb-crm-funnel__link" data-funnel-custom-cancel="1">Cancel</button></div>`
+      : '';
+
     return `${header}
-      <div class="fb-crm-funnel" data-funnel-bar="${groupId}" role="group" aria-label="${escapeHtml(describeStage(view))}">${steps}</div>`;
+      <div class="fb-crm-funnel" data-funnel-bar="${groupId}" role="group" aria-label="${escapeHtml(describeStage(view))}">${steps}</div>${customHint}`;
   }).join('');
 
   return bars;
+}
+
+/**
+ * A one-tag funnel: the bar as a readout, and over it Back and Next, each named
+ * for the stage it moves to. "Custom" sits between them, deliberately small, for
+ * the rarer jump of more than one step.
+ */
+function funnelStepperHtml(view: FunnelView, accent: string): string {
+  const groupId = escapeHtml(view.group.id);
+  const fromId = escapeHtml(view.stages[view.currentIndex]?.id ?? '');
+  const segments = view.stages.map((stage, i) => {
+    const cls = ['fb-crm-funnel__step'];
+    if (i <= view.currentIndex) cls.push('fb-crm-funnel__step--reached');
+    if (i === view.currentIndex) cls.push('fb-crm-funnel__step--current');
+    return `<span class="${cls.join(' ')}" style="--fb-crm-funnel-accent:${accent}">${escapeHtml(stage.name)}</span>`;
+  }).join('');
+
+  const { back, forward } = neighbourStages(view);
+  const stepBtn = (dir: 'back' | 'forward', stage: Tag | null) => {
+    const label = stage ? escapeHtml(stage.name) : dir === 'back' ? 'Back' : 'Next';
+    const title = escapeHtml(stage
+      ? `Move ${dir} to ${stage.name}`
+      : `Already at the ${dir === 'back' ? 'start' : 'end'} of ${view.group.name}`);
+    const arrow = `<span aria-hidden="true">${dir === 'back' ? '◀' : '▶'}</span>`;
+    const name = `<span class="fb-crm-funnel__nav-name">${label}</span>`;
+    return `<button class="fb-crm-funnel__nav fb-crm-funnel__nav--${dir}" title="${title}" aria-label="${title}"
+      ${stage ? `data-step-group="${groupId}" data-step-from="${fromId}" data-step-to="${escapeHtml(stage.id)}"` : 'disabled'}
+    >${dir === 'back' ? arrow + name : name + arrow}</button>`;
+  };
+
+  return `
+    <div class="fb-crm-funnel-wrap" data-funnel-bar="${groupId}" role="group" title="${escapeHtml(describeStage(view))}" aria-label="${escapeHtml(describeStage(view))}">
+      <div class="fb-crm-funnel">${segments}</div>
+      <div class="fb-crm-funnel__overlay">
+        ${stepBtn('back', back)}
+        <button class="fb-crm-funnel__custom" data-funnel-custom="${groupId}" title="Jump to any stage of ${escapeHtml(view.group.name)}">Custom</button>
+        ${stepBtn('forward', forward)}
+      </div>
+    </div>`;
 }
 
 /**
@@ -2181,6 +2235,7 @@ async function togglePanel() {
     deleteArmed = false; // never leave a delete armed behind a closed panel
     presetArmed = null; presetNotice = null;
     funnelRemoveArmed = null;
+    funnelCustom = null;
     resetQuickTag();
     panelEl.style.display = 'none';
   }
@@ -2436,6 +2491,7 @@ async function renderPanelContent() {
     deleteArmed = false;
     presetArmed = null; presetNotice = null;
     funnelRemoveArmed = null;
+    funnelCustom = null;
     fieldDrafts.clear();
     focusedFieldId = null;
     editingName = null;
@@ -3601,25 +3657,58 @@ function wirePanelActions(threadId: string) {
   // the stage list as it looked back then could clear a tag that has since
   // moved groups. Both ops go in ONE mutate call, remove first, so the contact
   // is never momentarily at two stages of the same group.
+  const writeStage = async (edits: { add: string[]; remove: string[] }) => {
+    const mutations: Mutation[] = [];
+    if (edits.remove.length) mutations.push({ op: 'removeTags', conversationId: threadId, tagIds: edits.remove });
+    if (edits.add.length) mutations.push({ op: 'addTags', conversationId: threadId, tagIds: edits.add });
+    await mutate(mutations);
+    await renderPanel();
+    await injectSidebarTags();
+  };
+  const freshFunnel = async (groupId: string | undefined) => {
+    const store = await getStore();
+    const conv = store.conversations[threadId];
+    const view = conv && funnelsFor(conv, store.tags, store.tagGroups).find(v => v.group.id === groupId);
+    return conv && view ? { conv, view } : null;
+  };
   panelEl.querySelectorAll<HTMLElement>('[data-stage-group]').forEach(btn => {
     btn.addEventListener('click', () => void panelAction(async () => {
-      const store = await getStore();
-      const conv = store.conversations[threadId];
-      if (!conv) return;
-      const view = funnelsFor(conv, store.tags, store.tagGroups)
-        .find(v => v.group.id === btn.dataset.stageGroup);
-      if (!view) return;
+      const fresh = await freshFunnel(btn.dataset.stageGroup);
+      if (!fresh) return;
 
-      const edits = stageEditsFor(view, conv, Number(btn.dataset.stageIndex));
+      const edits = stageEditsFor(fresh.view, fresh.conv, Number(btn.dataset.stageIndex));
       if (isNoOpStageEdit(edits)) return;
 
-      const mutations: Mutation[] = [];
-      if (edits.remove.length) mutations.push({ op: 'removeTags', conversationId: threadId, tagIds: edits.remove });
-      if (edits.add.length) mutations.push({ op: 'addTags', conversationId: threadId, tagIds: edits.add });
-      await mutate(mutations);
-      await renderPanel();
-      await injectSidebarTags();
+      if (funnelCustom === fresh.view.group.id) {
+        funnelCustom = null;
+        // Left open even at the last stage, so a wrong jump can be stepped back.
+        expandedFunnels.add(fresh.view.group.id);
+      }
+      await writeStage(edits);
     }));
+  });
+  panelEl.querySelectorAll<HTMLElement>('[data-step-group]').forEach(btn => {
+    btn.addEventListener('click', () => void panelAction(async () => {
+      const { stepGroup, stepFrom, stepTo } = btn.dataset;
+      const fresh = await freshFunnel(stepGroup);
+      if (!fresh) return;
+
+      const edits = stepEditsFor(fresh.view, fresh.conv, stepFrom!, stepTo!);
+      if (isNoOpStageEdit(edits)) { await renderPanel(); return; }
+      // Reaching the last stage would collapse the bar and take Back with it.
+      expandedFunnels.add(fresh.view.group.id);
+      await writeStage(edits);
+    }));
+  });
+  panelEl.querySelectorAll<HTMLElement>('[data-funnel-custom]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      funnelCustom = btn.dataset.funnelCustom!;
+      await renderPanel();
+    });
+  });
+  panelEl.querySelector<HTMLElement>('[data-funnel-custom-cancel]')?.addEventListener('click', async () => {
+    funnelCustom = null;
+    await renderPanel();
   });
 
   // Completed funnels: open or close the bar. View state only — no write.

@@ -732,8 +732,97 @@
   font-weight: 700;
 }
 
-.fb-crm-funnel__step:hover { filter: brightness(0.94); }
-.fb-crm-funnel__step:focus-visible { outline: 2px solid #065fd4; outline-offset: -2px; }
+button.fb-crm-funnel__step:hover { filter: brightness(0.94); }
+button.fb-crm-funnel__step:focus-visible { outline: 2px solid #065fd4; outline-offset: -2px; }
+
+/* A one-tag funnel: the segments are a readout (spans), and the stepper covers
+   them on hover or keyboard focus. Transparent rather than display:none so Tab
+   still reaches its buttons. */
+.fb-crm-funnel-wrap {
+  position: relative;
+  margin: 0 0 4px;
+  border-radius: 6px;
+}
+.fb-crm-funnel-wrap .fb-crm-funnel { margin: 0; min-height: 28px; }
+span.fb-crm-funnel__step {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+}
+.fb-crm-funnel__overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.96);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+.fb-crm-funnel-wrap:hover .fb-crm-funnel__overlay,
+.fb-crm-funnel-wrap:focus-within .fb-crm-funnel__overlay {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* Back and Next: equal halves of nearly the whole bar. */
+.fb-crm-funnel__nav {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 1px solid #ccd0d5;
+  border-radius: 6px;
+  background: #fff;
+  color: #1c1e21;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 0 6px;
+  cursor: pointer;
+}
+.fb-crm-funnel__nav--forward { background: #065fd4; border-color: #065fd4; color: #fff; }
+.fb-crm-funnel__nav:hover:not(:disabled) { filter: brightness(0.94); }
+.fb-crm-funnel__nav:disabled { background: #f0f2f5; border-color: #e4e6eb; color: #bcc0c4; cursor: default; }
+.fb-crm-funnel__nav:focus-visible,
+.fb-crm-funnel__custom:focus-visible { outline: 2px solid #065fd4; outline-offset: 1px; }
+.fb-crm-funnel__nav-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The jump: small and quiet next to the two above, still a 20px-high target. */
+.fb-crm-funnel__custom {
+  flex: 0 0 auto;
+  align-self: center;
+  height: 20px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: #8a8d91;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 5px;
+  cursor: pointer;
+}
+.fb-crm-funnel__custom:hover { background: #e4e6eb; color: #1c1e21; }
+
+.fb-crm-funnel__custom-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 4px;
+  font-size: 11px;
+  color: #65676b;
+}
 
 /* ---- Single-choice groups: one "Group [dropdown]" row each ---- */
 .fb-crm-choices {
