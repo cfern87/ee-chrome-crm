@@ -44,6 +44,7 @@ import { OnlineDot } from './Campaigns';
 import { WebhookSettings } from './WebhookSettings';
 import { InboundWebhookSettings } from './InboundWebhookSettings';
 import { DailyReportSettings } from './DailyReportSettings';
+import { LauncherSettings } from './LauncherSettings';
 import { TeamPanel, TeamSyncNotice, useTeamWorkspaceActive } from './TeamSettings';
 import { foldWorkspaceInto } from '../workspaceTransfer';
 import { normalizeStoreShape } from '../drive';
@@ -246,6 +247,8 @@ export function SettingsPanel({ store, updateStore, conversations, tags, syncUsa
           only add contacts you explicitly save (a "Save contact" button appears instead). It never adds anyone just from replying.
         </Text>
       </Card>
+
+      <LauncherSettings />
 
       {/* Quick actions moved: they are Actions with a button now. */}
       <Card>

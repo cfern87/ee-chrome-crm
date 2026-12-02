@@ -53,8 +53,13 @@ export interface QueryGroup {
   combinator: Combinator;
   /** Invert the whole group — this is the NOT in "and not (...)". */
   negate?: boolean;
+  /** The user's own words for what this group is for. Never read by the evaluator. */
+  note?: string;
   children: QueryNode[];
 }
+
+/** A saved search is one storage item (8 KB), so a note can't be unlimited. */
+export const GROUP_NOTE_MAX = 500;
 
 export type QueryNode = QueryGroup | Condition;
 
@@ -555,6 +560,7 @@ function normalizeNode(raw: unknown): QueryNode | null {
       id: typeof o.id === 'string' ? o.id : nodeId('g'),
       combinator: o.combinator === 'or' ? 'or' : 'and',
       ...(o.negate === true ? { negate: true } : {}),
+      ...(typeof o.note === 'string' && o.note.trim() ? { note: o.note } : {}),
       children,
     };
   }
@@ -623,13 +629,36 @@ export function conditionIssue(cond: Condition, fields: FieldDef[]): string | nu
 }
 
 /**
- * Every condition ready to apply and no group left empty. The evaluator skips
- * what it can't apply, so anything less would match more people than the query
- * says — everyone, if its only condition is the unusable one.
+ * Can every condition be applied as written, those in the saved searches it
+ * refers to included? The evaluator skips a condition it can't apply, and
+ * treats a deleted or circular reference as matching nobody — which "is none
+ * of" turns into everybody. An empty query passes: it says "everyone".
  */
-export function isCompleteQuery(node: QueryNode, fields: FieldDef[]): boolean {
-  if (node.type === 'condition') return !conditionIssue(node, fields);
-  return node.children.length > 0 && node.children.every((c) => isCompleteQuery(c, fields));
+export function canApplyQuery(
+  node: QueryNode, fields: FieldDef[], savedSearches: Record<string, SavedSearch> | undefined, visiting: string[] = [],
+): boolean {
+  if (node.type === 'group') return node.children.every((c) => canApplyQuery(c, fields, savedSearches, visiting));
+  if (conditionIssue(node, fields)) return false;
+  if (node.field !== 'savedSearch') return true;
+  return (node.values || []).every((id) => {
+    const search = savedSearches?.[id];
+    return !!search && !visiting.includes(id)
+      && canApplyQuery(normalizeQuery(search.query), fields, savedSearches, [...visiting, id]);
+  });
+}
+
+function hasEmptyGroup(node: QueryNode): boolean {
+  return node.type === 'group' && (node.children.length === 0 || node.children.some(hasEmptyGroup));
+}
+
+/**
+ * For a filter added to an action: every condition ready to apply and no group
+ * left empty. Anything less would match more people than it says.
+ */
+export function isCompleteQuery(
+  node: QueryNode, fields: FieldDef[], savedSearches?: Record<string, SavedSearch>,
+): boolean {
+  return !hasEmptyGroup(node) && canApplyQuery(node, fields, savedSearches);
 }
 
 // ---------------------------------------------------------------------------
@@ -1157,9 +1186,18 @@ function quote(s: string | undefined): string {
   return `"${s ?? ''}"`;
 }
 
-function describeCondition(cond: Condition, fields: FieldDef[], ctx: QueryContext): string {
+/** One condition in words, in the three pieces the builder row shows. */
+export interface ConditionParts {
+  subject: string;
+  op: string;
+  values: { text: string; color?: string }[];
+  /** How the values read together. */
+  shape: 'none' | 'plain' | 'quoted' | 'list' | 'range';
+}
+
+function conditionParts(cond: Condition, fields: FieldDef[], ctx: QueryContext): ConditionParts {
   const field = findField(fields, cond.field);
-  if (!field) return `(unknown field)`;
+  if (!field) return { subject: '(unknown field)', op: '', values: [], shape: 'none' };
   const def = operatorDef(field.kind, cond.op);
   const opLabel = def?.label || cond.op;
 
@@ -1172,32 +1210,66 @@ function describeCondition(cond: Condition, fields: FieldDef[], ctx: QueryContex
   const subject = field.kind === 'tagDate'
     ? `${cond.tagIds && cond.tagIds.length ? cond.tagIds.map(tagName).join(' / ') : 'Any tag'} ${field.key === 'tagRemovedDate' ? 'removed' : 'added'}`
     : field.label;
-  const phrase = `${subject} ${opLabel}`;
   // On a date field "today" is a moving date, not literal text — shown bare so
   // it reads that way.
   const isDate = field.kind === 'date' || field.kind === 'tagDate';
-  const operand = (v: string | undefined) => (isDate && isTodayToken(v) ? 'today' : quote(v));
+  const isToday = (v: string | undefined) => isDate && isTodayToken(v);
+  const operand = (v: string | undefined) => ({ text: isToday(v) ? 'today' : v ?? '' });
+  const parts = (values: ConditionParts['values'], shape: ConditionParts['shape']): ConditionParts =>
+    ({ subject, op: opLabel, values, shape });
 
   switch (def?.arity) {
     case 'none':
-      return phrase;
+      return parts([], 'none');
     case 'duration':
-      return `${phrase} ${cond.value || '?'} ${cond.unit || 'days'}`;
+      return parts([{ text: `${cond.value || '?'} ${cond.unit || 'days'}` }], 'plain');
     case 'two':
-      return `${phrase} ${operand(cond.value)} and ${operand(cond.value2)}`;
-    case 'multi': {
-      const names = (cond.values || []).map(
-        field.kind === 'tags' ? tagName : field.kind === 'tagGroups' ? groupName : field.kind === 'savedSearch' ? searchName : (v: string) => v
-      );
-      return `${phrase} [${names.join(', ')}]`;
-    }
+      return parts([operand(cond.value), operand(cond.value2)], 'range');
+    case 'multi':
+      return parts((cond.values || []).map((v) => (
+        field.kind === 'tags' ? { text: tagName(v), color: ctx.tags[v]?.color }
+          : field.kind === 'tagGroups' ? { text: groupName(v), color: ctx.tagGroups[v]?.color }
+            : field.kind === 'savedSearch' ? { text: searchName(v) }
+              : { text: v }
+      )), 'list');
     case 'one':
     default:
       if (field.kind === 'funnelStage') {
-        return `${phrase} ${quote(field.stages?.find((s) => s.id === cond.value)?.name ?? tagName(cond.value || ''))}`;
+        return parts([{ text: field.stages?.find((s) => s.id === cond.value)?.name ?? tagName(cond.value || '') }], 'quoted');
       }
-      return `${phrase} ${operand(cond.value)}`;
+      return parts([operand(cond.value)], isToday(cond.value) ? 'plain' : 'quoted');
   }
+}
+
+function describeCondition(cond: Condition, fields: FieldDef[], ctx: QueryContext): string {
+  const { subject, op, values, shape } = conditionParts(cond, fields, ctx);
+  const field = findField(fields, cond.field);
+  if (!field) return subject;
+  const phrase = `${subject} ${op}`;
+  switch (shape) {
+    case 'none': return phrase;
+    case 'plain': return `${phrase} ${values[0].text}`;
+    case 'list': return `${phrase} [${values.map((v) => v.text).join(', ')}]`;
+    case 'range': {
+      // A moving "today" stays bare inside a range too.
+      const isDate = field.kind === 'date' || field.kind === 'tagDate';
+      return `${phrase} ${values.map((v) => (isDate && v.text === 'today' ? v.text : quote(v.text))).join(' and ')}`;
+    }
+    default: return `${phrase} ${quote(values[0].text)}`;
+  }
+}
+
+/** A query as the builder lays it out: nested groups of single lines. */
+export type OutlineNode =
+  | { type: 'condition'; id: string; parts: ConditionParts; unfinished: boolean }
+  | { type: 'group'; id: string; combinator: Combinator; negate: boolean; note: string; children: OutlineNode[] };
+
+export function outlineQuery(node: QueryNode, ctx: QueryContext): OutlineNode {
+  const fields = buildFields(ctx.fieldDefs, ctx.tags, ctx.tagGroups);
+  const walk = (n: QueryNode): OutlineNode => n.type === 'condition'
+    ? { type: 'condition', id: n.id, parts: conditionParts(n, fields, ctx), unfinished: !!conditionIssue(n, fields) }
+    : { type: 'group', id: n.id, combinator: n.combinator, negate: !!n.negate, note: n.note?.trim() || '', children: n.children.map(walk) };
+  return walk(node);
 }
 
 function describeNode(node: QueryNode, fields: FieldDef[], ctx: QueryContext, depth: number): string {

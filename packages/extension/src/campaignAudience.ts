@@ -5,7 +5,7 @@
 
 import type { Store, Conversation } from './storage';
 import type { CampaignAudience } from './campaigns';
-import { matchSavedSearch } from './automations';
+import { matchSavedSearch, savedSearchProblem } from './automations';
 
 export interface ResolvedAudience {
   /** Everyone who can actually be messaged: matched, with a chat link. */
@@ -16,9 +16,11 @@ export interface ResolvedAudience {
   noChatUrl: number;
   /** The rule points at something that no longer exists (a deleted saved search, every tag gone). */
   missing?: string;
+  /** Its saved search can't be applied as written: nobody is picked until it is fixed. */
+  blocked?: string;
 }
 
-export function audienceContacts(audience: CampaignAudience, store: Store, now = Date.now()): { contacts: Conversation[]; missing?: string } {
+export function audienceContacts(audience: CampaignAudience, store: Store, now = Date.now()): { contacts: Conversation[]; missing?: string; blocked?: string } {
   const all = Object.values(store.conversations || {});
   switch (audience.kind) {
     case 'contacts': {
@@ -38,19 +40,21 @@ export function audienceContacts(audience: CampaignAudience, store: Store, now =
     case 'savedSearch': {
       const search = store.savedSearches?.[audience.savedSearchId];
       if (!search) return { contacts: [], missing: 'Its saved search was deleted.' };
-      return { contacts: matchSavedSearch(search, store, now) };
+      const blocked = savedSearchProblem(search, store);
+      return blocked ? { contacts: [], blocked } : { contacts: matchSavedSearch(search, store, now) };
     }
   }
 }
 
 export function resolveAudience(audience: CampaignAudience, store: Store, now = Date.now()): ResolvedAudience {
-  const { contacts, missing } = audienceContacts(audience, store, now);
+  const { contacts, missing, blocked } = audienceContacts(audience, store, now);
   const withUrl = contacts.filter((c) => c.chatUrl);
   return {
     recipients: withUrl.map((c) => ({ threadId: c.id, participantName: c.participantName, chatUrl: c.chatUrl })),
     matched: contacts.length,
     noChatUrl: contacts.length - withUrl.length,
     ...(missing ? { missing } : {}),
+    ...(blocked ? { blocked } : {}),
   };
 }
 

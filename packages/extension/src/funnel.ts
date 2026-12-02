@@ -189,6 +189,36 @@ function exclusiveEdits(view: FunnelView, conv: Conversation, index: number): St
 }
 
 /**
+ * The stages one step back and one step forward from where the contact is, for
+ * the panel's stepper on a one-tag funnel. Not started: forward is the first
+ * stage and there is no back. Back never leaves the funnel — that is what
+ * "Remove from funnel" is for.
+ */
+export function neighbourStages(view: FunnelView): { back: Tag | null; forward: Tag | null } {
+  return {
+    back: view.stages[view.currentIndex - 1] ?? null,
+    forward: view.stages[view.currentIndex + 1] ?? null,
+  };
+}
+
+/**
+ * What a stepper press does: move a one-tag funnel to `toTagId`, provided the
+ * contact is still at `fromTagId` ('' = not started), which is what the button
+ * was drawn from. Empty edits if they have moved since (another tab or machine,
+ * or a second press on the same button), if the stage is gone, or if the group
+ * now allows several tags — in each case the panel only needs redrawing. Never
+ * clears the funnel, unlike stageEditsFor on the stage already held.
+ */
+export function stepEditsFor(view: FunnelView, conv: Conversation, fromTagId: string, toTagId: string): StageEdits {
+  const to = view.stages.findIndex((s) => s.id === toTagId);
+  const from = view.stages[view.currentIndex]?.id ?? '';
+  if (!isExclusiveFunnel(view.group) || from !== fromTagId || to < 0 || to === view.currentIndex) {
+    return { add: [], remove: [] };
+  }
+  return exclusiveEdits(view, conv, to);
+}
+
+/**
  * The stage after `tagId` in its funnel, or null when the tag isn't a funnel
  * stage or is the last one. Drives the popup's "advance" icon on a tag chip.
  */

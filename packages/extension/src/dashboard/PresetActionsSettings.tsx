@@ -327,7 +327,7 @@ export function PresetActionsSettings({ store, updateStore }: {
  * action, and the actions of an automation (AutomationsPanel), which run the
  * same steps.
  */
-export function StepListEditor({ steps, store, onChange, emptyText, title = 'Actions, applied in this order', hideKinds = [], selfId }: {
+export function StepListEditor({ steps, store, onChange, emptyText, title = 'Actions, applied in this order', hideKinds = [], selfId, conditionSaveMs }: {
   steps: PresetStep[];
   store: Store;
   onChange: (next: PresetStep[]) => void;
@@ -341,6 +341,8 @@ export function StepListEditor({ steps, store, onChange, emptyText, title = 'Act
   hideKinds?: PresetStepKind[];
   /** The action these steps belong to, left out of "Run another action". */
   selfId?: string;
+  /** 0 where a Save button reads the steps: a delayed condition would miss it. */
+  conditionSaveMs?: number;
 }) {
   const kinds = STEP_ORDER.filter((k) => !hideKinds.includes(k));
   const tags = Object.values(store.tags).sort((a, b) => a.name.localeCompare(b.name));
@@ -363,6 +365,7 @@ export function StepListEditor({ steps, store, onChange, emptyText, title = 'Act
             tags={tags}
             fields={fields}
             selfId={selfId}
+            conditionSaveMs={conditionSaveMs}
             onChange={(next) => onChange(steps.map((s, k) => (k === si ? next : s)))}
             onRemove={() => onChange(steps.filter((_, k) => k !== si))}
             onMove={(delta) => {
@@ -403,8 +406,9 @@ export function StepListEditor({ steps, store, onChange, emptyText, title = 'Act
 }
 
 /** One step of a preset: its kind, and the operand that kind needs. */
-function StepRow({ step, store, kinds, tags, fields, onChange, onRemove, onMove, selfId }: {
+function StepRow({ step, store, kinds, tags, fields, onChange, onRemove, onMove, selfId, conditionSaveMs }: {
   selfId?: string;
+  conditionSaveMs?: number;
   step: PresetStep;
   store: Store;
   kinds: PresetStepKind[];
@@ -664,6 +668,7 @@ function StepRow({ step, store, kinds, tags, fields, onChange, onRemove, onMove,
         key={step.when.id}
         when={step.when}
         store={store}
+        saveDelayMs={conditionSaveMs}
         onChange={(when) => onChange({ ...step, when })}
         onRemove={() => {
           const { when: _w, ...rest } = step;

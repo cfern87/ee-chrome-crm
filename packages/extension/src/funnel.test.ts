@@ -7,7 +7,7 @@
 // that is what most of these pin down.
 
 import { describe, it, expect } from 'vitest';
-import { funnelsFor, stageEditsFor, isNoOpStageEdit, describeStage, stagePosition, stageTitle } from './funnel';
+import { funnelsFor, stageEditsFor, isNoOpStageEdit, describeStage, stagePosition, stageTitle, neighbourStages, stepEditsFor } from './funnel';
 import type { Conversation, Tag, TagGroup } from './storage';
 
 function tag(id: string, groupId?: string, order?: number): Tag {
@@ -201,5 +201,49 @@ ${list}`);
     const view = funnel(dated({ contacted: NOV_3, won: DEC_1 }));
     expect(stageTitle(view, 3)).toBe(`Currently at stage 4 of 4: won (set ${day(DEC_1)}) — click to clear stage`);
     expect(describeStage(view)).toBe(`stage: won (4 of 4), set ${day(DEC_1)}`);
+  });
+});
+
+describe('the one-tag funnel stepper', () => {
+  const tags = Object.fromEntries(['a', 'b', 'c'].map((id, order) =>
+    [id, { id, name: id, color: '#000', groupId: 'g', order, createdAt: order }]));
+  const at = (held: string[], funnelExclusive = true) => {
+    const conv = { id: 'x', tags: held } as any;
+    const view = funnelsFor(conv, tags, { g: { id: 'g', name: 'g', order: 0, createdAt: 0, funnel: true, funnelExclusive } })[0];
+    return { conv, view };
+  };
+  const near = (held: string[]) => {
+    const { back, forward } = neighbourStages(at(held).view);
+    return [back?.id ?? null, forward?.id ?? null];
+  };
+  const step = (held: string[], from: string, to: string, exclusive = true) => {
+    const { conv, view } = at(held, exclusive);
+    return stepEditsFor(view, conv, from, to);
+  };
+  const nothing = { add: [], remove: [] };
+
+  it('offers the stage either side, and only forward before the funnel starts', () => {
+    expect(near([])).toEqual([null, 'a']);
+    expect(near(['a'])).toEqual([null, 'b']);
+    expect(near(['b'])).toEqual(['a', 'c']);
+    expect(near(['c'])).toEqual(['b', null]);
+  });
+
+  it('swaps the tag in either direction', () => {
+    expect(step(['b'], 'b', 'c')).toEqual({ add: ['c'], remove: ['b'] });
+    expect(step(['b'], 'b', 'a')).toEqual({ add: ['a'], remove: ['b'] });
+    expect(step([], '', 'a')).toEqual({ add: ['a'], remove: [] });
+  });
+
+  it('does nothing when the contact has moved since the button was drawn', () => {
+    // A second press on the same button must not clear the funnel.
+    expect(step(['c'], 'b', 'c')).toEqual(nothing);
+    expect(step(['a'], 'b', 'c')).toEqual(nothing);
+    expect(step(['b'], '', 'a')).toEqual(nothing);
+  });
+
+  it('does nothing for a missing stage or a group that now allows several tags', () => {
+    expect(step(['b'], 'b', 'gone')).toEqual(nothing);
+    expect(step(['b'], 'b', 'c', false)).toEqual(nothing);
   });
 });
