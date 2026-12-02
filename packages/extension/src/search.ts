@@ -1391,3 +1391,81 @@ export function applyPresetOrder(
   });
   return changed ? out : searches;
 }
+
+// ---------------------------------------------------------------------------
+// Sorting — part of a saved search, so the list, a campaign and an Action all
+// have to order contacts the same way.
+// ---------------------------------------------------------------------------
+
+export type SortBy = 'recent' | 'lastContacted' | 'lastOpened' | 'dateAdded' | 'lastTagged' | 'tagCount' | 'nextTask' | 'name';
+
+export const SORT_LABELS: Record<string, string> = {
+  recent: 'Recent activity',
+  lastContacted: 'Last contacted',
+  lastOpened: 'Last opened',
+  dateAdded: 'Date added',
+  lastTagged: 'Last tagged',
+  tagCount: 'Number of tags',
+  nextTask: 'Next follow-up due',
+  name: 'Name',
+};
+
+/** "Name, A→Z", "Date added, ascending ↑". */
+export function describeSort(sortBy: string, sortDir: 'asc' | 'desc' = 'desc'): string {
+  const dir = sortBy === 'name'
+    ? (sortDir === 'asc' ? 'A→Z' : 'Z→A')
+    : (sortDir === 'asc' ? 'ascending ↑' : 'descending ↓');
+  return `${SORT_LABELS[sortBy] || sortBy}, ${dir}`;
+}
+
+/** Sorts `list` in place and returns it. */
+export function sortContacts(
+  list: Conversation[], sortBy: string, sortDir: 'asc' | 'desc', tags: Record<string, Tag>,
+): Conversation[] {
+  const dir = sortDir === 'asc' ? 1 : -1;
+  return list.sort((a, b) => {
+    switch (sortBy) {
+      case 'lastContacted':
+        return dir * ((a.lastContactedAt || 0) - (b.lastContactedAt || 0));
+      case 'lastOpened':
+        return dir * ((a.lastOpenedAt || 0) - (b.lastOpenedAt || 0));
+      case 'dateAdded':
+        return dir * ((a.createdAt || 0) - (b.createdAt || 0));
+      case 'lastTagged':
+        return dir * ((lastTaggedAt(a) || 0) - (lastTaggedAt(b) || 0));
+      case 'tagCount':
+        // Only tags that still exist — the same count "Number of tags" searches on.
+        return dir * (a.tags.filter((id) => tags[id]).length - b.tags.filter((id) => tags[id]).length);
+      // Contacts with no dated open task sort after everyone who has one, in
+      // either direction — "soonest follow-up" should never open on a page of
+      // people who have nothing scheduled.
+      case 'nextTask': {
+        const an = nextDueAt(a);
+        const bn = nextDueAt(b);
+        if (an === undefined || bn === undefined) return an === bn ? 0 : an === undefined ? 1 : -1;
+        return dir * (an - bn);
+      }
+      case 'name':
+        return dir * (a.participantName || '').localeCompare(b.participantName || '');
+      // "Recent activity" means the most recent CONVERSATION, not the most
+      // recent edit to the record.
+      //
+      // This used to sort on `updatedAt`, which is a write stamp: it moves when
+      // anything at all is written to a contact. Every bulk action therefore
+      // reshuffled the default view — assign a tag to 200 people and all 200
+      // jumped to the top, above someone who had actually messaged that
+      // morning. The reply check made it impossible to ignore, since a single
+      // run can rewrite hundreds of contacts at once.
+      //
+      // `updatedAt` can't stop moving — it's the key the cross-machine merge
+      // resolves records by (see mergeStores), and a change that didn't move it
+      // could be reverted by another machine's older copy. So the stamp stays
+      // and the SORT changes to the field that already means what this option
+      // says. Still available as an explicit choice: "Last activity" in
+      // advanced search maps to `updatedAt` (BUILTIN_FIELDS above).
+      case 'recent':
+      default:
+        return dir * ((a.lastMessageTime || 0) - (b.lastMessageTime || 0));
+    }
+  });
+}

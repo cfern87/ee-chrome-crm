@@ -49,7 +49,7 @@ import {
   type PresetStep, type PresetAction,
 } from './presets';
 import {
-  filterByQuery, normalizeQuery, isQueryEmpty, matchesQuery, isCompleteQuery, canApplyQuery, buildFields,
+  filterByQuery, normalizeQuery, isQueryEmpty, matchesQuery, isCompleteQuery, canApplyQuery, buildFields, sortContacts,
   type QueryGroup, type QueryContext, type SavedSearch,
 } from './search';
 import { writeCollection, type SettingsBag, type SettingsCollection } from './settingsMerge';
@@ -1073,15 +1073,18 @@ export function resolveUnread(automation: Automation, unread: UnreadThread[], st
 
 /**
  * The contacts a saved search matches right now — the same set the contact
- * list shows with that preset applied: its archive scope, then its query.
+ * list shows with that preset applied: its archive scope, then its query, in
+ * its saved sort order (which is the order a campaign or Action works through
+ * them). A search saved without a sort is left unordered.
  */
 export function matchSavedSearch(search: SavedSearch, store: Store, now = Date.now()): Conversation[] {
   const scope = search.archiveScope || 'active';
   const pool = Object.values(store.conversations).filter((c) =>
     scope === 'all' ? true : scope === 'archived' ? c.archived : !c.archived);
-  return filterByQuery(pool, normalizeQuery(search.query), {
+  const matched = filterByQuery(pool, normalizeQuery(search.query), {
     now, tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs, history: store.history, savedSearches: store.savedSearches,
   });
+  return search.sortBy ? sortContacts(matched, search.sortBy, search.sortDir || 'desc', store.tags) : matched;
 }
 
 export interface ActionPlan {

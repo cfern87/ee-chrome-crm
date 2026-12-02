@@ -10,7 +10,7 @@ import type { Store } from './storage';
 import type { CampaignAudience, CampaignSource, CampaignSourcePart, CampaignSourceView } from './campaigns';
 import {
   describeQuery, isQueryEmpty, newCondition, newGroup, normalizeQuery, savedSearchIdsIn,
-  type ArchiveScope, type QueryContext, type QueryGroup, type SavedSearch,
+  SORT_LABELS, type ArchiveScope, type QueryContext, type QueryGroup, type SavedSearch,
 } from './search';
 
 type SourceStore = Pick<Store, 'tags' | 'tagGroups' | 'fieldDefs' | 'history' | 'savedSearches'>;
@@ -28,17 +28,6 @@ export interface SelectionOrigin {
 }
 
 export const TIME_RANGE_LABELS = { all: 'Any time', today: 'Last 24h', week: 'Last 7 days', month: 'Last 30 days' } as const;
-
-export const SORT_LABELS: Record<string, string> = {
-  recent: 'Recent activity',
-  lastContacted: 'Last contacted',
-  lastOpened: 'Last opened',
-  dateAdded: 'Date added',
-  lastTagged: 'Last tagged',
-  tagCount: 'Number of tags',
-  nextTask: 'Next follow-up due',
-  name: 'Name',
-};
 
 const SCOPE_LABELS: Record<ArchiveScope, string> = {
   active: 'Active contacts only',

@@ -14,7 +14,7 @@ import {
   QueryGroup, QueryNode, Condition, Combinator, SavedSearch, DurationUnit,
   FieldDef, QueryContext,
   buildFields, findField, operatorsFor, operatorDef,
-  newGroup, newCondition, switchConditionField, conditionIssue, describeQuery, isQueryEmpty, sortSavedSearches,
+  newGroup, newCondition, switchConditionField, conditionIssue, describeQuery, describeSort, SORT_LABELS, type SortBy, isQueryEmpty, sortSavedSearches,
   TODAY_TOKEN, isTodayToken, moveNode, savedSearchRefIssue, GROUP_NOTE_MAX,
 } from '../search';
 import { CollapsedGroup, NoteField, groupHeading, useCollapsedGroups } from './GroupNote';
@@ -902,6 +902,8 @@ interface PresetBarProps {
   onApply: (preset: SavedSearch) => void;
   onSaveNew: (name: string, description?: string) => void;
   onUpdateActive: () => void;
+  /** The list's sort, which saving and updating store with the search. */
+  sort?: SortSetting;
   onRename: (id: string, name: string) => void;
   /** Set the search's note ('' clears it). Without it the description can't be edited. */
   onDescribe?: (id: string, description: string) => void;
@@ -919,7 +921,7 @@ interface PresetBarProps {
 function PresetBar({
   savedSearches, activeId, dirty, ctx,
   onApply, onSaveNew, onUpdateActive, onRename, onDescribe, onTogglePin, onToggleDashboard, onCopy, onDelete, onReorder,
-  usedByTiles,
+  usedByTiles, sort,
 }: PresetBarProps) {
   const [naming, setNaming] = useState(false);
   const [draftName, setDraftName] = useState('');
@@ -991,6 +993,8 @@ function PresetBar({
           )}
         </div>
       </div>
+
+      {sort && <SortRow sort={sort} />}
 
       {naming && (
         <div style={{ display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' }}>
@@ -1080,6 +1084,9 @@ function PresetBar({
                       ? <><span style={{ color: color.text.secondary }}>{p.description}</span> · {describeQuery(p.query, ctx)}</>
                       : describeQuery(p.query, ctx)}
                   </span>
+                  {p.sortBy && (
+                    <span style={{ fontSize: 11, color: color.text.muted }}>Sort: {describeSort(p.sortBy, p.sortDir)}</span>
+                  )}
                   <button type="button" onClick={() => onReorder(p.id, -1)} disabled={i === 0} title="Move up" style={{ ...iconBtn, opacity: i === 0 ? 0.4 : 1 }}>↑</button>
                   <button type="button" onClick={() => onReorder(p.id, 1)} disabled={i === presets.length - 1} title="Move down" style={{ ...iconBtn, opacity: i === presets.length - 1 ? 0.4 : 1 }}>↓</button>
                   <button type="button"
@@ -1137,6 +1144,32 @@ function PresetBar({
   );
 }
 
+export interface SortSetting {
+  by: SortBy;
+  dir: 'asc' | 'desc';
+  onChange: (by: SortBy, dir: 'asc' | 'desc') => void;
+}
+
+function SortRow({ sort }: { sort: SortSetting }) {
+  const { by, dir, onChange } = sort;
+  return (
+    <div style={{ display: 'flex', gap: 6, marginTop: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+      <span style={{ fontSize: 11, fontWeight: 700, color: color.text.secondary }}>Sort by</span>
+      <select aria-label="Saved search sort by" value={by} onChange={(e) => onChange(e.target.value as SortBy, dir)} style={selectStyle}>
+        {Object.entries(SORT_LABELS).map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+      </select>
+      <button type="button"
+        onClick={() => onChange(by, dir === 'asc' ? 'desc' : 'asc')}
+        aria-label={`Saved search sort ${dir === 'asc' ? 'ascending' : 'descending'}. Activate to reverse.`}
+        style={addBtn}
+      >
+        {by === 'name' ? (dir === 'asc' ? 'A→Z' : 'Z→A') : (dir === 'asc' ? '↑ Ascending' : '↓ Descending')}
+      </button>
+      <span style={{ fontSize: 11, color: color.text.muted }}>Saved with the search.</span>
+    </div>
+  );
+}
+
 /**
  * Shown next to "Delete?" when Dashboard ratio tiles use the search: the
  * tile would otherwise only say so after the fact, by showing "—".
@@ -1157,9 +1190,10 @@ function DeleteTileWarning({ names }: { names: string[] }) {
   );
 }
 
-/** Hover text for a saved search: its description (when it has one), then what it matches. */
+/** Hover text for a saved search: its description (when it has one), what it matches, and its sort. */
 function searchTooltip(p: SavedSearch, ctx: QueryContext): string {
-  const query = describeQuery(p.query, ctx);
+  const sorted = p.sortBy ? `\nSorted by ${describeSort(p.sortBy, p.sortDir)}` : '';
+  const query = describeQuery(p.query, ctx) + sorted;
   return p.description ? `${p.description}\n\n${query}` : query;
 }
 
@@ -1289,6 +1323,8 @@ export interface AdvancedSearchProps {
    * be editing a list that screen doesn't show.
    */
   hidePresetBar?: boolean;
+  /** The list's sort, shown with the saved-search bar. */
+  sort?: SortSetting;
 }
 
 export default function AdvancedSearch(props: AdvancedSearchProps) {
@@ -1329,6 +1365,7 @@ export default function AdvancedSearch(props: AdvancedSearchProps) {
           onDelete={props.onDeletePreset}
           onReorder={props.onReorderPreset}
           usedByTiles={props.usedByTiles}
+          sort={props.sort}
         />
         </div>
       )}

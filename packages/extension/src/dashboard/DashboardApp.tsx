@@ -3,7 +3,7 @@ import { Store, Conversation, Tag, TagGroup, CustomFieldDef, CustomFieldType, lo
 import { getEntitlement, PLATFORM_URL, FREE_CONTACT_LIMIT, isSignedIn, SESSION_KEY, EXTENSION_AUTH_PATH, type Entitlement } from '../license';
 
 import {
-  QueryGroup, SavedSearch, ArchiveScope, QueryContext,
+  QueryGroup, SavedSearch, ArchiveScope, QueryContext, SortBy, SORT_LABELS, sortContacts,
   emptyQuery, isQueryEmpty, filterByQuery, normalizeQuery, newSavedSearch, copySavedSearch, sortSavedSearches, applyPresetOrder, describeQuery,
 } from '../search';
 import AdvancedSearch, { PinnedSearchChips, SavedSearchPicker } from './SearchBuilder';
@@ -140,7 +140,6 @@ const LIST_DEFAULT = 340;
 /** One-line summary of a pace, used in both the composer and Settings. */
 
 type DateFilter = 'all' | 'today' | 'week' | 'month';
-type SortBy = 'recent' | 'lastContacted' | 'lastOpened' | 'dateAdded' | 'lastTagged' | 'tagCount' | 'nextTask' | 'name';
 
 // The query, plus the view settings a preset restores alongside it. Comparing
 // this against the applied preset's own signature is what lights up "Update".
@@ -997,53 +996,8 @@ export default function DashboardApp() {
   };
   const filtered = filterByQuery(quickFiltered, query, queryCtx);
 
-  // Sort
-  const dir = sortDir === 'asc' ? 1 : -1;
-  filtered.sort((a, b) => {
-    switch (sortBy) {
-      case 'lastContacted':
-        return dir * ((a.lastContactedAt || 0) - (b.lastContactedAt || 0));
-      case 'lastOpened':
-        return dir * ((a.lastOpenedAt || 0) - (b.lastOpenedAt || 0));
-      case 'dateAdded':
-        return dir * ((a.createdAt || 0) - (b.createdAt || 0));
-      case 'lastTagged':
-        return dir * ((lastTaggedAt(a) || 0) - (lastTaggedAt(b) || 0));
-      case 'tagCount':
-        // Only tags that still exist — the same count "Number of tags" searches on.
-        return dir * (a.tags.filter((id) => store.tags[id]).length - b.tags.filter((id) => store.tags[id]).length);
-      // Contacts with no dated open task sort after everyone who has one, in
-      // either direction — "soonest follow-up" should never open on a page of
-      // people who have nothing scheduled.
-      case 'nextTask': {
-        const an = nextDueAt(a);
-        const bn = nextDueAt(b);
-        if (an === undefined || bn === undefined) return an === bn ? 0 : an === undefined ? 1 : -1;
-        return dir * (an - bn);
-      }
-      case 'name':
-        return dir * (a.participantName || '').localeCompare(b.participantName || '');
-      // "Recent activity" means the most recent CONVERSATION, not the most
-      // recent edit to the record.
-      //
-      // This used to sort on `updatedAt`, which is a write stamp: it moves when
-      // anything at all is written to a contact. Every bulk action therefore
-      // reshuffled the default view — assign a tag to 200 people and all 200
-      // jumped to the top, above someone who had actually messaged that
-      // morning. The reply check made it impossible to ignore, since a single
-      // run can rewrite hundreds of contacts at once.
-      //
-      // `updatedAt` can't stop moving — it's the key the cross-machine merge
-      // resolves records by (see mergeStores), and a change that didn't move it
-      // could be reverted by another machine's older copy. So the stamp stays
-      // and the SORT changes to the field that already means what this option
-      // says. Still available as an explicit choice: "Last activity" in
-      // advanced search maps to `updatedAt` (search.ts BUILTIN_FIELDS).
-      case 'recent':
-      default:
-        return dir * ((a.lastMessageTime || 0) - (b.lastMessageTime || 0));
-    }
-  });
+  // Sort — the same function a saved search is run with (see matchSavedSearch).
+  sortContacts(filtered, sortBy, sortDir, store.tags);
 
   const archived = conversations.filter((c) => c.archived);
 
@@ -2470,14 +2424,7 @@ export default function DashboardApp() {
                 <FormField label="Sort by" hideLabel>
                   {(p) => (
                     <Select {...p} value={sortBy} onChange={(e) => setSortBy(e.target.value as SortBy)}>
-                      <option value="recent">Recent activity</option>
-                      <option value="lastContacted">Last contacted</option>
-                      <option value="lastOpened">Last opened</option>
-                      <option value="dateAdded">Date added</option>
-                      <option value="lastTagged">Last tagged</option>
-                      <option value="tagCount">Number of tags</option>
-                      <option value="nextTask">Next follow-up due</option>
-                      <option value="name">Name</option>
+                      {Object.entries(SORT_LABELS).map(([value, text]) => <option key={value} value={value}>{text}</option>)}
                     </Select>
                   )}
                 </FormField>
@@ -2516,6 +2463,17 @@ export default function DashboardApp() {
                   ctx={queryCtx}
                   style={{ flex: 1 }}
                 />
+                {presetDirty && activePresetId && store.savedSearches[activePresetId] && (
+                  <Button
+                    size="sm"
+                    variant="link"
+                    onClick={() => void updateActivePreset()}
+                    title={`Save the current filters and sort into “${store.savedSearches[activePresetId].name}”`}
+                    style={{ flexShrink: 0 }}
+                  >
+                    Update
+                  </Button>
+                )}
                 {!isQueryEmpty(query) && (
                   <Button size="sm" variant="link" onClick={clearPreset} style={{ flexShrink: 0 }}>Clear</Button>
                 )}
@@ -2898,6 +2856,7 @@ export default function DashboardApp() {
                 matchCount={filtered.length}
                 totalCount={conversations.length}
                 onApplyPreset={applyPreset}
+                sort={{ by: sortBy, dir: sortDir, onChange: (by, dir) => { setSortBy(by); setSortDir(dir); } }}
                 onSaveNewPreset={saveNewPreset}
                 onUpdateActivePreset={updateActivePreset}
                 onRenamePreset={(id, name) => patchPreset(id, { name })}
