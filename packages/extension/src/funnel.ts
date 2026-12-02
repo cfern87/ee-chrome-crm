@@ -28,6 +28,8 @@ export interface FunnelView {
   currentIndex: number;
   /** Per stage, whether the contact holds that tag. Matters in additive mode, where several can be held. */
   held?: boolean[];
+  /** Per stage, when its tag was applied (conv.tagAddedAt). Undefined when not held or never recorded. */
+  heldAt?: (number | undefined)[];
 }
 
 /**
@@ -86,6 +88,7 @@ export function funnelsFor(
   return funnelStages(tags, tagGroups).map(({ group, stages }) => ({
     group, stages, currentIndex: furthestStage(conv, stages),
     held: stages.map((s) => conv.tags.includes(s.id)),
+    heldAt: stages.map((s) => (conv.tags.includes(s.id) ? conv.tagAddedAt?.[s.id] : undefined)),
   }));
 }
 
@@ -246,26 +249,57 @@ export function stagePosition(view: FunnelView): string {
   return `${view.stages[view.currentIndex].name} · ${view.currentIndex + 1} of ${view.stages.length}`;
 }
 
+/** When a held stage was set. Tags applied before dates were recorded have none. */
+function setOn(view: FunnelView, index: number): string {
+  const at = view.heldAt?.[index];
+  if (!at) return 'set date not recorded';
+  return `set ${new Date(at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}`;
+}
+
+/** Indexes of the stages the contact holds, when an additive funnel holds more than one; otherwise null. */
+function severalHeld(view: FunnelView): number[] | null {
+  if (isExclusiveFunnel(view.group)) return null;
+  const held = view.stages.map((_, i) => i).filter((i) => view.held?.[i]);
+  return held.length > 1 ? held : null;
+}
+
+/** One line per held stage with its date, for a funnel holding several. */
+function heldLines(view: FunnelView, held: number[]): string {
+  return held.map((i) => `• ${i + 1}. ${view.stages[i].name} — ${setOn(view, i)}`).join('\n');
+}
+
 /** Tooltip for one stage segment. Numbered, so a stage is identifiable even where its label is cut short. */
 export function stageTitle(view: FunnelView, index: number): string {
   const stage = view.stages[index];
   const label = `stage ${index + 1} of ${view.stages.length}: ${stage.name}`;
   if (!isExclusiveFunnel(view.group)) {
     const held = view.held ? view.held[index] : index === view.currentIndex;
-    return held ? `Has ${label} — click to remove this tag` : `Add ${label}`;
+    const several = severalHeld(view);
+    if (several) {
+      const action = held ? `Click to remove ${stage.name}` : `Click to add ${label}`;
+      return `${several.length} of ${view.stages.length} stages set:
+${heldLines(view, several)}
+${action}`;
+    }
+    return held ? `Has ${label} (${setOn(view, index)}) — click to remove this tag` : `Add ${label}`;
   }
   return index === view.currentIndex
-    ? `Currently at ${label} — click to clear ${view.group.name}`
+    ? `Currently at ${label} (${setOn(view, index)}) — click to clear ${view.group.name}`
     : `Move to ${label}`;
 }
 
 /**
- * One-line description of a contact's position, for a tooltip or a title
- * attribute. Spelled out rather than left to "3/5" alone, because the number
- * alone doesn't say which stage that is.
+ * Description of a contact's position, for a tooltip or a title attribute.
+ * Spelled out rather than left to "3/5" alone, because the number alone doesn't
+ * say which stage that is. An additive funnel holding several lists them all.
  */
 export function describeStage(view: FunnelView): string {
   if (view.currentIndex < 0) return `${view.group.name}: not started`;
+  const several = severalHeld(view);
+  if (several) {
+    return `${view.group.name}: ${several.length} of ${view.stages.length} stages set
+${heldLines(view, several)}`;
+  }
   const stage = view.stages[view.currentIndex];
-  return `${view.group.name}: ${stage.name} (${view.currentIndex + 1} of ${view.stages.length})`;
+  return `${view.group.name}: ${stage.name} (${view.currentIndex + 1} of ${view.stages.length}), ${setOn(view, view.currentIndex)}`;
 }
