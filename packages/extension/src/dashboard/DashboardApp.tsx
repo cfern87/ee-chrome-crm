@@ -46,7 +46,9 @@ import { MessageTemplatesPanel } from './MessageTemplates';
 import { readActions, readActionButtons } from '../automations';
 import { BlockedActionsNote, blockedButton } from './ContactExtras';
 import { newTask, nextDueAt, countOpenTasks } from '../tasks';
-import { TasksPanel, type TaskHandlers } from './TasksPanel';
+import type { TaskHandlers } from './TasksPanel';
+import { FollowUps } from './FollowUps';
+import { DEFAULT_FILTERS, type FollowUpFilters } from '../followups';
 import { Resizer } from '../ui/SplitPane';
 import { useSyncedPref } from '../ui/prefs';
 import { tint, onColor } from '../ui/contrast';
@@ -387,6 +389,12 @@ export default function DashboardApp() {
   const [sortBy, setSortBy] = useState<SortBy>('recent');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  // The Follow-ups filters live here so a visit to Contacts doesn't lose them.
+  const [followUpFilters, setFollowUpFilters] = useState<FollowUpFilters>(DEFAULT_FILTERS);
+  // Contacts limited to the people handed over from Follow-ups. A list of ids
+  // rather than a query: several task conditions can be met by different tasks,
+  // so no query is sure to find the same people.
+  const [onlyContacts, setOnlyContacts] = useState<{ ids: Set<string>; what: string; key: number } | null>(null);
   // Switching workspace: nothing selected or open in the old one carries over.
   // An open contact from the other workspace would otherwise stay on screen,
   // and editing it would write a copy of it into this one.
@@ -402,6 +410,8 @@ export default function DashboardApp() {
       setComposerDraft(null);
       setHistoryFocus(null);
       setReplay(null);
+      setOnlyContacts(null);
+      setFollowUpFilters(DEFAULT_FILTERS);
     }
     shownWorkspace.current = ws;
   }, [store.workspace]);
@@ -923,6 +933,7 @@ export default function DashboardApp() {
   // Quick filters first (cheap), then the advanced query. The two compose:
   // whatever the query says, the quick search box and tag chip still narrow it.
   const quickFiltered = conversations.filter((c) => {
+    if (onlyContacts && !onlyContacts.ids.has(c.id)) return false;
     // Search filter
     const matchesSearch =
       !search ||
@@ -1079,6 +1090,7 @@ export default function DashboardApp() {
   const activeFilterCount =
     (archiveScope !== 'active' ? 1 : 0) +
     (dateFilter !== 'all' ? 1 : 0) +
+    (onlyContacts ? 1 : 0) +
     (filterTags.length > 0 ? 1 : 0) +
     (isQueryEmpty(query) ? 0 : 1);
 
@@ -1128,14 +1140,14 @@ export default function DashboardApp() {
 
   // Any change to the result set sends you back to page 1 — otherwise a
   // narrower filter can leave you stranded on a page that no longer exists.
-  const pageResetKey = JSON.stringify([search, filterTags, filterTagMode, archiveScope, dateFilter, query, sortBy, sortDir, pageSize]);
+  const pageResetKey = JSON.stringify([search, filterTags, filterTagMode, archiveScope, dateFilter, query, sortBy, sortDir, pageSize, onlyContacts?.key]);
   useEffect(() => { setPage(0); }, [pageResetKey]);
   // A different search is a different view, so it starts with nothing
   // selected. Bulk actions act on every selected id, including ones the new
   // search no longer shows — carrying a selection across searches meant a
   // bulk tag/remove/delete could land on contacts that weren't on screen.
   // Sort and page size only reorder the same set, so they keep the selection.
-  const selectionResetKey = JSON.stringify([search, filterTags, filterTagMode, archiveScope, dateFilter, query]);
+  const selectionResetKey = JSON.stringify([search, filterTags, filterTagMode, archiveScope, dateFilter, query, ...(onlyContacts ? [onlyContacts.key] : [])]);
   const firstSelectionKey = useRef(true);
   const clearBulkSelection = () => {
     setSelectedIds(new Set());
@@ -1198,6 +1210,7 @@ export default function DashboardApp() {
     return contactsOrigin({
       search, filterTags, filterTagMode, archiveScope, dateFilter, query, sortBy, sortDir,
       ...(preset ? { preset: { name: preset.name, edited: presetDirty } } : {}),
+      ...(onlyContacts ? { only: onlyContacts.what } : {}),
     }, store, ids, filtered.length);
   };
 
@@ -1656,6 +1669,7 @@ export default function DashboardApp() {
     setSortDir(nextDir);
     setArchiveScope(nextScope);
     setActivePresetId(preset.id);
+    setOnlyContacts(null);
     setPresetBaseline(viewSignature(q, nextSort, nextDir, nextScope));
     if (openBuilder) setShowBuilder(true);
     // Switching presets always starts with nothing selected — even when the
@@ -1713,6 +1727,7 @@ export default function DashboardApp() {
     const text = view.search || '';
     const dates: DateFilter = view.dateFilter || 'all';
     const q = normalizeQuery(view.query);
+    setOnlyContacts(null);
     setSearch(text);
     setFilterTags(tagIds);
     setFilterTagMode(mode);
@@ -1827,6 +1842,7 @@ export default function DashboardApp() {
   // state as building that query by hand in the contact list.
   const openQueryInContacts = (view: { query: QueryGroup; archiveScope: ArchiveScope }) => {
     const q = normalizeQuery(view.query);
+    setOnlyContacts(null);
     setQuery(q);
     setArchiveScope(view.archiveScope);
     setActivePresetId(null);
@@ -2142,9 +2158,36 @@ export default function DashboardApp() {
     },
   };
 
-  const openContactFromTask = (conv: Conversation) => {
-    setSelectedConv(store.conversations[conv.id] ?? conv);
+  // "View matching contacts" on Follow-ups: exactly those people, with whatever
+  // was narrowing the list set aside so none of them is hidden.
+  const viewContactsFromTasks = (ids: string[], what: string) => {
+    setSearch('');
+    setFilterTags([]);
+    setDateFilter('all');
+    clearPreset();
+    setArchiveScope('all');
+    setReplay(null);
+    setShowBuilder(false);
+    setSelectedConv(null);
+    setFiltersClosed(false);
+    setListScrolled(false);
+    setOnlyContacts({ ids: new Set(ids), what: `Follow-ups: ${what}`, key: Date.now() });
+    setPage(0);
     go('contacts');
+  };
+
+  const messageFromTasks = (ids: string[], what: string) => {
+    setComposeSeed({
+      threadIds: ids,
+      origin: { title: 'Selected in Follow-ups', criteria: [`Follow-ups: ${what}`], matched: ids.length },
+    });
+    go('campaigns', 'compose');
+  };
+
+  const openChatsFromTasks = (convs: Conversation[]) => {
+    const toOpen = convs.filter((c) => c.chatUrl);
+    toOpen.forEach((c) => window.open(c.chatUrl, '_blank'));
+    if (toOpen.length > 0) void markOpened(toOpen.map((c) => c.id));
   };
 
   // Set (or clear, when value is '') a custom field value on a contact.
@@ -2162,6 +2205,62 @@ export default function DashboardApp() {
   // was clicked: an edit built from it would write that old copy back, dropping
   // whatever has been added since (a follow-up or tag from the Messenger panel).
   const openConv = selectedConv ? store.conversations[selectedConv.id] ?? selectedConv : null;
+
+  // One contact's full profile, wired up. Contacts shows it beside the list;
+  // Follow-ups in its side panel.
+  const renderContactDetail = (conv: Conversation, onClose: () => void) => (
+    <ConvDetail
+      conv={conv}
+      store={store}
+      tags={tags}
+      fieldDefs={fieldDefs}
+      grouped={tagsGrouped}
+      taskHandlers={taskHandlers}
+      quickActions={{
+        actions: bulkPresets,
+        armedId: detailAction?.convId === conv.id ? detailAction.armedId : null,
+        running: detailAction?.convId === conv.id && detailAction.running,
+        result: detailAction?.convId === conv.id ? detailAction.result : null,
+        onAction: (p) => {
+          const armed = detailAction?.convId === conv.id && detailAction.armedId === p.id;
+          if (needsConfirm(p) && !armed) {
+            setDetailAction({ convId: conv.id, armedId: p.id, running: false, result: null });
+            return;
+          }
+          void handleDetailPreset(conv.id, p);
+        },
+        onCancel: () => setDetailAction(null),
+      }}
+      onSetFunnelHidden={(groupId, hidden) => void mutateStore([{ op: 'setFunnelHidden', conversationId: conv.id, groupId, hidden }])}
+      onRemoveFromFunnel={(groupId) => void mutateStore(removeFromFunnelEdits(conv, groupId, store.tags, store.tagGroups))}
+      onCreateTag={(name, tagColor) => {
+        const ts = Date.now();
+        const tag: Tag = { id: ts.toString(36) + Math.random().toString(36).slice(2, 8), name, color: tagColor, createdAt: ts, updatedAt: ts };
+        void mutateStore([{ op: 'createTag', tag, attachTo: conv.id }]);
+      }}
+      onMoved={(id) => {
+        pendingEditsRef.current.delete(id);
+        setSelectedConv(null);
+        void refresh(true);
+      }}
+      deleteConfirm={deleteConfirm}
+      deleteConfirm2={deleteConfirm2}
+      onClose={onClose}
+      onDelete={() => deleteConversation(conv.id)}
+      onArchive={() => toggleArchive(conv)}
+      onOpen={() => markOpened([conv.id])}
+      onRemoveTag={(tagId) => removeTagFromConv(conv, tagId)}
+      onAddTag={(tagId) => addTagToConv(conv, tagId)}
+      onSetChoice={(groupId, tagId) => setChoiceOnConv(conv, groupId, tagId)}
+      onSetStage={(view, index) => setConvStage(conv, view, index)}
+      onSetCustomField={(fieldId, value) => setCustomField(conv, fieldId, value)}
+      onRename={(name) => renameConversation(conv, name)}
+      onSetProfileUrl={(raw) => setContactProfileUrl(conv, raw)}
+      onStartDelete={() => { setDeleteConfirm(conv.id); setDeleteConfirm2(false); }}
+      onConfirmDelete1={() => setDeleteConfirm2(true)}
+      onCancelDelete={() => { setDeleteConfirm(null); setDeleteConfirm2(false); }}
+    />
+  );
 
   // --- Stats ---
   const totalConvs = conversations.length;
@@ -2242,7 +2341,7 @@ export default function DashboardApp() {
       title={ROUTE_TITLE[route]}
       meta={contactsMeta || undefined}
       actions={<><WorkspaceSwitcher /><Text size="small" tone="muted">v{chrome.runtime.getManifest().version}</Text></>}
-      contentScroll={route !== 'contacts'}
+      contentScroll={route !== 'contacts' && route !== 'tasks'}
       drawerOpen={drawerOpen}
       onDrawerOpenChange={setDrawerOpen}
       notificationCount={unseenFailures.length + (holdReason ? 1 : 0)}
@@ -2439,6 +2538,16 @@ export default function DashboardApp() {
                 onToggleGrouped={() => setTagsGrouped((v) => !v)}
                 onChange={setFilterTags}
               />
+
+              {onlyContacts && (
+                <div style={{ marginBottom: space.md }}>
+                  <Banner tone="info" live>
+                    Showing {filtered.length} of {onlyContacts.ids.size} contact{onlyContacts.ids.size === 1 ? '' : 's'} from {onlyContacts.what}.{' '}
+                    <Button size="sm" variant="link" onClick={() => go('tasks')}>Back to Follow-ups</Button>{' '}
+                    <Button size="sm" variant="link" onClick={() => { setOnlyContacts(null); setArchiveScope('active'); }}>Show all contacts</Button>
+                  </Banner>
+                </div>
+              )}
 
               {replay?.key === selectionResetKey && (
                 <div style={{ marginBottom: space.md }}>
@@ -2708,57 +2817,7 @@ export default function DashboardApp() {
                   onManageActions={() => go('automations')}
                 />
               ) : openConv ? (
-                <ConvDetail
-                  conv={openConv}
-                  store={store}
-                  tags={tags}
-                  fieldDefs={fieldDefs}
-                  grouped={tagsGrouped}
-                  taskHandlers={taskHandlers}
-                  quickActions={{
-                    actions: bulkPresets,
-                    armedId: detailAction?.convId === openConv.id ? detailAction.armedId : null,
-                    running: detailAction?.convId === openConv.id && detailAction.running,
-                    result: detailAction?.convId === openConv.id ? detailAction.result : null,
-                    onAction: (p) => {
-                      const armed = detailAction?.convId === openConv.id && detailAction.armedId === p.id;
-                      if (needsConfirm(p) && !armed) {
-                        setDetailAction({ convId: openConv.id, armedId: p.id, running: false, result: null });
-                        return;
-                      }
-                      void handleDetailPreset(openConv.id, p);
-                    },
-                    onCancel: () => setDetailAction(null),
-                  }}
-                  onSetFunnelHidden={(groupId, hidden) => void mutateStore([{ op: 'setFunnelHidden', conversationId: openConv.id, groupId, hidden }])}
-                  onRemoveFromFunnel={(groupId) => void mutateStore(removeFromFunnelEdits(openConv, groupId, store.tags, store.tagGroups))}
-                  onCreateTag={(name, tagColor) => {
-                    const ts = Date.now();
-                    const tag: Tag = { id: ts.toString(36) + Math.random().toString(36).slice(2, 8), name, color: tagColor, createdAt: ts, updatedAt: ts };
-                    void mutateStore([{ op: 'createTag', tag, attachTo: openConv.id }]);
-                  }}
-                  onMoved={(id) => {
-                    pendingEditsRef.current.delete(id);
-                    setSelectedConv(null);
-                    void refresh(true);
-                  }}
-                  deleteConfirm={deleteConfirm}
-                  deleteConfirm2={deleteConfirm2}
-                  onClose={() => setSelectedConv(null)}
-                  onDelete={() => deleteConversation(openConv.id)}
-                  onArchive={() => toggleArchive(openConv)}
-                  onOpen={() => markOpened([openConv.id])}
-                  onRemoveTag={(tagId) => removeTagFromConv(openConv, tagId)}
-                  onAddTag={(tagId) => addTagToConv(openConv, tagId)}
-                  onSetChoice={(groupId, tagId) => setChoiceOnConv(openConv, groupId, tagId)}
-                  onSetStage={(view, index) => setConvStage(openConv, view, index)}
-                  onSetCustomField={(fieldId, value) => setCustomField(openConv, fieldId, value)}
-                  onRename={(name) => renameConversation(openConv, name)}
-                  onSetProfileUrl={(raw) => setContactProfileUrl(openConv, raw)}
-                  onStartDelete={() => { setDeleteConfirm(openConv.id); setDeleteConfirm2(false); }}
-                  onConfirmDelete1={() => setDeleteConfirm2(true)}
-                  onCancelDelete={() => { setDeleteConfirm(null); setDeleteConfirm2(false); }}
-                />
+                renderContactDetail(openConv, () => setSelectedConv(null))
               ) : (
                 <Card>
                   <EmptyState
@@ -2826,6 +2885,21 @@ export default function DashboardApp() {
             </div>
           )}
         </div>
+      ) : route === 'tasks' ? (
+        // Follow-ups — every task on every contact. Full height, like Contacts:
+        // the list and the profile panel scroll on their own.
+        <FollowUps
+          conversations={conversations}
+          tags={tags}
+          handlers={taskHandlers}
+          onApply={(mutations) => void mutateStore(mutations)}
+          filters={followUpFilters}
+          onFiltersChange={setFollowUpFilters}
+          renderContact={renderContactDetail}
+          onViewContacts={viewContactsFromTasks}
+          onMessage={messageFromTasks}
+          onOpenChats={openChatsFromTasks}
+        />
       ) : (
       <div style={{ maxWidth: 1100, margin: '0 auto', padding: `${space.xl}px ${space.lg}px` }}>
 
@@ -2850,15 +2924,6 @@ export default function DashboardApp() {
             onOpenQueryInContacts={openQueryInContacts}
             settings={store.settings}
             onConfigureReport={() => openSettingsSection('data', DAILY_REPORT_SECTION_ID)}
-          />
-        )}
-
-        {/* Follow-ups — every task on every contact, soonest first. */}
-        {route === 'tasks' && (
-          <TasksPanel
-            conversations={conversations}
-            handlers={taskHandlers}
-            onOpenContact={openContactFromTask}
           />
         )}
 

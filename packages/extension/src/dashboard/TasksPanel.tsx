@@ -1,8 +1,8 @@
-// Follow-up tasks in the dashboard: the Tasks destination (every task across
-// every contact) and the per-contact section inside the contact detail.
+// Follow-up tasks in the dashboard: the per-contact section inside the contact
+// detail, and the pieces the Follow-ups page (FollowUps.tsx) shares with it.
 //
-// Both are built from the same TaskRow and TaskForm so a task looks and edits
-// the same wherever you meet it. Neither writes the store itself — edits go out
+// Both use the same TaskForm so a task edits the same wherever you meet it.
+// Neither writes the store itself — edits go out
 // through the handlers as typed mutations (see ../mutations.ts), which is what
 // keeps a checkbox ticked here from being reverted by a whole-store write
 // racing it from another tab.
@@ -10,15 +10,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import type { Conversation } from '../storage';
 import {
-  allTasks, sortTasks, compareTasks, bucketOf, formatDue, isOverdue, dueToInputs, inputsToDue, priorityOf, tasksOf,
-  rescheduleDue, BUCKET_LABELS, RESCHEDULE_DAYS, TASK_PRIORITIES, TASK_TITLE_MAX, TASK_NOTES_MAX,
-  type FollowUpTask, type NewTaskInput, type TaskPatch, type TaskPriority, type TaskBucket, type TaskEntry,
+  sortTasks, formatDue, isOverdue, dueToInputs, inputsToDue, priorityOf, tasksOf,
+  rescheduleDue, RESCHEDULE_DAYS, TASK_PRIORITIES, TASK_TITLE_MAX, TASK_NOTES_MAX,
+  type FollowUpTask, type NewTaskInput, type TaskPatch, type TaskPriority,
 } from '../tasks';
 import {
-  Button, Card, EmptyState, Input, Select, Stack, Text, Textarea,
+  Button, Input, Select, Stack, Text, Textarea,
   Field as FormField, color, radius, space,
 } from '../ui/primitives';
-import { SubNav } from './shared';
 
 export interface TaskHandlers {
   onAddTask: (conversationId: string, input: NewTaskInput) => void;
@@ -26,10 +25,10 @@ export interface TaskHandlers {
   onDeleteTask: (conversationId: string, taskId: string) => void;
 }
 
-const PRIORITY_LABEL: Record<TaskPriority, string> = { high: 'High', normal: 'Normal', low: 'Low' };
+export const PRIORITY_LABEL: Record<TaskPriority, string> = { high: 'High', normal: 'Normal', low: 'Low' };
 
 /** Re-render once a minute so "Today 3:00 PM" turns overdue without a reload. */
-function useNow(periodMs = 60_000): number {
+export function useNow(periodMs = 60_000): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), periodMs);
@@ -207,7 +206,7 @@ export function TaskForm({ initial, submitLabel, submitDisabled, onSubmit, onCan
 // Row
 // ---------------------------------------------------------------------------
 
-function PriorityBadge({ priority }: { priority: TaskPriority }) {
+export function PriorityBadge({ priority }: { priority: TaskPriority }) {
   if (priority === 'normal') return null;
   const high = priority === 'high';
   return (
@@ -225,17 +224,12 @@ function PriorityBadge({ priority }: { priority: TaskPriority }) {
   );
 }
 
-/**
- * One task: a checkbox, the title, when it's due, and edit/delete. `conv` is
- * passed only where the list mixes contacts, and renders as a link to them.
- */
-export function TaskRow({ task, conv, now, handlers, conversationId, onOpenContact }: {
+/** One of a contact's tasks: a checkbox, the title, when it's due, and edit/delete. */
+export function TaskRow({ task, now, handlers, conversationId }: {
   task: FollowUpTask;
   conversationId: string;
-  conv?: Conversation;
   now: number;
   handlers: TaskHandlers;
-  onOpenContact?: (conv: Conversation) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -295,25 +289,11 @@ export function TaskRow({ task, conv, now, handlers, conversationId, onOpenConta
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: space.sm, flexWrap: 'wrap', marginTop: 2 }}>
-          {conv && (
-            onOpenContact ? (
-              <Button size="sm" variant="link" onClick={() => onOpenContact(conv)} title="Open this contact">
-                {conv.participantName || 'Unknown'}
-              </Button>
-            ) : (
-              <Text size="small" tone="secondary">{conv.participantName || 'Unknown'}</Text>
-            )
-          )}
           <Text size="small" tone={overdue ? 'danger' : 'muted'} weight={overdue ? 'semibold' : 'regular'}>
             {task.done
               ? `Done ${task.completedAt ? new Date(task.completedAt).toLocaleDateString() : ''}`.trim()
               : formatDue(task, now)}
           </Text>
-          {conv?.chatUrl && !task.done && (
-            <a href={conv.chatUrl} target="_blank" rel="noreferrer" style={{ fontSize: 12, color: color.accent.base }}>
-              Open chat ↗
-            </a>
-          )}
           {!task.done && (
             <span role="group" aria-label="Reschedule" style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
               <Text size="micro" tone="muted">Reschedule</Text>
@@ -426,16 +406,11 @@ export function ContactTasks({ conv, handlers }: { conv: Conversation; handlers:
 }
 
 // ---------------------------------------------------------------------------
-// The Tasks destination
+// Picking a contact (the Follow-ups page, in FollowUps.tsx)
 // ---------------------------------------------------------------------------
 
-type TasksView = 'open' | 'done';
-type PriorityFilter = 'any' | TaskPriority;
-
-const OPEN_BUCKETS: TaskBucket[] = ['overdue', 'today', 'upcoming', 'someday'];
-
 /** Pick a contact by typing part of their name. For "New task" on the Tasks page. */
-function ContactPicker({ conversations, value, onChange }: {
+export function ContactPicker({ conversations, value, onChange }: {
   conversations: Conversation[];
   value: Conversation | null;
   onChange: (conv: Conversation | null) => void;
@@ -496,139 +471,5 @@ function ContactPicker({ conversations, value, onChange }: {
         <Text as="div" size="small" tone="muted" style={{ marginTop: space.xxs }}>No contact matches “{q}”.</Text>
       )}
     </div>
-  );
-}
-
-export function TasksPanel({ conversations, handlers, onOpenContact }: {
-  conversations: Conversation[];
-  handlers: TaskHandlers;
-  onOpenContact: (conv: Conversation) => void;
-}) {
-  const now = useNow();
-  const [view, setView] = useState<TasksView>('open');
-  const [search, setSearch] = useState('');
-  const [priority, setPriority] = useState<PriorityFilter>('any');
-  const [creating, setCreating] = useState(false);
-  const [newFor, setNewFor] = useState<Conversation | null>(null);
-
-  const entries = useMemo(() => allTasks({ conversations: Object.fromEntries(conversations.map((c) => [c.id, c])) }), [conversations]);
-
-  const openCount = entries.filter((e) => !e.task.done).length;
-  const doneCount = entries.length - openCount;
-  const overdueCount = entries.filter((e) => isOverdue(e.task, now)).length;
-
-  const needle = search.trim().toLowerCase();
-  const visible = entries
-    .filter((e) => (view === 'open' ? !e.task.done : !!e.task.done))
-    .filter((e) => priority === 'any' || priorityOf(e.task) === priority)
-    .filter((e) => !needle
-      || e.task.title.toLowerCase().includes(needle)
-      || (e.task.notes || '').toLowerCase().includes(needle)
-      || (e.conv.participantName || '').toLowerCase().includes(needle))
-    .sort((a, b) => compareTasks(a.task, b.task));
-
-  const groups: { bucket: TaskBucket; items: TaskEntry[] }[] = view === 'open'
-    ? OPEN_BUCKETS.map((bucket) => ({ bucket, items: visible.filter((e) => bucketOf(e.task, now) === bucket) }))
-      .filter((g) => g.items.length > 0)
-    : [{ bucket: 'done' as TaskBucket, items: visible }].filter((g) => g.items.length > 0);
-
-  const closeCreate = () => { setCreating(false); setNewFor(null); };
-
-  return (
-    <Stack gap="lg">
-      <Stack direction="row" gap="md" align="center" wrap>
-        <SubNav<TasksView>
-          label="Task views"
-          current={view}
-          onChange={setView}
-          items={[
-            { id: 'open', label: 'Open', count: openCount || undefined },
-            { id: 'done', label: 'Completed', count: doneCount || undefined },
-          ]}
-        />
-        {overdueCount > 0 && view === 'open' && (
-          <Text size="small" tone="danger" weight="semibold">{overdueCount} overdue</Text>
-        )}
-        <div style={{ marginLeft: 'auto' }}>
-          {!creating && <Button variant="primary" size="sm" onClick={() => setCreating(true)}>New follow-up</Button>}
-        </div>
-      </Stack>
-
-      {creating && (
-        <Card padding="lg">
-          <TaskForm
-            submitLabel={newFor ? `Add for ${newFor.participantName || 'contact'}` : 'Pick a contact first'}
-            submitDisabled={!newFor}
-            onCancel={closeCreate}
-            extra={<ContactPicker conversations={conversations} value={newFor} onChange={setNewFor} />}
-            onSubmit={(input) => {
-              if (!newFor) return;
-              handlers.onAddTask(newFor.id, input);
-              closeCreate();
-            }}
-          />
-        </Card>
-      )}
-
-      <Stack direction="row" gap="sm" align="flex-end" wrap>
-        <FormField label="Search tasks" hideLabel>
-          {(fp) => (
-            <Input {...fp} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search titles, notes, contact names…" style={{ width: 300 }} />
-          )}
-        </FormField>
-        <FormField label="Priority" hideLabel>
-          {(fp) => (
-            <Select {...fp} value={priority} onChange={(e) => setPriority(e.target.value as PriorityFilter)} style={{ width: 150 }}>
-              <option value="any">Any priority</option>
-              {TASK_PRIORITIES.map((p) => <option key={p} value={p}>{PRIORITY_LABEL[p]} priority</option>)}
-            </Select>
-          )}
-        </FormField>
-        <Text size="small" tone="muted">
-          Need more? Every task field is also in Contacts → Advanced search, under “Tasks”.
-        </Text>
-      </Stack>
-
-      {groups.length === 0 ? (
-        <Card>
-          <EmptyState
-            title={
-              entries.length === 0 ? 'No follow-ups yet'
-                : needle || priority !== 'any' ? 'No tasks match'
-                : view === 'open' ? 'Nothing left to do' : 'Nothing completed yet'
-            }
-            hint={
-              entries.length === 0
-                ? 'Add one from a contact’s detail, from the CRM panel in Messenger, or with a Quick action that includes “Add follow-up task”.'
-                : undefined
-            }
-          />
-        </Card>
-      ) : (
-        groups.map((g) => (
-          <div key={g.bucket}>
-            <Stack direction="row" gap="sm" align="center" style={{ marginBottom: space.xs }}>
-              <Text size="small" weight="bold" tone={g.bucket === 'overdue' ? 'danger' : 'secondary'} style={{ textTransform: 'uppercase', letterSpacing: 0.4 }}>
-                {BUCKET_LABELS[g.bucket]}
-              </Text>
-              <Text size="small" tone="muted">{g.items.length}</Text>
-            </Stack>
-            <Stack gap="xs">
-              {g.items.map((e) => (
-                <TaskRow
-                  key={`${e.conv.id}:${e.task.id}`}
-                  task={e.task}
-                  conv={e.conv}
-                  conversationId={e.conv.id}
-                  now={now}
-                  handlers={handlers}
-                  onOpenContact={onOpenContact}
-                />
-              ))}
-            </Stack>
-          </div>
-        ))
-      )}
-    </Stack>
   );
 }

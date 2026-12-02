@@ -148,6 +148,8 @@ export interface ContactsView {
   preset?: { name: string; edited: boolean };
   sortBy: string;
   sortDir: 'asc' | 'desc';
+  /** Contacts is limited to a hand-over from another screen, said in words. */
+  only?: string;
 }
 
 /**
@@ -159,6 +161,7 @@ export function contactsOrigin(
   view: ContactsView, store: SourceStore, ids: string[], matched: number, now = Date.now(),
 ): SelectionOrigin {
   const criteria: string[] = [];
+  if (view.only) criteria.push(`Only the contacts from ${view.only}`);
   const typed = view.search.trim();
   if (typed) criteria.push(`Search box: “${typed}” (name or last message)`);
   if (view.filterTags.length) {
@@ -187,7 +190,8 @@ export function contactsOrigin(
     sortBy: view.sortBy,
     sortDir: view.sortDir,
   }, store, now);
-  return { title, criteria, matched, view: filters, ids };
+  // A handed-over list can't be rebuilt from filters, so none are kept to replay.
+  return { title, criteria, matched, ...(view.only ? {} : { view: filters }), ids };
 }
 
 const originKey = (o: Pick<SelectionOrigin, 'title' | 'criteria'>) => JSON.stringify([o.title, o.criteria]);

@@ -1,11 +1,11 @@
-// Render tests for the follow-up task UI: that the Tasks page groups tasks the
-// way its headings say, and that the controls send the edits they claim to.
+// Render tests for a contact's follow-up section: that the controls send the
+// edits they claim to. The Follow-ups page is covered by FollowUps.test.tsx.
 
 import React from 'react';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
-import { TasksPanel, ContactTasks, type TaskHandlers } from './TasksPanel';
+import { ContactTasks, type TaskHandlers } from './TasksPanel';
 import type { Conversation } from '../storage';
 import type { FollowUpTask } from '../tasks';
 
@@ -71,56 +71,6 @@ function handlers() {
     onDeleteTask: vi.fn<TaskHandlers['onDeleteTask']>(),
   };
 }
-
-describe('TasksPanel', () => {
-  it('groups open tasks under Overdue / Due today / Upcoming / No due date', () => {
-    const now = Date.now();
-    const convs = [
-      contact('c1', 'Ana', [task('late', { title: 'Send proposal', dueAt: now - 3 * DAY })]),
-      contact('c2', 'Ben', [task('later', { title: 'Check in', dueAt: now + 5 * DAY }), task('undated', { title: 'Someday' })]),
-      contact('c3', 'Cy', [task('done', { title: 'Old', done: true, completedAt: now })]),
-    ];
-    const el = mount(<TasksPanel conversations={convs} handlers={handlers()} onOpenContact={() => {}} />);
-    const text = el.textContent || '';
-
-    expect(text).toContain('Overdue');
-    expect(text).toContain('Upcoming');
-    expect(text).toContain('No due date');
-    expect(text.indexOf('Send proposal')).toBeLessThan(text.indexOf('Check in'));
-    expect(text.indexOf('Check in')).toBeLessThan(text.indexOf('Someday'));
-    // Completed tasks stay on their own tab.
-    expect(text).not.toContain('Old');
-  });
-
-  it('ticks a task off through onUpdateTask', () => {
-    const h = handlers();
-    const el = mount(
-      <TasksPanel conversations={[contact('c1', 'Ana', [task('t1')])]} handlers={h} onOpenContact={() => {}} />,
-    );
-    const box = el.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-    click(box);
-    expect(h.onUpdateTask).toHaveBeenCalledWith('c1', 't1', { done: true });
-  });
-
-  it('opens the contact when its name is clicked', () => {
-    const open = vi.fn();
-    const conv = contact('c1', 'Ana', [task('t1')]);
-    const el = mount(<TasksPanel conversations={[conv]} handlers={handlers()} onOpenContact={open} />);
-    click(buttonNamed(el, 'Ana'));
-    expect(open).toHaveBeenCalledWith(conv);
-  });
-
-  it('filters by the search box across titles and contact names', () => {
-    const convs = [
-      contact('c1', 'Ana', [task('a', { title: 'Send proposal' })]),
-      contact('c2', 'Ben', [task('b', { title: 'Check in' })]),
-    ];
-    const el = mount(<TasksPanel conversations={convs} handlers={handlers()} onOpenContact={() => {}} />);
-    setValue(el.querySelector<HTMLInputElement>('input[placeholder^="Search titles"]')!, 'ben');
-    expect(el.textContent).toContain('Check in');
-    expect(el.textContent).not.toContain('Send proposal');
-  });
-});
 
 describe('ContactTasks', () => {
   it('adds a follow-up with a due date from a shortcut', () => {
