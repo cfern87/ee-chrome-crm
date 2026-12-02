@@ -146,6 +146,29 @@ function viewSignature(query: QueryGroup, sortBy: SortBy, sortDir: 'asc' | 'desc
   return JSON.stringify([query, sortBy, sortDir, scope]);
 }
 
+// The date printed on a contact row is the field the active sort orders by,
+// with its name, so the number on screen always explains the order. It used to
+// be `updatedAt` for every sort — a write stamp that moves on bulk tag and field
+// edits, which is why "Last contacted" looked out of order.
+function rowDate(conv: Conversation, sortBy: SortBy): { at?: number; label: string } {
+  switch (sortBy) {
+    case 'lastContacted': return { at: conv.lastContactedAt, label: 'Last contacted' };
+    case 'lastOpened': return { at: conv.lastOpenedAt, label: 'Last opened' };
+    case 'dateAdded': return { at: conv.createdAt, label: 'Added' };
+    case 'lastTagged': return { at: lastTaggedAt(conv), label: 'Last tagged' };
+    case 'nextTask': return { at: nextDueAt(conv), label: 'Next task due' };
+    // 'recent', 'name' and 'tagCount' have no date of their own; show the
+    // last message, labelled, rather than an unrelated stamp.
+    default: return { at: conv.lastMessageTime, label: 'Last message' };
+  }
+}
+
+function formatRowDate(at: number | undefined): string {
+  if (!at) return '';
+  // Future dates (a task due later) read better as a calendar date.
+  return at > Date.now() ? new Date(at).toLocaleDateString() : formatRelativeTime(at);
+}
+
 // How long a preset reorder waits for the next click before it is written.
 // Long enough to swallow a burst of ↑/↓ clicks into one write, short enough
 // that the reorder is durable by the time the user has looked away.
@@ -2613,9 +2636,14 @@ export default function DashboardApp() {
                                   dot rather than nothing, so "not checked yet"
                                   and "checked, not read" stay distinguishable. */}
                               <ReadStateChip conv={conv} compact />
-                              <Text size="micro" tone="muted">
-                                {conv.updatedAt ? formatRelativeTime(conv.updatedAt) : ''}
-                              </Text>
+                              {(() => {
+                                const d = rowDate(conv, sortBy);
+                                return (
+                                  <Text size="micro" tone="muted" title={d.at ? `${d.label}: ${formatDateTime(d.at)}` : `${d.label}: never`}>
+                                    {d.at ? formatRowDate(d.at) : (d.label === 'Last message' ? '' : 'never')}
+                                  </Text>
+                                );
+                              })()}
                             </span>
                           </span>
                           <Text as="span" size="micro" tone="muted" style={{ display: 'block', width: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
