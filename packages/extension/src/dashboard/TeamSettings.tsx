@@ -751,8 +751,8 @@ export function HeldForApproval({ workspace }: { workspace: string }) {
   return (
     <div data-testid="held-for-approval" style={{ padding: space.md, border: `1px solid ${color.border.subtle}`, borderRadius: 8, marginBottom: space.md }}>
       <Banner tone="warning">
-        <strong>Waiting for approval on this computer.</strong> A teammate added or changed these. They won't run,
-        send or post from this computer until you approve them. Check where they send before approving.
+        <strong>Webhooks waiting for approval on this computer.</strong> A teammate added these or changed where they
+        post. This computer won't post contacts to them until you approve. Check the address before approving.
       </Banner>
       {held.map((h) => (
         <Stack key={`${h.kind}:${h.id}`} direction="row" align="center" justify="space-between" style={{ marginTop: space.sm }}>

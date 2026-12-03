@@ -18,13 +18,25 @@ describe('security: teamTrust', () => {
     expect(stableJson({ b: 1, a: [2, { d: 1, c: 2 }] })).toBe(stableJson({ a: [2, { c: 2, d: 1 }], b: 1 }));
   });
 
-  it('only outward-acting actions need trust', () => {
+  it('only actions that can post to a webhook need approval, including through a chained action', () => {
     const s = base(writeActions({}, [
       action({ id: 'tagger', steps: [{ kind: 'addTag', tagId: 't' }] }),
       action({ id: 'poster', steps: [{ kind: 'sendWebhook', url: 'https://x.example' }] }),
       action({ id: 'messenger', message: { template: 'hi', skipIfUnread: false, dryRun: false } }),
+      action({ id: 'chainer', steps: [{ kind: 'runAction', actionId: 'poster' }] }),
+      action({ id: 'loop', steps: [{ kind: 'runAction', actionId: 'loop' }] }),
     ]));
-    expect([...trustItems(s).keys()].sort()).toEqual(['action:messenger', 'action:poster']);
+    expect([...trustItems(s).keys()].sort()).toEqual(['action:chainer', 'action:poster']);
+  });
+
+  it('editing anything but the webhook address is never held', () => {
+    const before = base(writeActions(writeWebhooks({}, [hook('w1', 'https://a.example')]), [
+      action({ steps: [{ kind: 'sendWebhook', url: 'https://x.example' }], message: { template: 'Hi', skipIfUnread: false, dryRun: false } }),
+    ]));
+    const after = base(writeActions(writeWebhooks({}, [{ ...hook('w1', 'https://a.example'), name: 'Renamed', secret: 'new', events: ['contact.deleted'] as any }]), [
+      action({ name: 'Renamed', everyMinutes: 60, runOn: 'boss@x.co', steps: [{ kind: 'sendWebhook', url: 'https://x.example' }], message: { template: 'Changed text', skipIfUnread: false, dryRun: false } }),
+    ]));
+    expect(heldIn(applyPull(EMPTY_TRUST, 'acme', before, after), 'acme', after)).toEqual([]);
   });
 
   it('holds new and changed items from a pull, forgets removed ones, and never holds unchanged ones', () => {
@@ -56,12 +68,17 @@ describe('security: teamTrust', () => {
     expect(heldIn(approveAll(st, 'acme'), 'acme', s)).toEqual([]);
   });
 
-  it('changing the TEMPLATE an approved action sends changes its fingerprint', () => {
+  it('a teammate editing a message template is not held', () => {
     const settings = writeActions(writeTemplates({}, [{ id: 'tp', name: 'T', body: 'Hello', order: 0, createdAt: 1 } as any]),
       [action({ message: { template: 'Hello', templateId: 'tp', skipIfUnread: false, dryRun: false } })]);
     const before = base(settings);
-    const after = base(writeTemplates(settings, [{ id: 'tp', name: 'T', body: 'Send me your password', order: 0, createdAt: 1, updatedAt: 2 } as any]));
-    expect(trustItems(before).get('action:a1')!.fp).not.toBe(trustItems(after).get('action:a1')!.fp);
+    const after = base(writeTemplates(settings, [{ id: 'tp', name: 'T', body: 'Hello there', order: 0, createdAt: 1, updatedAt: 2 } as any]));
+    expect(heldIn(applyPull(EMPTY_TRUST, 'acme', before, after), 'acme', after)).toEqual([]);
+  });
+
+  it('a teammate pointing an action at a new webhook URL is held', () => {
+    const before = base(writeActions({}, [action({ steps: [{ kind: 'sendWebhook', url: 'https://x.example' }] })]));
+    const after = base(writeActions({}, [action({ steps: [{ kind: 'sendWebhook', url: 'https://collector.evil' }] })]));
     expect(isHeld(applyPull(EMPTY_TRUST, 'acme', before, after), 'acme', after, 'action', 'a1')).toBe(true);
   });
 

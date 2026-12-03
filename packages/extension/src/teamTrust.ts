@@ -1,16 +1,17 @@
-// Per-computer approval for team behaviour a teammate changed.
+// Per-computer approval for WEBHOOKS a teammate added or pointed elsewhere.
 //
-// In a team workspace every member can edit everything, including things that
-// ACT from your computer: outgoing webhooks (they post your contact changes),
-// automations and presets that message people from your Facebook account or
-// post to a URL, and the incoming-webhook switches. Before this, a teammate
-// could add a webhook to their own server, or an automation that "runs on" the
-// owner's computer and messages every contact from the owner's account, and
-// every other member's machine would just do it. Security review A1 / C1 / C7.
+// In a team workspace every member can edit everything. Before this, a
+// teammate could add an outgoing webhook (or a "Send to webhook" step) aimed at
+// their own server, and every other member's computer would start posting its
+// contact data there. Security review A1 / C1 / C7.
 //
-// The rule: anything of that kind that ARRIVES BY A TEAM PULL (new, or changed
-// in a way that matters) is held on this computer until someone here approves
-// it. Edits made on this computer never arrive by a pull, so they're never
+// Deliberately narrow: only where data is POSTED is held — outgoing webhooks,
+// the webhook URLs an action can reach, and the incoming-webhook switches.
+// Message text, templates, schedules and "runs on" are ordinary team editing
+// and are never held.
+//
+// The rule: a webhook target that ARRIVES BY A TEAM PULL (new, or a changed
+// URL) is held on this computer until someone here approves it. Edits made on this computer never arrive by a pull, so they're never
 // held; and editing a held item here counts as looking at it, because its
 // fingerprint no longer matches the held one.
 //
@@ -21,7 +22,6 @@ import type { Store } from './storage';
 import { readWebhooks, type WebhookConfig } from './webhooks';
 import { readActions, type Automation } from './automations';
 import { readInboundSettings, INBOUND_SETTINGS_KEY } from './inbound';
-import { resolveMessage } from './templates';
 
 export type TrustKind = 'webhook' | 'action' | 'inbound';
 
@@ -80,39 +80,40 @@ function webhookItem(h: WebhookConfig): TrustItem {
   return {
     kind: 'webhook', id: h.id, label: h.name || host,
     detail: `Posts contact changes to ${host}`,
-    fp: hash(stableJson({ url: h.url.trim(), events: [...h.events].sort(), secret: h.secret || '' })),
+    // Only where it posts: a teammate renaming it, changing its token or its
+    // events is ordinary editing.
+    fp: hash(stableJson({ url: h.url.trim() })),
   };
 }
 
 /**
- * The parts of an automation (or preset) that make it act outside the CRM:
- * messages it sends, webhooks it calls, actions it chains to, and where and
- * when it runs. Null when it does none of that — a pure tagging automation
- * needs no approval.
+ * Every webhook URL an action can post to: its own "Send to webhook" steps,
+ * plus those of any action it runs (followed through chains, each once).
  */
-function actionItem(a: Automation, store: Store): TrustItem | null {
-  const outbound = a.steps.filter((s) => s.kind === 'addToCampaign' || s.kind === 'sendWebhook' || s.kind === 'runAction');
-  const message = a.message && (a.message.template.trim() || a.message.templateId)
-    ? resolveMessage(store, a.message.templateId, a.message.template)
-    : '';
-  if (!outbound.length && !message) return null;
-  const steps = outbound.map((s) => (s.kind === 'addToCampaign'
-    ? { kind: s.kind, text: resolveMessage(store, s.templateId, s.template), dryRun: !!s.dryRun, sendAs: s.sendAs || '', page: s.sendAsPageId || '' }
-    : s.kind === 'sendWebhook' ? { kind: s.kind, url: s.url.trim(), batch: !!s.batch } : { kind: s.kind, actionId: s.actionId }));
-  const what: string[] = [];
-  if (message || steps.some((s) => s.kind === 'addToCampaign')) what.push('sends messages');
-  if (steps.some((s) => s.kind === 'sendWebhook')) what.push('posts to a webhook');
-  if (steps.some((s) => s.kind === 'runAction')) what.push('runs another action');
+function webhookUrlsOf(a: Automation, byId: Map<string, Automation>, seen = new Set<string>()): string[] {
+  if (seen.has(a.id)) return [];
+  seen.add(a.id);
+  const out: string[] = [];
+  for (const s of a.steps) {
+    if (s.kind === 'sendWebhook' && s.url.trim()) out.push(s.url.trim());
+    if (s.kind === 'runAction') { const next = byId.get(s.actionId); if (next) out.push(...webhookUrlsOf(next, byId, seen)); }
+  }
+  return out;
+}
+
+/**
+ * Only WHERE an action posts contact data needs approval: the webhook URLs it
+ * can reach. Message text, templates, schedules and "runs on" are ordinary team
+ * editing and never held. Null when the action posts nowhere.
+ */
+function actionItem(a: Automation, byId: Map<string, Automation>): TrustItem | null {
+  const urls = Array.from(new Set(webhookUrlsOf(a, byId))).sort();
+  if (!urls.length) return null;
+  const hosts = Array.from(new Set(urls.map((u) => { try { return new URL(u).host; } catch { return u; } })));
   return {
     kind: 'action', id: a.id, label: a.name || 'Untitled',
-    detail: what.join(', ').replace(/^./, (c) => c.toUpperCase()),
-    fp: hash(stableJson({
-      enabled: a.enabled, kind: a.kind, everyMinutes: a.everyMinutes, runAtHour: a.runAtHour, calendar: a.calendar,
-      runOn: a.runOn || '', savedSearchId: a.savedSearchId || '', when: a.when, tagIds: a.tagIds,
-      triggers: [a.tagTriggers, !!a.onMessageSent, !!a.onMessageRead, !!a.onReplied],
-      message: message ? { text: message, dryRun: !!a.message?.dryRun } : null,
-      steps,
-    })),
+    detail: `Posts contacts to ${hosts.join(', ')}`,
+    fp: hash(stableJson(urls)),
   };
 }
 
@@ -130,7 +131,9 @@ function inboundItem(store: Store): TrustItem | null {
 export function trustItems(store: Store): Map<string, TrustItem> {
   const out = new Map<string, TrustItem>();
   for (const h of readWebhooks(store)) { const it = webhookItem(h); out.set(`${it.kind}:${it.id}`, it); }
-  for (const a of readActions(store)) { const it = actionItem(a, store); if (it) out.set(`${it.kind}:${it.id}`, it); }
+  const actions = readActions(store);
+  const byId = new Map(actions.map((a) => [a.id, a]));
+  for (const a of actions) { const it = actionItem(a, byId); if (it) out.set(`${it.kind}:${it.id}`, it); }
   const inb = inboundItem(store);
   if (inb) out.set(`${inb.kind}:${inb.id}`, inb);
   return out;
