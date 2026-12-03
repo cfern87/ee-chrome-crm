@@ -34,6 +34,7 @@ import {
 import { PRODUCT_NAME, WORKER_NOT_LOADED } from './product';
 import { readableFill, chipOutline, ON_DARK } from './ui/contrast';
 import { escapeHtml, safeColor, cssAttrValue } from './escape';
+import { readTrustState, isHeld, HELD_MESSAGE, TRUST_KEY } from './teamTrust';
 import { eyeOffSvgMarkup } from './ui/icons';
 import type { Mutation, ThreadProfile } from './mutations';
 import { createPrefStore } from './uiPrefStore';
@@ -1382,6 +1383,7 @@ if (isExtensionAlive()) {
       // Signed in or out somewhere else (the popup, the website's hand-off).
       // Re-check immediately instead of waiting out SIGNED_IN_TTL_MS, so the
       // page locks or unlocks as soon as it happens.
+      if (area === 'local' && TRUST_KEY in changes && panelEl && panelEl.style.display !== 'none') void renderPanel();
       if (area === 'local' && SESSION_KEY in changes) {
         invalidateSignedIn();
         storeCache = null;
@@ -2753,7 +2755,10 @@ async function renderPanelContent() {
     readPanelPref('addTagGrouped', true),
   ]);
 
-  const presets = readActionButtons(store);
+  // A button a teammate changed is held until approved on this computer (teamTrust.ts).
+  const [trust, panelWs] = await Promise.all([readTrustState(), getActiveWorkspaceId()]);
+  const presets = readActionButtons(store).map((p) =>
+    !p.blocked && isHeld(trust, panelWs, store, 'action', p.id) ? { ...p, blocked: HELD_MESSAGE } : p);
   collapsedSections = applySectionToggles(readCollapsedSections(store));
 
   // "Facebook now shows X — use it?" Only for the conversation that is open

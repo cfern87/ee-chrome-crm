@@ -367,8 +367,36 @@ export function makeTeamClient(deps: TeamClientDeps) {
       if (!row) return { ok: false, error: 'The server returned nothing.' };
       return { ok: true, written: row.ok === true, version: Number(row.version) || 0 };
     },
+
+    /**
+     * Owner/admin: the team's recent saved versions, newest first (security
+     * review A1 — a teammate can't wipe the shared data for good). Answers
+     * setupPending on a server without docs/SECURITY_SERVER_LOVABLE.md §2.
+     */
+    async history(teamId: string): Promise<{ ok: true; versions: TeamVersion[] } | Fail> {
+      const r = await rpc('crm_team_store_history', { p_team: teamId });
+      if (failed(r)) return r;
+      const rows = Array.isArray(r.data) ? (r.data as Record<string, unknown>[]) : [];
+      return {
+        ok: true,
+        versions: rows.map((x) => ({
+          version: Number(x.version) || 0,
+          savedAt: String(x.saved_at ?? ''),
+          savedBy: String(x.saved_by_email ?? ''),
+          contacts: Number(x.contact_count ?? 0) || 0,
+        })),
+      };
+    },
+
+    /** Owner/admin: make an old version the current one (as a new version). */
+    async restore(teamId: string, version: number): Promise<{ ok: true } | Fail> {
+      const r = await rpc('crm_team_store_restore', { p_team: teamId, p_version: version });
+      return failed(r) ? r : { ok: true };
+    },
   };
 }
+
+export interface TeamVersion { version: number; savedAt: string; savedBy: string; contacts: number }
 
 export type TeamClient = ReturnType<typeof makeTeamClient>;
 

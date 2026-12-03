@@ -92,6 +92,19 @@ function fail(message) {
   process.exit(1);
 }
 
+// 0. The security tests (every test named "security: …") must pass before
+//    anything is packaged or uploaded. docs/SECURITY_REVIEW_2026-12-03.md.
+//    --skip-security-tests exists for an emergency only.
+if (!args.has('--skip-security-tests')) {
+  console.log('  Running security tests ...
+');
+  try {
+    execFileSync(process.execPath, [join(root, 'node_modules', 'vitest', 'vitest.mjs'), 'run', '-t', 'security:'], { cwd: extDir, stdio: 'inherit' });
+  } catch {
+    fail('Security tests failed. Nothing was packaged or uploaded.');
+  }
+}
+
 // 1. Build. build.mjs pins its own root, so the cwd here doesn't matter.
 console.log('  Building extension ...\n');
 execFileSync(process.execPath, [join(extDir, 'build.mjs')], { stdio: 'inherit' });

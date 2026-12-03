@@ -14,6 +14,8 @@
 // the user is signed out, we fail CLOSED to the free tier — but we never delete
 // data that already exists locally.
 
+import { secureGet, secureSet, isTrustedContext } from './secureStore';
+
 export const SUPABASE_URL = 'https://jivkzbtqnepzjgwzycjw.supabase.co';
 export const SUPABASE_ANON_KEY ='sb_publishable_Lem1Q30_kVgPt0jO3kU5dQ_Wa906jkN';
 
@@ -105,12 +107,47 @@ function localSet(key: string, value: unknown): Promise<void> {
 
 // ---- session ----
 
-export function getStoredSession(): Promise<AccountSession | null> {
-  return localGet<AccountSession>(SESSION_KEY);
+// SESSION_KEY in chrome.storage.local holds only a token-free marker (email,
+// user id, expiry): it's what every surface watches to know "signed in", and
+// the content script can read it. The tokens themselves live in secureStore
+// (the extension origin's IndexedDB), which content scripts can't open.
+// Security review A6.
+const TOKENS_KEY = 'account_tokens';
+
+type SessionMarker = Omit<AccountSession, 'accessToken' | 'refreshToken'> & Partial<Pick<AccountSession, 'accessToken' | 'refreshToken'>>;
+interface SessionTokens { accessToken: string; refreshToken: string }
+
+/**
+ * The signed-in session. In our own pages and the worker this includes the
+ * tokens; in a content script it's the marker with empty tokens, which is all
+ * a content script ever needs (who's signed in).
+ */
+export async function getStoredSession(): Promise<AccountSession | null> {
+  const marker = await localGet<SessionMarker>(SESSION_KEY);
+  if (!marker) return null;
+  // Older builds kept the tokens in the marker: move them out, once, from a
+  // trusted context only (never into a page's storage).
+  if (marker.accessToken && marker.refreshToken && isTrustedContext()) {
+    await storeSession(marker as AccountSession);
+    return marker as AccountSession;
+  }
+  const tokens = await secureGet<SessionTokens>(TOKENS_KEY);
+  return {
+    ...marker,
+    accessToken: tokens?.accessToken ?? marker.accessToken ?? '',
+    refreshToken: tokens?.refreshToken ?? marker.refreshToken ?? '',
+  };
 }
 
 async function storeSession(s: AccountSession | null): Promise<void> {
-  await localSet(SESSION_KEY, s);
+  if (!s) {
+    await secureSet(TOKENS_KEY, null);
+    await localSet(SESSION_KEY, null);
+    return;
+  }
+  await secureSet(TOKENS_KEY, { accessToken: s.accessToken, refreshToken: s.refreshToken });
+  const marker: SessionMarker = { email: s.email, userId: s.userId, expiresAt: s.expiresAt };
+  await localSet(SESSION_KEY, marker);
 }
 
 interface TokenResponse {
@@ -181,6 +218,9 @@ export async function signOut(): Promise<void> {
 export async function getAccessToken(): Promise<string | null> {
   const session = await getStoredSession();
   if (!session) return null;
+  // No tokens here (a content script, which only sees the marker): don't try a
+  // refresh, and above all don't treat the failure as a dead session.
+  if (!session.accessToken || !session.refreshToken) return null;
   if (session.expiresAt > Date.now() + TOKEN_SKEW_MS) return session.accessToken;
 
   try {

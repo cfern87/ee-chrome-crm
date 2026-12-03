@@ -27,6 +27,7 @@
 
 import { classifySender, refuseMessage, presetWebhookUrlAllowed, isSignInSender } from './messageAuth';
 import { isSafeId, safeColor } from './escape';
+import { readTrustState, writeTrustState, applyPull, isHeld, trustedWebhooks, heldIn, approve, approveAll, HELD_MESSAGE } from './teamTrust';
 import { EMPTY_STORE, loadStore, saveStore, flushDriveIfDirty, syncDriveNow, isDriveEnabled, DRIVE_SYNC_ALARM, DRIVE_SYNC_PERIOD_MINUTES, removeTagsFrom, isStoreChangeKey, loadStoreIn, saveStoreIn, readPersonalCache, readTeamCache, myActorKey } from './storage';
 import type { Store, SaveResult, Conversation } from './storage';
 import { applyMutations } from './mutations';
@@ -690,7 +691,10 @@ async function dispatchWebhook(
   ws?: string,
 ): Promise<void> {
   try {
-    const subscribers = subscribersOf(hooks ?? readWebhooks(ws ? await loadStoreIn(ws) : await loadStore()), event);
+    const hookWs = ws || await getActiveWorkspaceId();
+    const hookStore = await loadStoreIn(hookWs);
+    // Held (teammate-changed, not approved here) webhooks don't fire (A1).
+    const subscribers = subscribersOf(trustedWebhooks(await readTrustState(), hookWs, hookStore, hooks ?? readWebhooks(hookStore)), event);
     if (subscribers.length === 0) return;
 
     const results = await Promise.all(
@@ -1896,7 +1900,10 @@ async function startAutomation(id: string, trigger: AutomationRun['trigger'], ru
   // A saved-search automation is pure CRM work: no Facebook window, so it
   // neither needs nor takes the `scanning` claim, and can run alongside a
   // reply check or the send queue. Same for any run given explicit contacts.
-  const peek = readActions(await loadStoreIn(ws)).find((a) => a.id === id);
+  const wsStore = await loadStoreIn(ws);
+  const peek = readActions(wsStore).find((a) => a.id === id);
+  // Changed by a teammate and not approved on this computer: don't run (A1).
+  if (peek && isHeld(await readTrustState(), ws, wsStore, 'action', id)) return { success: false, error: HELD_MESSAGE };
   if (peek?.kind === 'search' || opts.ids) return startSearchAutomation(id, trigger, opts);
 
   if (scanning) {
@@ -2485,7 +2492,13 @@ async function inboundOtherStores(): Promise<Array<{ workspace: string; name: st
 const inboundDeps: InboundDeps = {
   loadStore,
   otherStores: inboundOtherStores,
-  getSettings: async () => readInboundSettings(await loadStore()),
+  getSettings: async () => {
+    const ws = await getActiveWorkspaceId();
+    const store = await loadStoreIn(ws);
+    // Switched on or widened by a teammate and not approved here: stay off (A1).
+    if (isHeld(await readTrustState(), ws, store, 'inbound', 'settings')) return { enabled: false, automationIds: [], allowMessages: false };
+    return readInboundSettings(store);
+  },
   isSignedIn,
   isSender: canSendFromThisMachine,
   deviceId: getDeviceId,
@@ -3694,6 +3707,10 @@ const teamService = makeTeamService({
   withStoreLock,
   isPro: async () => (await getEntitlement()).isPro,
   myEmail: async () => (await getStoredSession())?.email || null,
+  // Hold teammate-changed webhooks/automations until approved here (A1).
+  onPulled: async (teamId, before, after) => {
+    await writeTrustState(applyPull(await readTrustState(), teamId, before, after));
+  },
 });
 
 function ensureTeamSyncAlarm(): void {
@@ -4202,6 +4219,36 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         // Not in QUEUE_MUTATING, for the same reason as the reply check.
         // ---- incoming webhooks ----
         // ---- team workspaces ----
+        // Teammate-changed behaviour held on this computer (teamTrust.ts, A1).
+        // Extension pages only: not in messageAuth's CONTENT_ALLOWED.
+        case 'TEAM_HISTORY': {
+          sendResponse(await teamService.history(String(request.payload?.teamId || '')));
+          break;
+        }
+        case 'TEAM_RESTORE': {
+          sendResponse(await teamService.restore(String(request.payload?.teamId || ''), Number(request.payload?.version) || 0));
+          break;
+        }
+        case 'TRUST_PENDING': {
+          const ws = await requestWorkspace(request);
+          sendResponse({ workspace: ws, held: heldIn(await readTrustState(), ws, await loadStoreIn(ws)) });
+          break;
+        }
+        case 'TRUST_APPROVE': {
+          const ws = await requestWorkspace(request);
+          const kind = request.payload?.kind;
+          const id = String(request.payload?.id || '');
+          if (kind !== 'webhook' && kind !== 'action' && kind !== 'inbound') { sendResponse({ ok: false, error: 'Unknown item.' }); break; }
+          await writeTrustState(approve(await readTrustState(), ws, kind, id));
+          sendResponse({ ok: true });
+          break;
+        }
+        case 'TRUST_APPROVE_ALL': {
+          const ws = await requestWorkspace(request);
+          await writeTrustState(approveAll(await readTrustState(), ws));
+          sendResponse({ ok: true });
+          break;
+        }
         case 'TEAM_WORKSPACES': {
           sendResponse(await teamService.getWorkspaces(!!request.payload?.refresh));
           break;
@@ -4384,7 +4431,9 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
           const ids = Array.isArray(p.conversationIds) ? p.conversationIds.filter((x: unknown): x is string => typeof x === 'string') : [];
           const url = String(p.url || '');
           // Only a URL a stored preset names (security review B4).
-          if (!presetWebhookUrlAllowed(await loadStoreIn(await requestWorkspace(request)), url)) {
+          const pws = await requestWorkspace(request);
+          const pstore = await loadStoreIn(pws);
+          if (!presetWebhookUrlAllowed(pstore, url, await readTrustState(), pws)) {
             sendResponse({ success: false, sent: 0, failed: ids.length, error: 'That webhook is not part of any saved preset.' });
             break;
           }

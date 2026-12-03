@@ -499,3 +499,33 @@ No remote code loading, no `eval`, no secrets in git history, no source maps
 or credentials in the shipped zip, no over-broad required host permissions.
 The Supabase publishable key and the manifest `key` in source are public by
 design.
+
+---
+
+## 6. Status (updated 2026-12-03, v1.4.184)
+
+Phase 0 was skipped on purpose: credentials and agent permissions stay as they
+are on each machine. Everything else is built and tested; run
+`npm run test:security` in `packages/extension` (47 tests). `npm run deploy` now
+runs that set first and refuses to package if any fail.
+
+| ID | Done | Where | Notes |
+|---|---|---|---|
+| B1, B6 | ✔ | `escape.ts`, `content.ts` | `escapeHtml` escapes all five characters; ids escaped; a static test fails on any raw name/id/colour in a panel attribute. |
+| B2 | ✔ | `ui/contrast.ts`, `storage.ts` | Bad colours become grey at render and on load. |
+| B3 | ✔ | `messageAuth.ts` | Content script limited to 12 actions; unknown senders get nothing; a test keeps the list in step with `content.ts`. |
+| B4 | ✔ | `messageAuth.ts` | Preset webhooks post only to a URL a saved, non-held action names. |
+| B5 | ✔ | `csv.ts` | Apostrophe-prefixed on export, stripped on import. |
+| B7 | ✔ (narrowed) | `webhooks.ts` | Redirects not followed (counted as delivered). Link-local/metadata/0.0.0.0 refused. **LAN addresses still allowed** (self-hosted receivers are real); teammate-added hooks are covered by A1 instead. |
+| B8 | ✔ | `background.ts` | Id shape checked on direct writes. |
+| B9 | ✔ | `drive.ts` | `state` sent and checked. The implicit fallback itself remains (Edge needs it). |
+| B10 | ✔ | `escape.ts` `safeHref`, dashboard | http/https/mailto only. |
+| A1 / C1 / C7 | ✔ | `teamTrust.ts`, Team card | Anything a team pull adds or changes that acts from this computer (webhooks; automations/presets that message, post or chain; incoming-webhook settings; including the text of templates they send) is **held on each computer until approved there**. Server keeps the last 20 versions with owner/admin restore (needs `SECURITY_SERVER_LOVABLE.md` §2). A server-side lock on behaviour keys was **not** done: members legitimately own automations, and the per-computer hold can't be bypassed by the teammate. |
+| A3 / C3 | ✔ | `license.ts`, manifest | Handoff accepted only within 15 min of pressing Sign in in the extension; nonce checked when echoed; tokens verified via `/auth/v1/user`; lovable origin removed. Website change to echo the nonce is optional (§4 of the server doc). |
+| A4 / C5 | server | `SECURITY_SERVER_LOVABLE.md` §1 | Needs Lovable. |
+| A5 / C6 | server | `SECURITY_SERVER_LOVABLE.md` §3 | FK cascade, 30-day purge, 60/min per-token limit. Needs Lovable. |
+| A6 | ✔ | `secureStore.ts` | Account and Drive tokens moved to the extension origin's IndexedDB; `chrome.storage.local` keeps a token-free marker. Older installs migrate on first read in the worker or dashboard. |
+| A7 / C4 | partial | `license.ts` | A future-dated cache is ignored. Signed entitlements (server change) not done. |
+| A8 | ✔ | `webhooks.ts`, `docs/WEBHOOKS.md` | `X-CRM-Signature: t=…,v1=HMAC-SHA256(token, "t.body")` when a token is set. |
+| A9 | ✔ (mostly) | package files | `uuid` removed (`crypto.randomUUID()`), vitest 4.1.12. Remaining: esbuild via vite 5 (dev server only, not used by the build); fixing it needs vite 8. |
+| A2 / C2 | skipped | — | Phase 0, by decision. |

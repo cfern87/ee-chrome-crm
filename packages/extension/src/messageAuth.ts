@@ -9,7 +9,8 @@
 // Pure, so it is unit-tested without chrome.
 
 import type { Store } from './storage';
-import { readPresetActions } from './presets';
+import { readActions } from './automations';
+import { isHeld, type TrustState } from './teamTrust';
 
 /** The actions the Messenger content script legitimately sends. */
 export const CONTENT_ALLOWED: ReadonlySet<string> = new Set([
@@ -66,11 +67,14 @@ export function refuseMessage(kind: CallerKind, type: unknown): string | null {
  * message, so anything able to message the background could post any contact
  * to any address. Security review B4.
  */
-export function presetWebhookUrlAllowed(store: Pick<Store, 'settings'>, url: string): boolean {
+export function presetWebhookUrlAllowed(store: Store, url: string, trust?: TrustState, ws?: string): boolean {
   const want = url.trim();
   if (!want) return false;
-  return readPresetActions(store).some((p) =>
-    p.steps.some((s) => s.kind === 'sendWebhook' && s.url.trim() === want));
+  // Every action (old presets are converted by readActions), minus any a
+  // teammate changed that hasn't been approved on this computer (teamTrust.ts).
+  return readActions(store).some((a) =>
+    a.steps.some((s) => s.kind === 'sendWebhook' && s.url.trim() === want) &&
+    !(trust && ws && isHeld(trust, ws, store, 'action', a.id)));
 }
 
 /** Origins that may hand a signed-in session to the extension. Mirrors manifest externally_connectable. */

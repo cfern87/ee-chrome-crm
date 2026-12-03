@@ -55,7 +55,6 @@ function callText(src: string, at: number): string {
 // F12 (writes into other workspaces), N10 (page/popup writes), and the bulk
 // reply check (F9's switch part).
 const ALLOWED: Record<string, [number, string]> = {
-  'dispatchWebhook → loadStore': [1, 'open: when no workspace is given (contact edits); campaign events pass theirs'],
   'sendPresetWebhook → loadStore': [1, 'open: a button on the open workspace; automation runs pass theirs'],
   'sendPresetWebhook → mutateStore': [2, 'open: a button on the open workspace; automation runs pass theirs'],
   'fireContactWebhooks → dispatchWebhook': [1, 'open: fired by an edit to the open workspace'],
@@ -63,7 +62,6 @@ const ALLOWED: Record<string, [number, string]> = {
   'resolveProfileUrl → loadStore': [1, 'open: only with no workspace given; campaign sends pass theirs (F6 fixed)'],
   'recordResolvedThread → mutateStore': [1, 'open: only with no workspace given; campaign sends pass theirs (F6 fixed)'],
   'recordChatUrl → mutateStore': [1, 'open: only with no workspace given; campaign sends pass theirs (F6 fixed)'],
-  'inboundDeps → loadStore': [1, 'F4 fixed: read once per command, which then runs pinned to it'],
   'case GET_CONVERSATIONS → loadStore': [1, 'open: a page asking what is on screen'],
   'case GET_STORE → loadStore': [1, 'open: a page asking what is on screen'],
   'case SET_STORE → loadStore': [2, 'guarded: the store carries its load stamp and saveStore refuses a copy from another workspace; refused saves fire nothing (N2)'],

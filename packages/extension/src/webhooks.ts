@@ -461,6 +461,24 @@ export function diffContactEvents(prev: Store, next: Store): PendingEvent[] {
 // Delivery
 // ---------------------------------------------------------------------------
 
+/**
+ * `X-CRM-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(token, "<t>.<body>")>`
+ * when the webhook has a token. The receiver recomputes it with its copy of the
+ * token to know the body wasn't altered and came from someone holding the
+ * token, and rejects old `t` values to stop replays. The token header is still
+ * sent for receivers built before this. Security review A8. Null when
+ * WebCrypto is missing, rather than failing the delivery.
+ */
+export async function signatureHeader(secret: string, body: string, now = Date.now()): Promise<string | null> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return null;
+  const t = Math.floor(now / 1000);
+  const enc = new TextEncoder();
+  const key = await subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const mac = new Uint8Array(await subtle.sign('HMAC', key, enc.encode(`${t}.${body}`)));
+  return `t=${t},v1=${Array.from(mac, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+}
+
 /** How long one delivery attempt gets before it is abandoned. */
 export const WEBHOOK_TIMEOUT_MS = 10_000;
 
@@ -474,15 +492,18 @@ export async function deliver(hook: WebhookConfig, payload: WebhookPayload): Pro
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), WEBHOOK_TIMEOUT_MS);
   try {
+    const body = JSON.stringify(payload);
+    const signature = hook.secret ? await signatureHeader(hook.secret, body) : null;
     const res = await fetch(hook.url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...(hook.secret ? { 'X-CRM-Token': hook.secret } : {}),
+        ...(signature ? { 'X-CRM-Signature': signature } : {}),
         'X-CRM-Event': payload.event,
         'X-CRM-Delivery': payload.id,
       },
-      body: JSON.stringify(payload),
+      body,
       // The response body is never read, so don't ask the endpoint's CORS
       // policy for permission to read it. The extension has host permission to
       // make the request; opaque is enough to learn whether it was accepted.

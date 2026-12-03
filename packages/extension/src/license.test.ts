@@ -1,3 +1,4 @@
+// @vitest-environment node
 // Security review A3 / C3 / C4: the website sign-in handoff and the entitlement cache.
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
@@ -107,5 +108,42 @@ describe('security: entitlement cache', () => {
     };
     const ent = await lic.getEntitlement();
     expect(ent.isPro).toBe(false);
+  });
+});
+
+describe('security: tokens kept out of content-script reach', () => {
+  it('stores only a token-free marker where content scripts can read', async () => {
+    mockFetch({ 'good-token': { id: 'u1', email: 'me@x.co' } });
+    await lic.beginWebSignIn();
+    expect((await lic.adoptExternalSession(SESSION)).ok).toBe(true);
+    const marker = local[lic.SESSION_KEY] as Record<string, unknown>;
+    expect(marker.email).toBe('me@x.co');
+    expect(marker).not.toHaveProperty('accessToken');
+    expect(marker).not.toHaveProperty('refreshToken');
+    expect(JSON.stringify(local[lic.SESSION_KEY])).not.toContain('good-token');
+    // Trusted contexts still get the whole session.
+    expect((await lic.getStoredSession())?.refreshToken).toBe('r1');
+  });
+
+  it('moves tokens out of an older marker', async () => {
+    local[lic.SESSION_KEY] = { accessToken: 'a', refreshToken: 'r', expiresAt: Date.now() + 3600_000, email: 'e', userId: 'u' };
+    expect((await lic.getStoredSession())?.accessToken).toBe('a');
+    expect(local[lic.SESSION_KEY]).not.toHaveProperty('accessToken');
+    expect((await lic.getStoredSession())?.accessToken).toBe('a');
+  });
+
+  it('a content script sees who is signed in, gets no tokens, and never signs out', async () => {
+    mockFetch({});
+    local[lic.SESSION_KEY] = { email: 'e', userId: 'u', expiresAt: Date.now() - 1 };
+    (globalThis as any).location = { protocol: 'https:' };
+    try {
+      const s = await lic.getStoredSession();
+      expect(s?.email).toBe('e');
+      expect(s?.accessToken).toBe('');
+      expect(await lic.getAccessToken()).toBeNull();
+      expect(await lic.isSignedIn()).toBe(true);
+    } finally {
+      delete (globalThis as any).location;
+    }
   });
 });

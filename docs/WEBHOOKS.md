@@ -34,6 +34,7 @@ Content-Type: application/json
 X-CRM-Event: contact.tag_added
 X-CRM-Delivery: evt_m1a2b3c4_x9y8z7
 X-CRM-Token: <the token from Settings, if one was set>
+X-CRM-Signature: t=1764770000,v1=5f2b…   (only when a token was set)
 ```
 
 | Header | Meaning |
@@ -41,6 +42,7 @@ X-CRM-Token: <the token from Settings, if one was set>
 | `X-CRM-Event` | The event name. Same value as `event` in the body. |
 | `X-CRM-Delivery` | Unique per delivery attempt. Use it to dedupe. |
 | `X-CRM-Token` | Only present if the user set a token. **See the security note below — this is not authentication.** |
+| `X-CRM-Signature` | Only present if the user set a token. `t` is the send time (Unix seconds); `v1` is the hex HMAC-SHA256 of `"<t>.<raw body>"` keyed with the token. Verify it to know the body is unaltered and fresh — see §4. |
 
 ### Envelope
 
@@ -225,11 +227,15 @@ that was sent.
 
 ## 4. Security — read this
 
-**`X-CRM-Token` is not authentication.** It is a plain shared string sent from a
+**`X-CRM-Token` alone is not authentication.** It is a plain shared string sent from a
 browser extension, which means it is readable by anyone with access to the
-user's browser profile. It exists for routing ("which of my machines is this")
-and for cheaply rejecting noise. It is not a signature, there is no HMAC, and
-there is no replay protection beyond `X-CRM-Delivery`.
+user's browser profile, and anyone who sees one request can replay it.
+
+**Verify `X-CRM-Signature` instead.** Recompute HMAC-SHA256 over
+`"<t>.<raw body>"` with your copy of the token, compare in constant time, and
+reject a `t` more than 5 minutes old. That proves the body wasn't altered in
+transit and wasn't replayed later. It still can't prove *which* computer sent it
+(every computer with the extension holds the token), so the rules below still apply.
 
 Practical consequences for the receiver:
 
@@ -284,8 +290,7 @@ app.post('/hooks/crm', express.json({ limit: '64kb' }), (req, res) => {
   // 1. Respond immediately — you have 10 seconds, use 10 milliseconds.
   res.sendStatus(200);
 
-  const token = req.get('X-CRM-Token');
-  if (token !== process.env.CRM_WEBHOOK_TOKEN) return;   // cheap noise filter, NOT auth
+  if (!validSignature(req.get('X-CRM-Signature'), req.rawBody, process.env.CRM_WEBHOOK_TOKEN)) return;
 
   const { id, event, data } = req.body || {};
   if (!id || !event) return;
@@ -297,6 +302,15 @@ app.post('/hooks/crm', express.json({ limit: '64kb' }), (req, res) => {
   // 3. Do the work off the request path.
   queue.push({ event, data });
 });
+
+// Keep the exact bytes: app.use(express.json({ verify: (req, _res, buf) => { req.rawBody = buf.toString('utf8'); } }))
+const crypto = require('crypto');
+function validSignature(header, rawBody, token) {
+  const m = /^t=([0-9]+),v1=([0-9a-f]{64})$/.exec(header || '');
+  if (!m || !token || Math.abs(Date.now() / 1000 - Number(m[1])) > 300) return false;
+  const want = crypto.createHmac('sha256', token).update(`${m[1]}.${rawBody}`).digest('hex');
+  return crypto.timingSafeEqual(Buffer.from(want), Buffer.from(m[2]));
+}
 ```
 
 ```sql

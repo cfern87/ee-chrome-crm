@@ -17,6 +17,7 @@
 // code + PKCE. See the long note above the auth section for why that replaced
 // the implicit flow, and for the fallback that keeps older OAuth clients working.
 
+import { secureGet, secureSet } from './secureStore';
 import { mergeHistoryMaps } from './history';
 import type { Store } from './storage';
 // Value import back into storage.ts, which also imports from here. Safe: this is
@@ -192,19 +193,17 @@ export function getAuthRedirectUri(): string {
   try { return chrome.identity.getRedirectURL(); } catch { return ''; }
 }
 
-// ---- short-lived token cache (chrome.storage.local) ----
+// ---- short-lived token cache (secureStore: not readable by content scripts) ----
+//
+// Was chrome.storage.local, which our facebook.com content script can read.
+// Security review A6. The old key is dropped on first read.
 
-function cacheGet(): Promise<CachedToken | null> {
-  return new Promise((resolve) => {
-    try {
-      chrome.storage.local.get(TOKEN_CACHE_KEY, (res) => {
-        if (chrome.runtime.lastError) { resolve(null); return; }
-        const t = res?.[TOKEN_CACHE_KEY];
-        resolve(t && typeof t.token === 'string' ? (t as CachedToken) : null);
-      });
-    } catch { resolve(null); }
-  });
+async function cacheGet(): Promise<CachedToken | null> {
+  const t = await secureGet<CachedToken>(TOKEN_CACHE_KEY);
+  if (localCacheMayExist) { localCacheMayExist = false; void localPut(TOKEN_CACHE_KEY, null); }
+  return t && typeof t.token === 'string' ? t : null;
 }
+let localCacheMayExist = true;
 
 function localPut(key: string, value: unknown): Promise<void> {
   return new Promise((resolve) => {
@@ -230,7 +229,7 @@ function localTake<T>(key: string): Promise<T | null> {
 }
 
 function cacheSet(t: CachedToken | null): Promise<void> {
-  return localPut(TOKEN_CACHE_KEY, t);
+  return secureSet(TOKEN_CACHE_KEY, t);
 }
 
 const accountEmailGet = () => localTake<string>(ACCOUNT_EMAIL_KEY);
@@ -376,12 +375,31 @@ function fetchWithTimeout(url: string, init: RequestInit, ms: number): Promise<R
   return fetch(url, { ...init, signal: ctl.signal }).finally(() => clearTimeout(timer));
 }
 
+/**
+ * The `state` a redirect carried matches the one we sent. Google echoes it in
+ * the fragment (or the query, for errors). Guards the implicit flow against a
+ * response we never asked for. Security review B9.
+ */
+export function redirectStateMatches(redirect: string, expected: string): boolean {
+  const frag = new URLSearchParams(redirect.split('#')[1] || '');
+  const got = frag.get('state') ?? queryOf(redirect).get('state');
+  return !!expected && got === expected;
+}
+
+function randomState(): string {
+  const b = new Uint8Array(16);
+  crypto.getRandomValues(b);
+  return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+}
+
 async function runImplicitFlow(interactive: boolean): Promise<CachedToken | null> {
+  const state = randomState();
   const params = new URLSearchParams({
     client_id: WEB_APP_CLIENT_ID,
     response_type: 'token',
     redirect_uri: getAuthRedirectUri(),
     scope: SCOPES,
+    state,
   });
   if (interactive) {
     params.set('prompt', 'select_account');
@@ -396,6 +414,10 @@ async function runImplicitFlow(interactive: boolean): Promise<CachedToken | null
 
   const redirect = await launchFlow(`${AUTH_ENDPOINT}?${params.toString()}`, interactive);
   if (!redirect) return null;
+  if (!redirectStateMatches(redirect, state)) {
+    if (interactive) lastAuthError = 'Google’s answer did not match this sign-in. Try again.';
+    return null;
+  }
 
   const frag = new URLSearchParams(redirect.split('#')[1] || '');
   const err = frag.get('error') || queryOf(redirect).get('error');

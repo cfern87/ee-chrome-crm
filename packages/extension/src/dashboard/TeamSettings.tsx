@@ -10,6 +10,8 @@ import {
   type TeamMember, type TeamRole, type WorkspaceInfo, type WorkspaceNotice,
 } from '../team';
 import type { WorkspacesView } from '../teamService';
+import type { TeamVersion } from '../team';
+import { TRUST_KEY, type PendingTrust } from '../teamTrust';
 import type { TeamSeed } from '../workspaceTransfer';
 import { Banner, Button, ButtonLink, Card, IconButton, Input, Select, Stack, Text, Toggle, color, space } from '../ui/primitives';
 import { elevation, layer } from '../ui/tokens';
@@ -179,6 +181,8 @@ export function TeamPanel() {
       {!setupPending && view.error && <Banner tone="warning">Couldn't reach the server: {view.error}</Banner>}
 
       {status && <div style={{ marginBottom: space.md }}><Banner tone={status.tone} live>{status.msg}</Banner></div>}
+
+      {isTeamWorkspace(view.active) && <HeldForApproval workspace={view.active} />}
 
       {invites.map((w) => (
         <div key={w.id} style={{ padding: space.md, background: color.accent.subtle, borderRadius: 8, marginBottom: space.sm }}>
@@ -612,6 +616,7 @@ function OwnerTeam({ team, view, busy, run }: { team: WorkspaceInfo; view: Works
       )}
 
       {isOwner && <SeatPolicyToggle team={team} busy={busy} run={run} />}
+      <VersionHistory team={team} busy={busy} run={run} />
 
       <Stack direction="row" gap="sm" align="center">
         {!inThisTeam && (
@@ -668,6 +673,109 @@ function OwnerTeam({ team, view, busy, run }: { team: WorkspaceInfo; view: Works
 }
 
 /** Shown in Sync & devices while a team workspace is open. */
+/**
+ * Owner/admin: the team's earlier saved versions, with Restore. Protects
+ * against a teammate (or a bad sync) wiping the shared data (security review
+ * A1). Hidden behind a link; needs docs/SECURITY_SERVER_LOVABLE.md §2.
+ */
+function VersionHistory({ team, busy, run }: { team: WorkspaceInfo; busy: boolean; run: Run }) {
+  const [open, setOpen] = useState(false);
+  const [versions, setVersions] = useState<TeamVersion[] | null>(null);
+  const [note, setNote] = useState('');
+  const [confirm, setConfirm] = useState<number | null>(null);
+  const load = useCallback(async () => {
+    const r = await sendBg<{ ok: boolean; versions?: TeamVersion[]; error?: string; setupPending?: boolean }>({ type: 'TEAM_HISTORY', payload: { teamId: team.id } });
+    if (r?.ok) { setVersions(r.versions || []); setNote(''); }
+    else { setVersions([]); setNote(r?.setupPending ? 'Version history needs a server update first.' : (r?.error || 'Could not load versions.')); }
+  }, [team.id]);
+  if (!open) {
+    return (
+      <Button variant="link" size="sm" onClick={() => { setOpen(true); void load(); }} style={{ marginBottom: space.sm }}>
+        Earlier versions…
+      </Button>
+    );
+  }
+  return (
+    <div data-testid="team-history" style={{ padding: space.md, border: `1px solid ${color.border.subtle}`, borderRadius: 8, marginBottom: space.sm }}>
+      <Text as="div" size="small" weight="semibold">Earlier versions</Text>
+      <Text as="p" size="small" tone="muted" style={{ margin: `${space.xs}px 0 ${space.sm}px` }}>
+        Restoring makes an earlier version the current one for everyone. Nothing is lost: the version it replaces stays in this list.
+      </Text>
+      {note && <Text as="div" size="small" tone="muted">{note}</Text>}
+      {versions === null && <Text as="div" size="small" tone="muted">Loading…</Text>}
+      {versions?.map((v) => (
+        <Stack key={v.version} direction="row" align="center" justify="space-between" style={{ marginTop: space.xs }}>
+          <Text as="div" size="small">
+            v{v.version} · {v.savedAt ? new Date(v.savedAt).toLocaleString() : 'unknown time'} · {v.savedBy || 'unknown'} · {v.contacts} contacts
+          </Text>
+          {confirm === v.version ? (
+            <Stack direction="row" gap="xs">
+              <Button variant="danger" size="sm" disabled={busy}
+                onClick={() => void run({ type: 'TEAM_RESTORE', payload: { teamId: team.id, version: v.version } }, `Restored version ${v.version}.`, 60_000).then(() => { setConfirm(null); void load(); })}>
+                Restore v{v.version}
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => setConfirm(null)}>Cancel</Button>
+            </Stack>
+          ) : (
+            <Button variant="secondary" size="sm" disabled={busy} onClick={() => setConfirm(v.version)}>Restore…</Button>
+          )}
+        </Stack>
+      ))}
+      <Button variant="link" size="sm" onClick={() => setOpen(false)} style={{ marginTop: space.sm }}>Hide</Button>
+    </div>
+  );
+}
+
+/**
+ * Teammate-changed webhooks, messaging automations and incoming-webhook
+ * settings held on this computer until approved (teamTrust.ts, security
+ * review A1). Hidden when nothing is waiting.
+ */
+export function HeldForApproval({ workspace }: { workspace: string }) {
+  const [held, setHeld] = useState<PendingTrust[]>([]);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async () => {
+    const r = await sendBg<{ held: PendingTrust[] }>({ type: 'TRUST_PENDING', workspace });
+    setHeld(r?.held || []);
+  }, [workspace]);
+  useEffect(() => {
+    void load();
+    try {
+      const handler = (changes: Record<string, unknown>, area: string) => { if (area === 'local' && TRUST_KEY in changes) void load(); };
+      chrome.storage.onChanged.addListener(handler);
+      return () => chrome.storage.onChanged.removeListener(handler);
+    } catch { return undefined; }
+  }, [load]);
+  if (!held.length) return null;
+  const act = async (msg: unknown) => { setBusy(true); await sendBg(msg); setBusy(false); await load(); };
+  return (
+    <div data-testid="held-for-approval" style={{ padding: space.md, border: `1px solid ${color.border.subtle}`, borderRadius: 8, marginBottom: space.md }}>
+      <Banner tone="warning">
+        <strong>Waiting for approval on this computer.</strong> A teammate added or changed these. They won't run,
+        send or post from this computer until you approve them. Check where they send before approving.
+      </Banner>
+      {held.map((h) => (
+        <Stack key={`${h.kind}:${h.id}`} direction="row" align="center" justify="space-between" style={{ marginTop: space.sm }}>
+          <div>
+            <Text as="div" size="small" weight="semibold">{h.label}</Text>
+            <Text as="div" size="small" tone="muted">{h.kind === 'webhook' ? 'Webhook' : h.kind === 'inbound' ? 'Settings' : 'Action'} · {h.detail}</Text>
+          </div>
+          <Button variant="secondary" size="sm" disabled={busy}
+            onClick={() => void act({ type: 'TRUST_APPROVE', workspace, payload: { kind: h.kind, id: h.id } })}>
+            Approve
+          </Button>
+        </Stack>
+      ))}
+      {held.length > 1 && (
+        <Button variant="link" size="sm" disabled={busy} style={{ marginTop: space.sm }}
+          onClick={() => void act({ type: 'TRUST_APPROVE_ALL', workspace })}>
+          Approve all {held.length}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 export function TeamSyncNotice() {
   const { view } = useWorkspaces();
   if (!view || !isTeamWorkspace(view.active)) return null;

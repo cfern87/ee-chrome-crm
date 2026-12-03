@@ -30,6 +30,11 @@ export interface TeamServiceDeps {
   isPro(): Promise<boolean>;
   /** The signed-in platform email (for leaving a team). */
   myEmail(): Promise<string | null>;
+  /**
+   * A pull replaced the team's local copy (`before` → `after`). Used to hold
+   * teammate-changed webhooks and automations until approved here (teamTrust.ts).
+   */
+  onPulled?(teamId: string, before: Store | null, after: Store): Promise<void>;
 }
 
 export interface WorkspacesView {
@@ -136,7 +141,11 @@ export function makeTeamService(deps: TeamServiceDeps) {
       readLocal: () => readTeamCache(teamId),
       // Under the store lock, so a sync can't land between another handler's
       // load and save (which would read teammates' new contacts as deletes).
-      writeLocal: (next) => deps.withStoreLock(() => replaceTeamCache(teamId, next)),
+      writeLocal: (next) => deps.withStoreLock(async () => {
+        const before = deps.onPulled ? await readTeamCache(teamId) : null;
+        await replaceTeamCache(teamId, next);
+        if (deps.onPulled) await deps.onPulled(teamId, before, next).catch((e) => console.warn('[CRM] trust update failed:', e));
+      }),
       readBase: () => readTeamBase(teamId),
       writeBase: (b) => writeTeamBase(teamId, b),
       isDirty: () => isTeamDirty(teamId),
@@ -437,6 +446,13 @@ export function makeTeamService(deps: TeamServiceDeps) {
     getWorkspaces, refreshWorkspaces, syncActiveTeam, onStoreChanged, onAlarm, switchTo,
     createTeam, invite, setSeatPurchasePolicy, removeMember, setMemberRole, transferOwnership, accept, leave, deleteTeam, mayRunScheduledAutomations, mergeTargets,
     members: (teamId: string) => client.members(teamId),
+    history: (teamId: string) => client.history(teamId),
+    /** Restore an old version, then pull it so this computer shows it at once. */
+    restore: async (teamId: string, version: number) => {
+      const r = await client.restore(teamId, version);
+      if (!('error' in r)) await syncOnce(teamId);
+      return r;
+    },
     /** Push/pull one team now, open or not (after a write into a team that isn't open). */
     syncTeam: (teamId: string) => syncOnce(teamId),
   };

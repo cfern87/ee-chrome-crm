@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { v4 as uuidv4 } from 'uuid';
 import { Tag, Conversation } from '../../types';
 import { Trash2, Plus, Edit2 } from 'lucide-react';
 
@@ -40,7 +39,7 @@ export default function TagManager({
     }
 
     const tag: Tag = {
-      id: uuidv4(),
+      id: crypto.randomUUID(),
       name: newTagName.trim(),
       color: newTagColor,
       createdAt: Date.now()

@@ -1,6 +1,6 @@
 {
   "name": "facebook-crm-dashboard",
-  "version": "1.4.183",
+  "version": "1.4.184",
   "description": "React dashboard for Social CRM",
   "type": "module",
   "scripts": {
@@ -12,8 +12,7 @@
   "dependencies": {
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
-    "lucide-react": "^0.344.0",
-    "uuid": "^9.0.0"
+    "lucide-react": "^0.344.0"
   },
   "devDependencies": {
     "@types/react": "^18.0.0",
