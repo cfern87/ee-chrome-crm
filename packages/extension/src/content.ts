@@ -1813,8 +1813,8 @@ function tagSectionHtml(opts: {
  * stage by hand keeps working the way it always did.
  *
  * A funnel that allows several tags is a row of buttons, one per tag. A one-tag
- * funnel is a position to move, so its bar is a readout with a stepper over it
- * on hover or keyboard focus (funnelStepperHtml).
+ * funnel is a position to move, so it is a row of read-only stage pills with an
+ * always-visible Back / Next stepper under it (funnelStepperHtml).
  *
  * Every stage is labelled. This panel is narrow, so a long funnel WRAPS onto a
  * second row rather than shrinking each stage to a nameless sliver — labels
@@ -1932,18 +1932,27 @@ function funnelBarsHtml(allViews: FunnelView[], hiddenIds: string[]): string {
 }
 
 /**
- * A one-tag funnel: the bar as a readout, and over it Back and Next, each named
- * for the stage it moves to. "Custom" sits between them, deliberately small, for
- * the rarer jump of more than one step.
+ * A one-tag funnel: a read-only row of stage pills, and under it an always-
+ * visible row of Back and Next, each named for the stage it moves to. "Custom"
+ * sits between them, deliberately small, for the rarer jump of more than one
+ * step — it swaps in the full clickable bar.
+ *
+ * The controls used to sit in an overlay that faded in over the bar on hover.
+ * That read as broken: the readout looked like the clickable bar of a
+ * multi-tag funnel, so people went to click a stage, and the overlay appeared
+ * under the cursor at that moment — the click could land on Back or Next. The
+ * pills are styled as a sequence (chevrons, no hover, default cursor) rather
+ * than buttons, and nothing appears or moves under the pointer.
  */
 function funnelStepperHtml(view: FunnelView, accent: string): string {
   const groupId = escapeHtml(view.group.id);
   const fromId = escapeHtml(view.stages[view.currentIndex]?.id ?? '');
-  const segments = view.stages.map((stage, i) => {
-    const cls = ['fb-crm-funnel__step'];
-    if (i <= view.currentIndex) cls.push('fb-crm-funnel__step--reached');
-    if (i === view.currentIndex) cls.push('fb-crm-funnel__step--current');
-    return `<span class="${cls.join(' ')}" style="--fb-crm-funnel-accent:${accent}">${escapeHtml(stage.name)}</span>`;
+  const pills = view.stages.map((stage, i) => {
+    const cls = ['fb-crm-funnel__pill'];
+    if (i < view.currentIndex) cls.push('fb-crm-funnel__pill--passed');
+    if (i === view.currentIndex) cls.push('fb-crm-funnel__pill--current');
+    const sep = i ? '<span class="fb-crm-funnel__sep" aria-hidden="true">›</span>' : '';
+    return `${sep}<span class="${cls.join(' ')}"${i === view.currentIndex ? ' aria-current="step"' : ''}>${escapeHtml(stage.name)}</span>`;
   }).join('');
 
   const { back, forward } = neighbourStages(view);
@@ -1960,9 +1969,9 @@ function funnelStepperHtml(view: FunnelView, accent: string): string {
   };
 
   return `
-    <div class="fb-crm-funnel-wrap" data-funnel-bar="${groupId}" role="group" title="${escapeHtml(describeStage(view))}" aria-label="${escapeHtml(describeStage(view))}">
-      <div class="fb-crm-funnel">${segments}</div>
-      <div class="fb-crm-funnel__overlay">
+    <div class="fb-crm-funnel-wrap" data-funnel-bar="${groupId}" role="group" style="--fb-crm-funnel-accent:${accent}" aria-label="${escapeHtml(describeStage(view))}">
+      <div class="fb-crm-funnel__pills">${pills}</div>
+      <div class="fb-crm-funnel__controls">
         ${stepBtn('back', back)}
         <button class="fb-crm-funnel__custom" data-funnel-custom="${groupId}" title="Jump to any stage of ${escapeHtml(view.group.name)}">Custom</button>
         ${stepBtn('forward', forward)}
