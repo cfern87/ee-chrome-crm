@@ -13,6 +13,7 @@
 //     reports why, so the UI can flag the row instead of silently dropping it.
 //   * An EMPTY group matches everything, so a fresh query shows all contacts.
 
+import { isInScope, type ArchiveScope } from './archiveScope';
 import type { Conversation, Tag, TagGroup, CustomFieldDef } from './storage';
 import { lastTaggedAt, firstTaggedAt } from './storage';
 import { funnelStages, furthestStage } from './funnel';
@@ -92,8 +93,7 @@ export interface SavedSearch {
   updatedAt: number;
 }
 
-/** Which side of the archive line a view shows. */
-export type ArchiveScope = 'active' | 'archived' | 'all';
+export type { ArchiveScope };
 
 export interface QueryContext {
   now: number;
@@ -1046,9 +1046,7 @@ function matchesEnum(raw: string, cond: Condition): boolean {
 function inSavedSearch(conv: Conversation, id: string, fields: FieldDef[], ctx: QueryContext, visiting: string[]): boolean {
   const search = ctx.savedSearches?.[id];
   if (!search || visiting.includes(id)) return false;
-  const scope = search.archiveScope || 'active';
-  if (scope === 'active' && conv.archived) return false;
-  if (scope === 'archived' && !conv.archived) return false;
+  if (!isInScope(conv, search.archiveScope)) return false;
   return evaluateNode(conv, normalizeQuery(search.query), fields, ctx, [...visiting, id]);
 }
 

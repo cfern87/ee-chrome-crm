@@ -14,6 +14,7 @@
 // Value import into settingsMerge.ts, which imports RATIO_TILE_COLLECTION back
 // out of here. Safe because nothing crosses at module-evaluation time — see the
 // same note in presets.ts.
+import { contactsInScope } from './archiveScope';
 import { writeCollection, type SettingsBag, type SettingsCollection } from './settingsMerge';
 import type { Conversation } from './storage';
 import {
@@ -168,12 +169,6 @@ export function nextLetter(terms: Record<string, string>): string | null {
 // Counting
 // ---------------------------------------------------------------------------
 
-function inScope(convs: Conversation[], scope: ArchiveScope | undefined): Conversation[] {
-  if (scope === 'all') return convs;
-  if (scope === 'archived') return convs.filter((c) => c.archived);
-  return convs.filter((c) => !c.archived);
-}
-
 /**
  * Contact ids per saved search, computed on first ask and kept for the life of
  * the matcher. Keyed by the preset OBJECT, so an edited preset (a new object)
@@ -189,7 +184,7 @@ export function makeMatcher(convs: Conversation[], ctx: QueryContext) {
   return (preset: SavedSearch): Set<string> => {
     let ids = cache.get(preset);
     if (!ids) {
-      ids = new Set(filterByQuery(inScope(convs, preset.archiveScope), normalizeQuery(preset.query), ctx).map((c) => c.id));
+      ids = new Set(filterByQuery(contactsInScope(convs, preset.archiveScope), normalizeQuery(preset.query), ctx).map((c) => c.id));
       cache.set(preset, ids);
     }
     return ids;

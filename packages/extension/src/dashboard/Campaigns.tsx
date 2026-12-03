@@ -8,6 +8,7 @@
 // The notification pieces live here too: a failed send and a held queue are
 // both campaign state, and both surface in the shell's drawer.
 
+import { isInScope } from '../archiveScope';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Store, Tag, Conversation, SaveResult } from '../storage';
 import {
@@ -363,7 +364,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
   // also the easy way to message somebody twice by accident, so say so.
   const alreadyQueued = useMemo(() => pendingRecipientIndex(campaigns), [campaigns]);
 
-  const sendable = conversations.filter((c) => !c.archived && (!restrictTo || restrictTo.has(c.id)));
+  const sendable = conversations.filter((c) => isInScope(c) && (!restrictTo || restrictTo.has(c.id)));
   const filtered = sendable.filter((c) => {
     const matchesSearch = !search || (c.participantName || '').toLowerCase().includes(search.toLowerCase());
     const matchesTag = !filterTag || c.tags.includes(filterTag);

@@ -13,8 +13,9 @@
 //
 // Plain module, no React or DOM: content.ts is built without the React plugin.
 
+import { isInScope } from './archiveScope';
 import type { Conversation, Tag, TagGroup } from './storage';
-import { openTasksOf, inFollowUps, isOverdue, sortTasks, formatDue, type FollowUpTask } from './tasks';
+import { openTasksOf, isOverdue, sortTasks, formatDue, type FollowUpTask } from './tasks';
 import { funnelsFor, isFunnelHiddenFor } from './funnel';
 
 export type LauncherTone = 'danger' | 'attention' | 'info';
@@ -54,7 +55,7 @@ export function clip(s: string, max = LAUNCHER_TEXT_MAX): string {
 }
 
 function openTasks(ctx: LauncherContext): FollowUpTask[] {
-  return ctx.conv && inFollowUps(ctx.conv) ? sortTasks(openTasksOf(ctx.conv)) : [];
+  return ctx.conv && isInScope(ctx.conv) ? sortTasks(openTasksOf(ctx.conv)) : [];
 }
 
 export const LAUNCHER_SIGNALS: LauncherSignalDef[] = [

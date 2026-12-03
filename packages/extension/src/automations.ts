@@ -40,6 +40,7 @@
 //
 // Pure module: no chrome, no DOM.
 
+import { contactsInScope } from './archiveScope';
 import type { Store, Conversation } from './storage';
 import type { Mutation } from './mutations';
 import type { AutomationChange, AutomationTrigger } from './history';
@@ -1078,9 +1079,7 @@ export function resolveUnread(automation: Automation, unread: UnreadThread[], st
  * them). A search saved without a sort is left unordered.
  */
 export function matchSavedSearch(search: SavedSearch, store: Store, now = Date.now()): Conversation[] {
-  const scope = search.archiveScope || 'active';
-  const pool = Object.values(store.conversations).filter((c) =>
-    scope === 'all' ? true : scope === 'archived' ? c.archived : !c.archived);
+  const pool = contactsInScope(Object.values(store.conversations), search.archiveScope);
   const matched = filterByQuery(pool, normalizeQuery(search.query), {
     now, tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs, history: store.history, savedSearches: store.savedSearches,
   });

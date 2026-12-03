@@ -3,6 +3,7 @@
 // the start time; the composer and the scheduled card call it to say "right
 // now that would be N people".
 
+import { isInScope } from './archiveScope';
 import type { Store, Conversation } from './storage';
 import type { CampaignAudience } from './campaigns';
 import { matchSavedSearch, savedSearchProblem } from './automations';
@@ -25,7 +26,7 @@ export function audienceContacts(audience: CampaignAudience, store: Store, now =
   switch (audience.kind) {
     case 'contacts': {
       const want = new Set(audience.ids);
-      return { contacts: all.filter((c) => want.has(c.id) && !c.archived) };
+      return { contacts: all.filter((c) => want.has(c.id) && isInScope(c)) };
     }
     case 'tags': {
       const live = audience.tagIds.filter((id) => store.tags?.[id]);
@@ -35,7 +36,7 @@ export function audienceContacts(audience: CampaignAudience, store: Store, now =
       const has = (c: Conversation) => (audience.match === 'all'
         ? live.every((t) => c.tags.includes(t))
         : live.some((t) => c.tags.includes(t)));
-      return { contacts: all.filter((c) => !c.archived && has(c)) };
+      return { contacts: all.filter((c) => isInScope(c) && has(c)) };
     }
     case 'savedSearch': {
       const search = store.savedSearches?.[audience.savedSearchId];

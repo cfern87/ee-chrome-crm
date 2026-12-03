@@ -1,3 +1,4 @@
+import { isInScope, contactsInScope } from '../archiveScope';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Store, Conversation, Tag, TagGroup, CustomFieldDef, CustomFieldType, loadStore, peekStore, saveStore, SaveResult, EMPTY_STORE, getSyncUsage, SyncUsage, forcePullFromSync, forcePushToSync, isDriveEnabled, setDriveEnabled, removeTagsFrom, lastTaggedAt, getDriveSyncInfo, DriveSyncInfo, DRIVE_SYNC_ALARM, DRIVE_SYNC_PERIOD_MINUTES, isStoreChangeKey, isCrmSyncKey, touchDef, tagGroupMode, TagGroupMode } from '../storage';
 import { getEntitlement, PLATFORM_URL, FREE_CONTACT_LIMIT, isSignedIn, SESSION_KEY, EXTENSION_AUTH_PATH, type Entitlement } from '../license';
@@ -971,8 +972,7 @@ export default function DashboardApp() {
         : filterTags.some((id) => c.tags.includes(id)));
 
     // Archive filter
-    const matchesArchived =
-      archiveScope === 'all' ? true : archiveScope === 'archived' ? c.archived : !c.archived;
+    const matchesArchived = isInScope(c, archiveScope);
 
     // Date filter
     let matchesDate = true;
@@ -999,7 +999,7 @@ export default function DashboardApp() {
   // Sort — the same function a saved search is run with (see matchSavedSearch).
   sortContacts(filtered, sortBy, sortDir, store.tags);
 
-  const archived = conversations.filter((c) => c.archived);
+  const archived = contactsInScope(conversations, 'archived');
 
   // --- Pagination ---
   // Bulk actions run on whatever is checked, so paging is also how you scope a

@@ -23,6 +23,7 @@
 // Pure module: no chrome, no DOM. Mutations (mutations.ts) and preset steps
 // (presets.ts) build on it; the panel and dashboard only render it.
 
+import { isInScope } from './archiveScope';
 import type { Conversation, Store } from './storage';
 
 export type TaskPriority = 'high' | 'normal' | 'low';
@@ -335,21 +336,14 @@ export interface TaskEntry {
 }
 
 /**
- * Whether a contact takes part in follow-ups at all. Archived ones don't: their
- * tasks stay on the record (unarchiving brings them back) but are not listed,
- * counted or nudged about. Anything that works ACROSS contacts, or prompts the
- * user to act, asks this rather than deciding for itself. Search is separate:
- * it has its own archive scope, chosen by the user.
+ * Every follow-up in the store, each paired with its contact. Unsorted.
+ * Archived contacts take no part: their tasks stay on the record (unarchiving
+ * brings them back) but are not listed, counted or nudged about.
  */
-export function inFollowUps(conv: Pick<Conversation, 'archived'>): boolean {
-  return !conv.archived;
-}
-
-/** Every follow-up in the store, each paired with its contact. Unsorted. */
 export function allTasks(store: Pick<Store, 'conversations'>): TaskEntry[] {
   const out: TaskEntry[] = [];
   for (const conv of Object.values(store.conversations)) {
-    if (!inFollowUps(conv)) continue;
+    if (!isInScope(conv)) continue;
     for (const task of tasksOf(conv)) out.push({ task, conv });
   }
   return out;

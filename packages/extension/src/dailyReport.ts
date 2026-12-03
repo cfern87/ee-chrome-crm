@@ -18,6 +18,7 @@
 //
 // Pure: the background sends the payload through webhooks.ts deliver().
 
+import { contactsInScope } from './archiveScope';
 import type { Store } from './storage';
 import type { SettingsBag } from './settingsMerge';
 import type { QueryContext } from './search';
@@ -274,7 +275,7 @@ export function computeReportMetrics(
     })),
   ];
   const ordered = arrangeTiles(defaults, (s) => s.id, readTileOrder(store.settings)?.ids);
-  const archived = convs.filter((c) => c.archived).length;
+  const archived = contactsInScope(convs, 'archived').length;
   return {
     day: localDay(now),
     generatedAt: now,

@@ -13,6 +13,7 @@
 // straight to the contact list when clicked, and what keeps a query you refined
 // in one place from needing to be rebuilt in the other.
 
+import { contactsInScope } from '../archiveScope';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   arrangeTiles, dropTile, isDefaultOrder, moveTile, searchTileId, shortnameProblem, type ShortnameOwner,
@@ -39,22 +40,6 @@ import {
 
 /** How many matching contacts the preview lists before it stops. */
 const PREVIEW_LIMIT = 50;
-
-/**
- * Apply a preset's archive scope, the same way the contact list does.
- *
- * Counted per tile rather than once for the panel because scope is stored ON
- * the preset: "Archived leads to revisit" and "Active hot leads" are different
- * questions over the same query, and a dashboard that quietly applied one
- * scope to every tile would report the wrong number for at least one of them.
- */
-function inScope(convs: Conversation[], scope: ArchiveScope | undefined): Conversation[] {
-  // Absent reads as 'active', which is what the contact list opens on and what
-  // every preset saved before scope was captured effectively meant.
-  if (scope === 'all') return convs;
-  if (scope === 'archived') return convs.filter((c) => c.archived);
-  return convs.filter((c) => !c.archived);
-}
 
 export interface DashboardPanelProps {
   conversations: Conversation[];
@@ -415,7 +400,7 @@ export function DashboardPanel({
   const previewScope = editing?.mode === 'edit' ? editing.preset.archiveScope : 'active';
   const previewMatches = useMemo(() => {
     if (!editing || editing.mode === 'ratio') return [];
-    return filterByQuery(inScope(conversations, previewScope), draftQuery, ctx);
+    return filterByQuery(contactsInScope(conversations, previewScope), draftQuery, ctx);
   }, [editing, conversations, previewScope, draftQuery, ctx]);
 
   if (editing?.mode === 'ratio') {
