@@ -343,6 +343,8 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
     onDraftChange({
       ...draft,
       selected: seed.threadIds,
+      // The seed is a list of people, so show it rather than a saved search.
+      audienceKind: 'contacts',
       origins: seed.origin ? [{ ...seed.origin, ids: seed.threadIds }] : [],
       // A seeded message is the one to send, so it replaces a linked template.
       ...(seed.template !== undefined ? { template: seed.template, templateId: undefined } : {}),
@@ -387,7 +389,10 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
   const scheduledStart = isLater ? parseLocalDateTime(draft.startAt) : undefined;
   const audienceKind: CampaignAudience['kind'] = isLater
     ? (draft.audienceKind || 'contacts')
-    : isRepeat ? (draft.audienceKind === 'tags' ? 'tags' : 'savedSearch') : 'contacts';
+    : isRepeat ? (draft.audienceKind === 'tags' ? 'tags' : 'savedSearch')
+    // Sending now: a saved search or hand-picked people (tags aren't offered).
+    : draft.audienceKind === 'savedSearch' ? 'savedSearch' : 'contacts';
+  const isNow = !isLater && !isRepeat;
   const audienceTagIds = draft.audienceTagIds || [];
   const audienceMatch = draft.audienceMatch || 'any';
   const draftAudience = useMemo<CampaignAudience | null>(() => {
@@ -407,7 +412,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
     const passes = new Set(contactsPassingCondition({ when: narrow }, Object.keys(store.conversations), store));
     return { ...all, recipients: all.recipients.filter((r) => passes.has(r.threadId)) };
   }, [audienceKind, draftAudience, store, narrow, narrowReady]);
-  const readyCount = audiencePreview ? audiencePreview.recipients.length : selectedWithUrl.length;
+  const readyCount = audienceKind === 'contacts' ? selectedWithUrl.length : audiencePreview?.recipients.length ?? 0;
 
   // "If you start this now": the new campaign dropped into the live queue, so
   // the estimate reflects what's already ahead of it and the queue's mode.
@@ -454,7 +459,12 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
     return estimateCompletion(campaigns, queue, Date.now(), { paceFor: (c) => effectivePace(c, cfg) });
   }, [pace, campaigns, queue]);
   const selectedWithoutUrl = selectedConvs.filter((c) => !c.chatUrl);
-  const selectedAlreadyQueued = selectedWithUrl.filter((c) => alreadyQueued.has(c.id));
+  // Who an immediate or picked send would reach that is already waiting on
+  // another campaign: the ticked people, or whoever a search sent now matches.
+  const queuedAlready = (audienceKind === 'contacts'
+    ? selectedWithUrl.map((c) => ({ threadId: c.id, participantName: c.participantName }))
+    : isNow ? audiencePreview?.recipients ?? [] : []
+  ).filter((r) => alreadyQueued.has(r.threadId));
 
   const filterTagName = filterTag ? store.tags[filterTag]?.name || '(deleted tag)' : null;
 
@@ -499,7 +509,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
     });
   };
 
-  const previewName = selectedConvs[0]?.participantName || 'Jane Doe';
+  const previewName = (audienceKind === 'contacts' ? selectedConvs[0] : audiencePreview?.recipients[0])?.participantName || 'Jane Doe';
   // The preview goes through the same two steps a real send does — roll the
   // {a|b} groups, then substitute {{name}} — so what's on screen is a message
   // that could actually go out, not an approximation of one.
@@ -572,7 +582,8 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
         return;
       }
       if (audiencePreview?.blocked) { setError(audiencePreview.blocked); return; }
-    } else if (selectedWithUrl.length === 0) { setError('Select at least one recipient with a saved chat URL.'); return; }
+    } else if (audienceKind === 'contacts' && selectedWithUrl.length === 0) { setError('Select at least one recipient with a saved chat URL.'); return; }
+    else if (audienceKind !== 'contacts' && !draftAudience) { setError('Pick a saved search.'); return; }
     if (minDelay > maxDelay) { setError('Min delay cannot be greater than max delay.'); return; }
     if (pauseMin > pauseMax) { setError('Min pause cannot be greater than max pause.'); return; }
     if (sendAsInvalid(sendAsValue)) { setError('The Page id must be digits only, or left blank for any Page.'); return; }
@@ -581,13 +592,28 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
     if (stopAt && stopAt <= Date.now()) { setError('The stop time has already passed — pick a later one, or clear it.'); return; }
     if (stopAt && scheduledStart && stopAt <= scheduledStart) { setError('The stop time has to be after the start time.'); return; }
 
+    // Sending a saved search now: worked out at this press, not taken from the
+    // preview, so date conditions are measured from now.
+    const searched = isNow && audienceKind !== 'contacts' && draftAudience
+      ? { audience: draftAudience, ...resolveAudience(draftAudience, store) }
+      : null;
+    if (searched) {
+      const problem = searched.blocked || searched.missing
+        || (searched.recipients.length === 0 ? 'Nobody with a saved chat URL matches that saved search right now.' : null);
+      if (problem) { setError(problem); return; }
+    }
+
     setStarting(true);
-    // A tag or saved-search audience is recorded by the background when it starts.
-    const source = audienceKind === 'contacts'
-      ? sourceFromOrigins(draft.origins || [], selectedWithUrl.map((c) => c.id))
-      : undefined;
+    // A scheduled tag or saved-search audience is recorded by the background when it starts.
+    const source = searched
+      ? { parts: [{ ...audiencePart(searched.audience, store), count: searched.recipients.length, matched: searched.matched }] }
+      : audienceKind === 'contacts'
+        ? sourceFromOrigins(draft.origins || [], selectedWithUrl.map((c) => c.id))
+        : undefined;
     // Scheduled: nobody yet — the background resolves the audience at the start time.
-    const recipients = isLater ? [] : selectedWithUrl.map((c) => ({ threadId: c.id, participantName: c.participantName, chatUrl: c.chatUrl }));
+    const recipients = isLater ? []
+      : searched ? searched.recipients
+      : selectedWithUrl.map((c) => ({ threadId: c.id, participantName: c.participantName, chatUrl: c.chatUrl }));
     const res = await sendBg<{ success: boolean; error?: string }>({
       type: 'START_CAMPAIGN',
       payload: {
@@ -802,8 +828,10 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
                 {audiencePreview.noChatUrl > 0 && (
                   <span style={{ color: color.warning.base }}> · {audiencePreview.noChatUrl} more without a chat URL</span>
                 )}
-                <span style={{ color: color.text.muted }}>{isRepeat ? ' — worked out again at each run' : ' — worked out again when it starts'}</span>
+                <span style={{ color: color.text.muted }}>{isRepeat ? ' — worked out again at each run' : isLater ? ' — worked out again when it starts' : ' — worked out again when you start'}</span>
               </>
+            ) : audienceKind !== 'contacts' ? (
+              <span style={{ color: color.text.muted }}>{audienceKind === 'tags' ? 'No tags picked yet' : 'No saved search picked yet'}</span>
             ) : (
               <>
                 <strong>{selectedWithUrl.length}</strong> recipient{selectedWithUrl.length !== 1 ? 's' : ''} ready
@@ -818,12 +846,12 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
               {error}
             </div>
           )}
-          {!audiencePreview && selectedAlreadyQueued.length > 0 && (
+          {queuedAlready.length > 0 && (
             <div style={{ background: color.warning.subtle, color: color.warning.base, borderRadius: 6, padding: '8px 12px', fontSize: 12, marginBottom: 10, lineHeight: 1.5 }}>
-              <strong>{selectedAlreadyQueued.length}</strong> selected contact{selectedAlreadyQueued.length !== 1 ? 's are' : ' is'} already
+              <strong>{queuedAlready.length}</strong> {audienceKind === 'contacts' ? 'selected' : 'matching'} contact{queuedAlready.length !== 1 ? 's are' : ' is'} already
               waiting on a message from another campaign
-              {' '}({selectedAlreadyQueued.slice(0, 3).map((c) => c.participantName).join(', ')}
-              {selectedAlreadyQueued.length > 3 ? `, +${selectedAlreadyQueued.length - 3} more` : ''}).
+              {' '}({queuedAlready.slice(0, 3).map((c) => c.participantName).join(', ')}
+              {queuedAlready.length > 3 ? `, +${queuedAlready.length - 3} more` : ''}).
               They'll receive both.
             </div>
           )}
@@ -950,7 +978,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
                 ? `${dryRun ? 'Save repeating dry run' : 'Save repeating action'}${audiencePreview ? ` → ${readyCount} matching now` : ''}`
               : isLater
                 ? `${dryRun ? 'Schedule dry run' : 'Schedule'}${scheduledStart ? ` for ${formatDateTime(scheduledStart)}` : ''} → ${audiencePreview ? `${readyCount} matching now` : `${readyCount} recipient${readyCount !== 1 ? 's' : ''}`}`
-                : `${dryRun ? 'Queue dry run' : active.length > 0 ? 'Add to queue' : 'Start campaign'} → ${selectedWithUrl.length} recipient${selectedWithUrl.length !== 1 ? 's' : ''}`}
+                : `${dryRun ? 'Queue dry run' : active.length > 0 ? 'Add to queue' : 'Start campaign'} → ${readyCount} recipient${readyCount !== 1 ? 's' : ''}`}
           </button>
           {savedRepeat && (
             <div role="status" style={{ marginTop: 10, background: color.success.subtle, color: color.success.base, borderRadius: 6, padding: '8px 12px', fontSize: 12, lineHeight: 1.5 }}>
@@ -998,27 +1026,25 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
               </button>
             )}
           </div>
-          {(isLater || isRepeat) && (
-            <div role="radiogroup" aria-label="Who it goes to" style={{ display: 'flex', gap: 6, marginBottom: 10, flexWrap: 'wrap' }}>
-              {([
-                ['tags', 'By tag'],
-                ['savedSearch', 'Saved search'],
-                ['contacts', 'Pick contacts'],
-              ] as const).map(([k, label]) => (
-                <button
-                  key={k}
-                  role="radio"
-                  aria-checked={audienceKind === k}
-                  disabled={isRepeat && k === 'contacts'}
-                  title={isRepeat && k === 'contacts' ? 'A repeating message runs on a saved search, so it picks up people as they start matching.' : undefined}
-                  onClick={() => patch({ audienceKind: k })}
-                  style={{ padding: '4px 10px', borderRadius: 12, border: `1px solid ${color.border.control}`, background: audienceKind === k ? color.accent.base : color.surface.raised, color: audienceKind === k ? color.surface.raised : color.text.secondary, fontSize: 12, cursor: 'pointer', fontWeight: 600 }}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          )}
+          <div role="radiogroup" aria-label="Who it goes to" style={{ display: 'flex', gap: 6, marginBottom: 10, flexWrap: 'wrap' }}>
+            {([
+              ['tags', 'By tag'],
+              ['savedSearch', 'Saved search'],
+              ['contacts', 'Pick contacts'],
+            ] as const).filter(([k]) => !(isNow && k === 'tags')).map(([k, label]) => (
+              <button
+                key={k}
+                role="radio"
+                aria-checked={audienceKind === k}
+                disabled={isRepeat && k === 'contacts'}
+                title={isRepeat && k === 'contacts' ? 'A repeating message runs on a saved search, so it picks up people as they start matching.' : undefined}
+                onClick={() => patch({ audienceKind: k })}
+                style={{ padding: '4px 10px', borderRadius: 12, border: `1px solid ${color.border.control}`, background: audienceKind === k ? color.accent.base : color.surface.raised, color: audienceKind === k ? color.surface.raised : color.text.secondary, fontSize: 12, cursor: 'pointer', fontWeight: 600 }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           {audienceKind !== 'contacts' && (
             <AudienceRuleEditor
               kind={audienceKind}
@@ -1030,6 +1056,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
               searchId={draft.audienceSearchId}
               preview={audiencePreview}
               narrowing={isRepeat}
+              sendingNow={isNow}
               narrow={draft.audienceNarrow}
               onChange={patch}
             />
@@ -1157,11 +1184,11 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
 }
 
 /**
- * The rule a scheduled campaign's audience is worked out from — tags or a
- * saved search — and who it matches right now, as a preview.
+ * The rule an audience is worked out from — tags or a saved search — and who it
+ * matches right now, as a preview.
  */
 function AudienceRuleEditor({
-  kind, store, tagBuckets, showTagBucketLabels, tagIds, match, searchId, preview, narrowing, narrow, onChange,
+  kind, store, tagBuckets, showTagBucketLabels, tagIds, match, searchId, preview, narrowing, sendingNow, narrow, onChange,
 }: {
   kind: 'tags' | 'savedSearch';
   store: Store;
@@ -1173,6 +1200,8 @@ function AudienceRuleEditor({
   preview: ReturnType<typeof resolveAudience> | null;
   /** Repeating, where the saved search can be narrowed for this action. */
   narrowing: boolean;
+  /** Worked out when Start is pressed rather than at a later start time. */
+  sendingNow: boolean;
   narrow?: QueryGroup;
   onChange: (p: Partial<ComposerDraft>) => void;
 }) {
@@ -1240,7 +1269,7 @@ function AudienceRuleEditor({
       )}
       {kind === 'savedSearch' && !narrowing && narrow && (
         <div role="status" style={{ marginTop: 10, fontSize: 12, color: color.warning.base, lineHeight: 1.4 }}>
-          Your extra filter applies to Repeating only. A one-off scheduled send goes to everyone in the saved search.
+          Your extra filter applies to Repeating only. A one-off send goes to everyone in the saved search.
         </div>
       )}
       {preview?.blocked && (
@@ -1249,7 +1278,7 @@ function AudienceRuleEditor({
         </div>
       )}
       <div style={{ marginTop: 12, fontSize: 12, color: color.text.muted, lineHeight: 1.4 }}>
-        Worked out again at the start time, so this list can change before then.
+        {sendingNow ? 'Worked out again when you press Start.' : 'Worked out again at the start time, so this list can change before then.'}
       </div>
       {preview && (
         <div style={{ marginTop: 8 }}>
