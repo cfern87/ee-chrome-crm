@@ -21,6 +21,9 @@ interface Rgb { r: number; g: number; b: number }
  * Returns null for anything unparseable rather than throwing: this runs on
  * stored user data, and one malformed tag colour must not take down a render.
  */
+/** Neutral grey used in place of any colour that does not parse. */
+export const FALLBACK_FILL = '#6b7280';
+
 export function parseHex(hex: string): Rgb | null {
   if (typeof hex !== 'string') return null;
   const h = hex.trim().replace(/^#/, '');
@@ -114,6 +117,9 @@ export function chipNeedsOutline(bg: string): boolean {
  * and keep its shape honest about the colour that was chosen.
  */
 export function readableFill(fill: string): { fill: string; fg: string; adjusted: boolean } {
+  // Stored colours come from teammates, imports and sync. Anything that is not
+  // a plain hex colour must never reach style="…" verbatim (security review B2).
+  if (!parseHex(fill)) fill = FALLBACK_FILL;
   const fg = onColor(fill);
   if (contrastRatio(fg, fill) >= 4.5) return { fill, fg, adjusted: false };
 
@@ -141,7 +147,7 @@ export function readableFill(fill: string): { fill: string; fg: string; adjusted
 export function tint(fill: string, amount: number, over = '#ffffff'): string {
   const a = parseHex(fill);
   const b = parseHex(over);
-  if (!a || !b) return fill;
+  if (!a || !b) return b ? over : FALLBACK_FILL;
   const t = Math.min(1, Math.max(0, amount));
   const mix = (x: number, y: number) => Math.round(y + (x - y) * t);
   const hex = (n: number) => n.toString(16).padStart(2, '0');

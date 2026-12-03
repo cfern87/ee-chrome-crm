@@ -264,7 +264,10 @@ export async function refreshEntitlement(): Promise<Entitlement> {
  * paying customer isn't downgraded by a dropped Wi-Fi connection.
  */
 export async function getEntitlement(force = false): Promise<Entitlement> {
-  const cached = await getCachedEntitlement();
+  const raw = await getCachedEntitlement();
+  // A check stamped in the future can only be a hand-edited cache: treat it as
+  // absent rather than trusting it forever (security review C4).
+  const cached = raw && typeof raw.checkedAt === 'number' && raw.checkedAt <= Date.now() + 60_000 ? raw : null;
   const fresh = cached && Date.now() - cached.checkedAt < ENTITLEMENT_TTL_MS;
   if (cached && fresh && !force) return cached;
 
@@ -317,31 +320,119 @@ export interface ExternalSessionPayload {
   user_id?: string;
 }
 
-/** Accept a session handed over by the platform page. */
-export async function adoptExternalSession(p: ExternalSessionPayload): Promise<{ ok: boolean; error?: string }> {
+// ---- handoff guard (security review A3) ----
+//
+// The sign-in page is a web page, and web origins may message this extension.
+// Without a guard, any script on one of them (an XSS, a takeover of a preview
+// deployment) could hand over the ATTACKER's session and silently log every
+// visitor's extension into the attacker's account. So a handoff is accepted
+// only while a sign-in the person started from the extension is pending, the
+// tokens are checked against the auth server, and the account details come
+// from that answer — never from the payload.
+
+const HANDOFF_KEY = 'crm_signin_handoff';
+/** How long after "Sign in" is pressed the website may hand a session back. */
+export const HANDOFF_TTL_MS = 15 * 60 * 1000;
+
+interface PendingHandoff { nonce: string; startedAt: number }
+
+/** chrome.storage.session where there is one (content scripts can't read it), else local. */
+function handoffArea(): chrome.storage.StorageArea | null {
+  try {
+    if (typeof chrome === 'undefined' || !chrome.storage) return null;
+    return (chrome.storage as { session?: chrome.storage.StorageArea }).session || chrome.storage.local || null;
+  } catch { return null; }
+}
+
+async function handoffGet(): Promise<PendingHandoff | null> {
+  const area = handoffArea();
+  if (!area) return null;
+  try {
+    const res = await area.get(HANDOFF_KEY);
+    const h = res?.[HANDOFF_KEY] as PendingHandoff | undefined;
+    return h && typeof h.nonce === 'string' && typeof h.startedAt === 'number' ? h : null;
+  } catch { return null; }
+}
+
+async function handoffSet(h: PendingHandoff | null): Promise<void> {
+  const area = handoffArea();
+  if (!area) return;
+  try {
+    if (h) await area.set({ [HANDOFF_KEY]: h });
+    else await area.remove(HANDOFF_KEY);
+  } catch { /* best effort */ }
+}
+
+function randomNonce(): string {
+  const b = new Uint8Array(16);
+  crypto.getRandomValues(b);
+  return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Record that the person asked to sign in on the website, and return the page
+ * to open. The nonce rides along so the site can echo it back; a site that
+ * doesn't yet still works, because the pending window is checked either way.
+ */
+export async function beginWebSignIn(now = Date.now()): Promise<string> {
+  const nonce = randomNonce();
+  await handoffSet({ nonce, startedAt: now });
+  return `${PLATFORM_URL}${EXTENSION_AUTH_PATH}?nonce=${nonce}`;
+}
+
+/** Who these tokens belong to, per the auth server. Null if it rejects them. */
+async function verifyAccessToken(accessToken: string): Promise<{ id: string; email: string } | null> {
+  const res = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+    method: 'GET',
+    headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${accessToken}` },
+    signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
+  });
+  if (!res.ok) return null;
+  const u = (await res.json().catch(() => ({}))) as { id?: string; email?: string };
+  return u.id ? { id: u.id, email: u.email ?? '' } : null;
+}
+
+/**
+ * Accept a session handed over by the platform page — only while a sign-in
+ * started here is pending (with the matching nonce, when the page echoes one),
+ * and only for tokens the auth server vouches for.
+ */
+export async function adoptExternalSession(
+  p: ExternalSessionPayload & { nonce?: string },
+  now = Date.now(),
+): Promise<{ ok: boolean; error?: string }> {
   const accessToken = p.accessToken || p.access_token;
   const refreshToken = p.refreshToken || p.refresh_token;
   if (!accessToken || !refreshToken) return { ok: false, error: 'Incomplete session.' };
 
+  const pending = await handoffGet();
+  if (!pending || now - pending.startedAt > HANDOFF_TTL_MS || pending.startedAt > now + 60_000) {
+    return { ok: false, error: 'No sign-in was started from the extension. Press Sign in in the extension and try again.' };
+  }
+  if (p.nonce !== undefined && p.nonce !== pending.nonce) {
+    return { ok: false, error: 'This sign-in link is out of date. Press Sign in in the extension again.' };
+  }
+
+  let user: { id: string; email: string } | null = null;
+  try { user = await verifyAccessToken(accessToken); } catch { user = null; }
+  if (!user) return { ok: false, error: 'The account service did not accept that sign-in. Try again.' };
+
   const expiresAt =
     p.expiresAt ??
     (p.expires_at ? p.expires_at * 1000 : undefined) ??
-    Date.now() + (p.expiresIn ?? p.expires_in ?? 3600) * 1000;
+    now + (p.expiresIn ?? p.expires_in ?? 3600) * 1000;
 
-  await storeSession({
-    accessToken,
-    refreshToken,
-    expiresAt,
-    email: p.email ?? '',
-    userId: p.userId ?? p.user_id ?? '',
-  });
+  // Single use: another handoff needs another press.
+  await handoffSet(null);
+  await storeSession({ accessToken, refreshToken, expiresAt, email: user.email, userId: user.id });
   try { await refreshEntitlement(); } catch { /* offline — cache stands */ }
   return { ok: true };
 }
 
 /** Open the platform sign-in page (Google or email) in a new tab. */
-export function openWebSignIn(): void {
-  try { chrome.tabs.create({ url: `${PLATFORM_URL}${EXTENSION_AUTH_PATH}` }); } catch { /* no tabs API */ }
+export async function openWebSignIn(): Promise<void> {
+  const url = await beginWebSignIn();
+  try { chrome.tabs.create({ url }); } catch { /* no tabs API */ }
 }
 
 /** Is anyone signed in on this machine? Everything is gated on this. */

@@ -8,6 +8,7 @@
 // The notification pieces live here too: a failed send and a held queue are
 // both campaign state, and both surface in the shell's drawer.
 
+import { safeHref } from '../escape';
 import { isInScope } from '../archiveScope';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Store, Tag, Conversation, SaveResult } from '../storage';
@@ -2747,7 +2748,7 @@ export function RecipientRow({ r, conv, onViewProfile, onEditProfileUrl, onRemov
         )}
         {chatUrl && (
           <a
-            href={chatUrl}
+            href={safeHref(chatUrl)}
             target="_blank"
             rel="noreferrer"
             onClick={(e) => e.stopPropagation()}

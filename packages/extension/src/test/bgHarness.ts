@@ -29,7 +29,8 @@ export interface Harness {
   get(key: string): any;
   set(key: string, value: unknown): void;
   /** Send a runtime message the way a page does; resolves with the response. */
-  send<T = any>(msg: unknown): Promise<T>;
+  /** `sender` defaults to one of our own extension pages; pass a content-script or foreign sender to test caller checks. */
+  send<T = any>(msg: unknown, sender?: { id?: string; url?: string; tab?: unknown }): Promise<T>;
   /** Fire a chrome.alarms alarm by name. */
   alarm(name: string): void;
   bg: any;
@@ -355,10 +356,10 @@ export async function bootBackground(seed: Seed = {}): Promise<Harness> {
     mem,
     get: (k) => clone(mem[k]),
     set: (k, v) => local.set({ [k]: v }),
-    send: (msg) => new Promise((resolve) => {
+    send: (msg, sender) => new Promise((resolve) => {
       let answered = false;
       for (const l of onMessage) {
-        const keep = l(msg, {}, (res: unknown) => { if (!answered) { answered = true; resolve(res as any); } });
+        const keep = l(msg, sender ?? { id: 'test', url: 'chrome-extension://test/dashboard.html' }, (res: unknown) => { if (!answered) { answered = true; resolve(res as any); } });
         if (keep !== true && !answered) { /* sync listener that didn't answer: keep waiting for others */ }
       }
     }),

@@ -38,7 +38,7 @@ import {
   MachineView, sendBg, ensureSignedIn, downloadText, tsStamp, formatBytes, formatDateTime,
   formatRelativeTime, formatCountdown, minutes, getNextDriveSyncAt,
   readPace, describePace, SENDING_PACE_KEY, DEFAULT_PACE, type SendingPace,
-  SubNav, CopyButton,
+  SubNav, CopyButton, startWebSignIn,
 } from './shared';
 import { OnlineDot } from './Campaigns';
 import { WebhookSettings } from './WebhookSettings';
@@ -614,7 +614,8 @@ export function AccountPanel({ contactCount }: { contactCount: number }) {
           <p style={{ margin: '0 0 12px', fontSize: 12, color: color.text.muted, lineHeight: 1.5 }}>
             You're not signed in, so saving is turned off. Sign in with Google or email — free accounts store up to {FREE_CONTACT_LIMIT} contacts.
           </p>
-          <a href={`${PLATFORM_URL}/extension-auth`} target="_blank" rel="noopener noreferrer" style={link}>Sign in / create account</a>
+          {/* Through the background, so it knows a website sign-in is expected (security review A3). */}
+          <a href="#" onClick={(e) => { e.preventDefault(); void startWebSignIn(); }} style={link}>Sign in / create account</a>
         </>
       ) : (
         <>

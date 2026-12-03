@@ -3,6 +3,7 @@
 // Both are "one contact / one tag list" concerns rather than workspace layout,
 // which is what DashboardApp keeps.
 
+import { safeHref } from '../escape';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Store, Conversation, Tag, CustomFieldDef, TagGroup } from '../storage';
 import { tagGroupMode } from '../storage';
@@ -569,7 +570,7 @@ export function ConvDetail({ conv, store, tags, fieldDefs, deleteConfirm, delete
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 20 }}>
         {conv.chatUrl && (
           <a
-            href={conv.chatUrl}
+            href={safeHref(conv.chatUrl)}
             target="_blank"
             rel="noreferrer"
             onClick={onOpen}
@@ -580,7 +581,7 @@ export function ConvDetail({ conv, store, tags, fieldDefs, deleteConfirm, delete
         )}
         {conv.profileUrl && (
           <a
-            href={conv.profileUrl}
+            href={safeHref(conv.profileUrl)}
             target="_blank"
             rel="noreferrer"
             style={{ background: color.surface.raised, color: color.accent.base, border: `1px solid ${color.accent.base}`, padding: '8px 16px', borderRadius: 7, fontWeight: 600, fontSize: 13, textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 6 }}
@@ -837,7 +838,7 @@ export function ConvDetail({ conv, store, tags, fieldDefs, deleteConfirm, delete
       <div style={{ fontSize: 12, color: color.text.muted, marginTop: 8 }}>
         <div>ID: {conv.participantId || conv.id}</div>
         <div title={sourceHint(conv.source)}>Source: {describeSource(conv.source)}</div>
-        {conv.chatUrl && <div>Chat URL: <a href={conv.chatUrl} target="_blank" rel="noreferrer" style={{ color: color.accent.base }}>{conv.chatUrl}</a></div>}
+        {conv.chatUrl && <div>Chat URL: <a href={safeHref(conv.chatUrl)} target="_blank" rel="noreferrer" style={{ color: color.accent.base }}>{conv.chatUrl}</a></div>}
         {conv.createdAt && <div>Added: {new Date(conv.createdAt).toLocaleString()}</div>}
       </div>
     </div>

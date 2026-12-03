@@ -33,6 +33,7 @@ import {
 } from './tasks';
 import { PRODUCT_NAME, WORKER_NOT_LOADED } from './product';
 import { readableFill, chipOutline, ON_DARK } from './ui/contrast';
+import { escapeHtml, safeColor, cssAttrValue } from './escape';
 import { eyeOffSvgMarkup } from './ui/icons';
 import type { Mutation, ThreadProfile } from './mutations';
 import { createPrefStore } from './uiPrefStore';
@@ -78,7 +79,6 @@ const COLORS = ['#FF6B6B', '#4ECDC4', '#45B7D1', '#FFA07A', '#98D8C8', '#F7DC6F'
 
 function genId(): string { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
 function randomColor(): string { return COLORS[Math.floor(Math.random() * COLORS.length)]; }
-function escapeHtml(s: string): string { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
 function extractThreadId(href: string): string | null { const m = href.match(THREAD_RE); return m ? m[1] : null; }
 function formatRelative(ts?: number): string {
   if (!ts) return 'never';
@@ -549,8 +549,10 @@ function showSignedOutNotice(): void {
   el.innerHTML =
     `<strong style="display:block;margin-bottom:4px;">Sign in to use ${PRODUCT_NAME}</strong>` +
     'Nothing was saved. Sign in with Google or email to unlock the extension — free accounts store up to 25 contacts. ' +
-    '<a href="' + PLATFORM_URL + '/extension-auth" target="_blank" rel="noopener" ' +
-    'style="color:#7fb3ff;font-weight:600;">Sign in</a>';
+    '<button type="button" data-crm-signin="1" ' +
+    'style="color:#7fb3ff;font-weight:600;background:none;border:0;padding:0;cursor:pointer;font:inherit;text-decoration:underline;">Sign in</button>';
+  // Through the background, so it knows a website sign-in is expected (security review A3).
+  el.querySelector('[data-crm-signin]')?.addEventListener('click', () => { void sendBg({ type: 'ACCOUNT_SIGN_IN_WEB' }); });
   document.body.appendChild(el);
   setTimeout(() => el.remove(), 15_000);
 }
@@ -1776,7 +1778,7 @@ function tagSectionHtml(opts: {
     body = buckets.map((b: TagBucket) => `
       ${withLabels ? `
         <div class="fb-crm-tag-group-label">
-          ${b.color ? `<span class="fb-crm-tag-group-dot" style="background:${b.color}"></span>` : ''}${escapeHtml(b.label)}
+          ${b.color ? `<span class="fb-crm-tag-group-dot" style="background:${safeColor(b.color)}"></span>` : ''}${escapeHtml(b.label)}
         </div>` : ''}
       <div class="fb-crm-chips">${b.tags.map(chip).join('')}</div>
     `).join('');
@@ -1836,7 +1838,7 @@ function funnelBarsHtml(allViews: FunnelView[], hiddenIds: string[]): string {
   ];
 
   const bars = views.map((view) => {
-    const accent = view.group.color || '#065fd4';
+    const accent = safeColor(view.group.color, '#065fd4');
     const groupId = escapeHtml(view.group.id);
     const groupName = escapeHtml(view.group.name);
     const title = `
@@ -1985,7 +1987,7 @@ function choiceGroupsHtml(conv: Conversation, store: Store): string {
     if (!options.length) return '';
     const held = options.filter((t) => conv.tags.includes(t.id));
     const current = held.sort((a, b) => (conv.tagAddedAt?.[b.id] ?? 0) - (conv.tagAddedAt?.[a.id] ?? 0))[0];
-    const accent = g.color || '#065fd4';
+    const accent = safeColor(g.color, '#065fd4');
     return `
       <label class="fb-crm-choice">
         <span class="fb-crm-choice__label"><span class="fb-crm-tag-group-dot" style="background:${accent}"></span>${escapeHtml(g.name)}</span>
@@ -2022,14 +2024,14 @@ function presetActionsHtml(presets: PresetAction[], store: Store, armedId: strin
     const title = escapeHtml(p.description || describePreset(p, store));
     // Still pressable, so the press can say why: a tooltip alone is easy to miss.
     if (p.blocked) {
-      return `<button class="fb-crm-preset-btn fb-crm-preset-blocked" data-preset="${p.id}" aria-disabled="true" title="${escapeHtml(p.blocked)}">⚠ ${escapeHtml(p.label)}</button>`;
+      return `<button class="fb-crm-preset-btn fb-crm-preset-blocked" data-preset="${escapeAttr(p.id)}" aria-disabled="true" title="${escapeHtml(p.blocked)}">⚠ ${escapeHtml(p.label)}</button>`;
     }
     if (armed) {
-      return `<button class="fb-crm-preset-btn fb-crm-preset-armed" data-preset-confirm="${p.id}" title="${title}">Apply “${escapeHtml(p.label)}”?</button>
+      return `<button class="fb-crm-preset-btn fb-crm-preset-armed" data-preset-confirm="${escapeAttr(p.id)}" title="${title}">Apply “${escapeHtml(p.label)}”?</button>
         <button class="fb-crm-preset-btn" data-preset-cancel="1" title="Cancel">✕</button>`;
     }
     const style = p.color ? ` style="${chipFillStyle(p.color)}"` : '';
-    return `<button class="fb-crm-preset-btn${destructive ? ' fb-crm-preset-danger' : ''}" data-preset="${p.id}"${style} title="${title}">${escapeHtml(p.label)}</button>`;
+    return `<button class="fb-crm-preset-btn${destructive ? ' fb-crm-preset-danger' : ''}" data-preset="${escapeAttr(p.id)}"${style} title="${title}">${escapeHtml(p.label)}</button>`;
   }).join('');
 
   if (collapsedSections.has('quickActions')) return sectionTitleRow('quickActions', 'Actions');
@@ -2150,10 +2152,8 @@ function tasksSectionHtml(conv: Conversation): string {
     ${datePicker}`;
 }
 
-/** escapeHtml only escapes text; task titles also land inside quoted attributes. */
-function escapeAttr(s: string): string {
-  return escapeHtml(s).replace(/"/g, '&quot;');
-}
+/** Same as escapeHtml, which now escapes quotes too. Kept so call sites read as attribute-safe. */
+const escapeAttr = escapeHtml;
 
 /** A timestamp as the YYYY-MM-DD a date input wants, in local time. */
 function dateInputValue(ts: number): string {
@@ -2803,7 +2803,7 @@ async function renderPanelContent() {
         section: 'tagsOn',
         emptyHtml: '<div class="fb-crm-chips"><span class="fb-crm-muted">No tags yet</span></div>',
         chip: (t) =>
-          `<span class="${chipClass(t)}" style="${chipStyle(t)}" title="${chipTitle(t)}">${chipHiddenMark(t)}${escapeHtml(t.name)}<button class="fb-crm-chip-x" data-remove="${t.id}" aria-label="Remove tag ${escapeHtml(t.name)}">✕</button></span>`,
+          `<span class="${chipClass(t)}" style="${chipStyle(t)}" title="${chipTitle(t)}">${chipHiddenMark(t)}${escapeHtml(t.name)}<button class="fb-crm-chip-x" data-remove="${escapeAttr(t.id)}" aria-label="Remove tag ${escapeHtml(t.name)}">✕</button></span>`,
       })}
 
       ${availableTags.length > 0 ? tagSectionHtml({
@@ -2815,13 +2815,13 @@ async function renderPanelContent() {
         section: 'addExisting',
         searchable: true,
         chip: (t) =>
-          `<button class="${chipClass(t)} fb-crm-chip-add" style="${chipStyle(t)}" title="${chipTitle(t)}" data-add="${t.id}" data-tag-name="${escapeAttr(t.name.toLowerCase())}">${chipHiddenMark(t)}+ ${escapeHtml(t.name)}</button>`,
+          `<button class="${chipClass(t)} fb-crm-chip-add" style="${chipStyle(t)}" title="${chipTitle(t)}" data-add="${escapeAttr(t.id)}" data-tag-name="${escapeAttr(t.name.toLowerCase())}">${chipHiddenMark(t)}+ ${escapeHtml(t.name)}</button>`,
       }) : ''}
 
       ${sectionTitleRow('createTag', 'Create new tag')}
       ${collapsedSections.has('createTag') ? '' : `<div class="fb-crm-new">
         <input type="text" id="fb-crm-new-name" placeholder="Tag name..." value="${escapeHtml(newTagDraft.name)}" />
-        <input type="color" id="fb-crm-new-color" value="${newTagDraft.color}" />
+        <input type="color" id="fb-crm-new-color" value="${safeColor(newTagDraft.color)}" />
         <button id="fb-crm-create">Add</button>
       </div>`}
 
@@ -3215,7 +3215,7 @@ function renderSignInPanel(): void {
 
   wireClose();
   panelEl.querySelector('#fb-crm-signin')?.addEventListener('click', () => {
-    window.open(`${PLATFORM_URL}/extension-auth`, '_blank', 'noopener');
+    void sendBg({ type: 'ACCOUNT_SIGN_IN_WEB' });
   });
 }
 
@@ -3289,8 +3289,8 @@ function nameRowHtml(participantName: string, showPick = false): string {
 // attribute either — an <option> without one takes its (escaped) text as the
 // value, which is exactly what we want.
 function fieldRowHtml(def: CustomFieldDef): string {
-  const label = `<label class="fb-crm-field-label" for="fb-crm-field-${def.id}">${escapeHtml(def.name)}</label>`;
-  const attrs = `class="fb-crm-field-input" id="fb-crm-field-${def.id}" data-field="${def.id}"`;
+  const label = `<label class="fb-crm-field-label" for="fb-crm-field-${escapeAttr(def.id)}">${escapeHtml(def.name)}</label>`;
+  const attrs = `class="fb-crm-field-input" id="fb-crm-field-${escapeAttr(def.id)}" data-field="${escapeAttr(def.id)}"`;
 
   if (def.type === 'select') {
     const options = ['<option value="">—</option>']
@@ -3334,7 +3334,7 @@ function wirePanelFields(threadId: string, conv: Conversation, defs: CustomField
   if (!panelEl) return;
 
   for (const def of defs) {
-    const el = panelEl.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(`[data-field="${def.id}"]`);
+    const el = panelEl.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(`[data-field="${cssAttrValue(def.id)}"]`);
     if (!el) continue;
     const stored = conv.customFields?.[def.id] ?? '';
     el.value = fieldDrafts.get(def.id) ?? stored;
@@ -3383,7 +3383,7 @@ function wirePanelFields(threadId: string, conv: Conversation, defs: CustomField
   // A re-render that lands mid-edit rebuilt the field the user was typing in;
   // put the focus and caret back where they left them.
   if (focusedFieldId) {
-    const el = panelEl.querySelector<HTMLInputElement | HTMLTextAreaElement>(`input[data-field="${focusedFieldId}"], textarea[data-field="${focusedFieldId}"]`);
+    const el = panelEl.querySelector<HTMLInputElement | HTMLTextAreaElement>(`input[data-field="${cssAttrValue(focusedFieldId)}"], textarea[data-field="${cssAttrValue(focusedFieldId)}"]`);
     if (el) {
       el.focus({ preventScroll: true });
       const end = el.value.length;

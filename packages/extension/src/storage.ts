@@ -28,6 +28,8 @@ import { mergeSettingsWithBase, reconcileCollections, type SettingsBag } from '.
 import { keepSavedUiState } from './uiPrefs';
 import { getEntitlement, isSignedIn, getStoredSession, FREE_CONTACT_LIMIT } from './license';
 import type { SavedSearch } from './search';
+import { isHexColor } from './escape';
+import { FALLBACK_FILL } from './ui/contrast';
 import type { FollowUpTask } from './tasks';
 import {
   ACTIVE_WORKSPACE_KEY, PERSONAL_WORKSPACE, getActiveWorkspaceId, getWorkspaceInfo,
@@ -540,11 +542,29 @@ export function firstTaggedAt(conv: Conversation): number | undefined {
   return stamps.length ? Math.min(...stamps) : undefined;
 }
 
+/**
+ * Tag and group colours arrive from teammates, imports and Drive. A colour that
+ * isn't plain hex is replaced (tags) or dropped (groups, where it's optional)
+ * so it can't carry markup into the panel. Valid colours are untouched, and the
+ * map is only copied when something actually needed fixing.
+ */
+export function sanitizeColors<T extends { color?: string }>(map: Record<string, T>, fallback?: string): Record<string, T> {
+  let out: Record<string, T> | null = null;
+  for (const [id, item] of Object.entries(map)) {
+    if (!item || typeof item !== 'object' || item.color === undefined || isHexColor(item.color)) continue;
+    out = out || { ...map };
+    const next = { ...item };
+    if (fallback) next.color = fallback; else delete next.color;
+    out[id] = next;
+  }
+  return out || map;
+}
+
 function normalize(s: Partial<Store>): Store {
   return {
     conversations: s.conversations || {},
-    tags: s.tags || {},
-    tagGroups: s.tagGroups || {},
+    tags: sanitizeColors(s.tags || {}, FALLBACK_FILL),
+    tagGroups: sanitizeColors(s.tagGroups || {}),
     fieldDefs: s.fieldDefs || {},
     savedSearches: s.savedSearches || {},
     notes: s.notes || {},

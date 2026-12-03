@@ -25,6 +25,8 @@
 // periodic watchdog alarm self-heals any stall (e.g. if the worker was killed
 // mid-step).
 
+import { classifySender, refuseMessage, presetWebhookUrlAllowed, isSignInSender } from './messageAuth';
+import { isSafeId, safeColor } from './escape';
 import { EMPTY_STORE, loadStore, saveStore, flushDriveIfDirty, syncDriveNow, isDriveEnabled, DRIVE_SYNC_ALARM, DRIVE_SYNC_PERIOD_MINUTES, removeTagsFrom, isStoreChangeKey, loadStoreIn, saveStoreIn, readPersonalCache, readTeamCache, myActorKey } from './storage';
 import type { Store, SaveResult, Conversation } from './storage';
 import { applyMutations } from './mutations';
@@ -3804,7 +3806,15 @@ const QUEUE_MUTATING = new Set([
   'REMOVE_CAMPAIGN_RECIPIENT', 'REQUEUE_CAMPAIGN_RECIPIENT', 'SET_CAMPAIGN_STOP_AT', 'RESCHEDULE_CAMPAIGN',
 ]);
 
-chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  // Caller check first (security review B3): the Messenger content script gets
+  // only the actions it uses; anything not ours gets nothing.
+  const refusal = refuseMessage(classifySender(sender, chrome.runtime.id, chrome.runtime.getURL('')), request?.type);
+  if (refusal) {
+    console.warn('[CRM] refused message:', refusal);
+    sendResponse({ success: false, ok: false, error: refusal });
+    return false;
+  }
   (async () => {
     try {
       switch (request.type) {
@@ -3814,6 +3824,8 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
           break;
         }
         case 'ADD_CONVERSATION': {
+          // Ids become object keys: refuse __proto__ and other odd shapes (B8).
+          if (!isSafeId(request.payload?.id)) { sendResponse({ success: false, error: 'Invalid id' }); break; }
           const ws = await requestWorkspace(request);
           await withStoreLock(async () => {
             const store = await loadStoreIn(ws);
@@ -3824,6 +3836,7 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
           break;
         }
         case 'UPDATE_CONVERSATION': {
+          if (!isSafeId(request.payload?.id)) { sendResponse({ success: false, error: 'Invalid id' }); break; }
           const ws = await requestWorkspace(request);
           const ok = await withStoreLock(async () => {
             const store = await loadStoreIn(ws);
@@ -3841,12 +3854,13 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
           break;
         }
         case 'ADD_TAG': {
+          if (!isSafeId(request.payload?.id)) { sendResponse({ success: false, error: 'Invalid id' }); break; }
           const ws = await requestWorkspace(request);
           await withStoreLock(async () => {
             const store = await loadStoreIn(ws);
             // updatedAt stamped here so the popup (a plain script that can't
             // import storage.ts) doesn't have to know about the merge rule.
-            store.tags[request.payload.id] = { ...request.payload, updatedAt: Date.now() };
+            store.tags[request.payload.id] = { ...request.payload, color: safeColor(request.payload.color), updatedAt: Date.now() };
             await saveStoreIn(ws, store);
           });
           sendResponse({ success: true });
@@ -3987,7 +4001,7 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
         }
         case 'ACCOUNT_SIGN_IN_WEB': {
           // Google (and email) sign-in happens on the website; we just open it.
-          openWebSignIn();
+          await openWebSignIn();
           sendResponse({ ok: true });
           break;
         }
@@ -4368,7 +4382,13 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
         case 'SEND_PRESET_WEBHOOK': {
           const p = request.payload || {};
           const ids = Array.isArray(p.conversationIds) ? p.conversationIds.filter((x: unknown): x is string => typeof x === 'string') : [];
-          sendResponse(await sendPresetWebhook(String(p.url || ''), String(p.presetLabel || ''), ids, p.batch === true));
+          const url = String(p.url || '');
+          // Only a URL a stored preset names (security review B4).
+          if (!presetWebhookUrlAllowed(await loadStoreIn(await requestWorkspace(request)), url)) {
+            sendResponse({ success: false, sent: 0, failed: ids.length, error: 'That webhook is not part of any saved preset.' });
+            break;
+          }
+          sendResponse(await sendPresetWebhook(url, String(p.presetLabel || ''), ids, p.batch === true));
           break;
         }
 
@@ -4410,8 +4430,13 @@ chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
 // the person authenticates on the site (Google or email/password). Only the
 // origins listed in manifest externally_connectable can reach this.
 try {
-  chrome.runtime.onMessageExternal.addListener((message, _sender, sendResponse) => {
+  chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => {
     if (!message || message.type !== 'CRM_EXTENSION_SESSION') return;
+    // Belt and braces with the manifest list (security review A3).
+    if (!isSignInSender(sender)) {
+      sendResponse({ ok: false, error: 'Sign-in is only accepted from the website.' });
+      return;
+    }
     void adoptExternalSession(message.payload || {}).then((res) => sendResponse(res));
     return true;
   });

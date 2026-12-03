@@ -144,7 +144,25 @@ export function isValidWebhookUrl(raw: string): string | null {
   if (u.username || u.password) {
     return 'Put credentials in the token field rather than in the URL.';
   }
+  if (isLinkLocalOrUnspecified(u.hostname)) {
+    return 'That address is reserved for the computer itself (cloud metadata, link-local). Use the receiver’s real address.';
+  }
   return null;
+}
+
+/**
+ * Link-local and unspecified addresses (169.254.x.x — where cloud metadata
+ * services live — fe80::, 0.0.0.0) are never a real webhook receiver, so a URL
+ * pointing there can only be a mistake or a probe. Private LAN ranges stay
+ * allowed: a self-hosted n8n on 192.168.x.x is a real setup, and a webhook a
+ * teammate adds is held until approved on this computer (teamTrust.ts).
+ * Security review B7.
+ */
+function isLinkLocalOrUnspecified(host: string): boolean {
+  const h = host.replace(/^\[|\]$/g, '').toLowerCase();
+  if (h === '0.0.0.0' || h === '::' || h === 'metadata.google.internal') return true;
+  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(h)) return true;
+  return /^fe[89ab][0-9a-f]?:/.test(h);
 }
 
 export function readWebhooks(store: Pick<Store, 'settings'>): WebhookConfig[] {
@@ -468,9 +486,16 @@ export async function deliver(hook: WebhookConfig, payload: WebhookPayload): Pro
       // The response body is never read, so don't ask the endpoint's CORS
       // policy for permission to read it. The extension has host permission to
       // make the request; opaque is enough to learn whether it was accepted.
-      redirect: 'follow',
+      // Not followed (security review B7): a 307/308 would re-send the contact
+      // data to wherever the endpoint points, including plain http or an
+      // internal host. The POST has already landed when a redirect comes back
+      // (Apps Script answers every POST with a 302), so it counts as delivered.
+      redirect: 'manual',
       signal: controller.signal,
     });
+    if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) {
+      return { at, ok: true, event: payload.event, ...(res.status ? { status: res.status } : {}) };
+    }
     return {
       at,
       ok: res.ok,

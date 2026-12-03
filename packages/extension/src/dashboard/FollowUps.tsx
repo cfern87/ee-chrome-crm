@@ -6,6 +6,7 @@
 // What it shows and what a bulk action sends are decided in ../followups.ts.
 // Edits leave as typed mutations through `onApply`.
 
+import { safeHref } from '../escape';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Conversation, Tag } from '../storage';
 import type { Mutation } from '../mutations';
@@ -690,7 +691,7 @@ export function FollowUps({
                 <ButtonLink
                   size="sm"
                   variant="secondary"
-                  href={openConv.chatUrl}
+                  href={safeHref(openConv.chatUrl)}
                   target={CHAT_WINDOW}
                   title="Open in one chat tab that each next contact reuses"
                 >

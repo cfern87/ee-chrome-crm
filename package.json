@@ -1,6 +1,6 @@
 {
   "name": "not-another-social-crm",
-  "version": "1.4.181",
+  "version": "1.4.182",
   "description": "Not Another Social CRM with tagging and dashboard",
   "private": true,
   "workspaces": [

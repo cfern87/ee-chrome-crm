@@ -7,6 +7,7 @@
 // places. Extracted when DashboardApp.tsx passed 5,500 lines and every one of
 // these was defined next to code that had nothing to do with it.
 
+import { safeHref } from '../escape';
 import React, { useEffect, useRef, useState } from 'react';
 import type { Store, Tag, TagGroup, SyncUsage } from '../storage';
 import { DRIVE_SYNC_ALARM } from '../storage';
@@ -94,6 +95,15 @@ export { bucketTagsByGroup, bucketTags, showsGroupLabels } from '../tagGrouping'
 
 export function tsStamp(): string {
   return new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+}
+
+/**
+ * Open the website sign-in. Always via the background, which records that a
+ * handoff is expected; the website's session is refused otherwise (security
+ * review A3). Never link to the sign-in page directly.
+ */
+export function startWebSignIn(): Promise<unknown> {
+  return sendBg({ type: 'ACCOUNT_SIGN_IN_WEB' });
 }
 
 // Promise wrapper around the background message channel (campaign control).
@@ -439,7 +449,7 @@ export function ProfileUrlEditor({ value, onSave, compact }: { value?: string; o
   return (
     <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center', minWidth: 0, maxWidth: '100%' }}>
       {value ? (
-        <a href={value} target="_blank" rel="noreferrer" style={{ color: color.accent.base, wordBreak: 'break-all', fontSize: fs }}>{value}</a>
+        <a href={safeHref(value)} target="_blank" rel="noreferrer" style={{ color: color.accent.base, wordBreak: 'break-all', fontSize: fs }}>{value}</a>
       ) : (
         <span style={{ color: color.text.muted, fontStyle: 'italic', fontSize: fs }}>No profile URL</span>
       )}

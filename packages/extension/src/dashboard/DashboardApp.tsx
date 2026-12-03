@@ -1,7 +1,7 @@
 import { isInScope, contactsInScope } from '../archiveScope';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Store, Conversation, Tag, TagGroup, CustomFieldDef, CustomFieldType, loadStore, peekStore, saveStore, SaveResult, EMPTY_STORE, getSyncUsage, SyncUsage, forcePullFromSync, forcePushToSync, isDriveEnabled, setDriveEnabled, removeTagsFrom, lastTaggedAt, getDriveSyncInfo, DriveSyncInfo, DRIVE_SYNC_ALARM, DRIVE_SYNC_PERIOD_MINUTES, isStoreChangeKey, isCrmSyncKey, touchDef, tagGroupMode, TagGroupMode } from '../storage';
-import { getEntitlement, PLATFORM_URL, FREE_CONTACT_LIMIT, isSignedIn, SESSION_KEY, EXTENSION_AUTH_PATH, type Entitlement } from '../license';
+import { getEntitlement, FREE_CONTACT_LIMIT, isSignedIn, SESSION_KEY, type Entitlement } from '../license';
 
 import {
   QueryGroup, SavedSearch, ArchiveScope, QueryContext, SortBy, SORT_LABELS, sortContacts,
@@ -64,7 +64,7 @@ import {
 } from './Campaigns';
 import { UpcomingPanel, useUpcoming, upcomingCount } from './UpcomingPanel';
 import {
-  MachineView, sendBg, ensureSignedIn, downloadText, tsStamp, formatRelativeTime, previewTags, SubNav, ReadStateChip, readPace,
+  MachineView, sendBg, startWebSignIn, ensureSignedIn, downloadText, tsStamp, formatRelativeTime, previewTags, SubNav, ReadStateChip, readPace,
   formatDateTime,
 } from './shared';
 import { SettingsPanel, type SettingsFocus, type SettingsView } from './SettingsPanel';
@@ -3140,9 +3140,9 @@ function SignInGate({ onRecheck }: { onRecheck: () => void }) {
           Pro adds unlimited contacts and Google Drive sync.
         </p>
         <a
-          href={`${PLATFORM_URL}${EXTENSION_AUTH_PATH}`}
-          target="_blank"
-          rel="noopener noreferrer"
+          href="#"
+          // Through the background, so it knows a website sign-in is expected (security review A3).
+          onClick={(e) => { e.preventDefault(); void startWebSignIn(); }}
           style={{ display: 'inline-block', background: color.accent.base, color: color.surface.raised, textDecoration: 'none', padding: '11px 22px', borderRadius: 8, fontWeight: 600, fontSize: 14 }}
         >
           Sign in or create an account
