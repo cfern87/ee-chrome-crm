@@ -531,6 +531,12 @@
   outline: none;
 }
 .fb-crm-task-date:focus { border-color: #065fd4; }
+/* Facebook's dark mode sets color-scheme: dark, which draws the calendar icon in
+   white on these white boxes. */
+.fb-crm-task-date,
+input[type="date"].fb-crm-field-input { color-scheme: light; }
+.fb-crm-task-date:user-invalid,
+input[type="date"].fb-crm-field-input:user-invalid { border-color: #d93025; }
 
 /* ---- Tag sections ("Tags on this conversation", "Add existing tag") ---- */
 

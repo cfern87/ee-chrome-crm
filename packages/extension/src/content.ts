@@ -12,6 +12,7 @@
 //   "current" conversation for the panel when the URL-based detection fails.
 
 import { readCollapsedSections, type PanelSection } from './panelSections';
+import { isUsableDate, wireDateInput } from './panelDateInput';
 import {
   isCrmSyncKey,
   isStoreChangeKey,
@@ -2450,18 +2451,22 @@ function renderSavedElsewhere(name: string, to: SavedTo, strip: string, saveHere
   panelEl.querySelector('#fb-crm-save-here')?.addEventListener('click', () => void panelAction(saveHere));
 }
 
-// While the follow-up calendar is open, a redraw (a message arriving is a
-// store write, and every write redraws) would replace the date field under it
-// and leave the calendar frozen. Redraws wait until it closes. The browser
-// says nothing when the calendar is dismissed by clicking away, so the hold
-// also ends on any click in the page (capture phase, so the clicked control's
-// own handler still runs before the deferred redraw) and after a minute.
+// While a date field is in use, a redraw (a message arriving is a store write,
+// and every write redraws) would replace it mid-entry, or under its open
+// calendar. Redraws wait until it is done with. The browser says nothing when
+// the calendar is dismissed by clicking away, so the hold also ends on any click
+// in the page (capture phase, so the clicked control's own handler still runs
+// before the deferred redraw) and after a minute without input.
 let datePickerOpenedAt = 0;
 let renderDeferred = false;
 const DATE_PICKER_HOLD_MS = 60_000;
 
 function datePickerHolding(): boolean {
   return datePickerOpenedAt > 0 && Date.now() - datePickerOpenedAt < DATE_PICKER_HOLD_MS;
+}
+
+function holdForDate(): void {
+  datePickerOpenedAt = Date.now();
 }
 
 function closeDatePicker(): void {
@@ -3301,7 +3306,8 @@ function fieldRowHtml(def: CustomFieldDef): string {
   }
 
   const inputType = def.type === 'number' ? 'number' : 'date';
-  return `<div class="fb-crm-field-row">${label}<input type="${inputType}" ${attrs} /></div>`;
+  const range = def.type === 'date' ? ' min="1900-01-01" max="2200-12-31"' : '';
+  return `<div class="fb-crm-field-row">${label}<input type="${inputType}" ${attrs}${range} /></div>`;
 }
 
 // Fit a text field's height to its content, up to the CSS max-height (past
@@ -3313,8 +3319,9 @@ function autoGrowField(el: HTMLTextAreaElement): void {
 
 // Fill in the Details inputs and commit edits. Free text and numbers commit on
 // blur or Enter (so we don't write — and sync — on every keystroke); dropdowns
-// and dates commit as soon as they change, since there's nothing to finish
-// typing. In a text field Shift+Enter adds a new line.
+// commit as soon as they change, since there's nothing to finish typing. Dates
+// are typed or picked (see panelDateInput). In a text field Shift+Enter adds a
+// new line.
 //
 // A panel re-render replaces these elements, and Chrome fires `blur` on a
 // focused element when it is removed. That blur is not the user leaving the
@@ -3347,8 +3354,17 @@ function wirePanelFields(threadId: string, conv: Conversation, defs: CustomField
       });
     };
 
-    if (def.type === 'select' || def.type === 'date') {
+    if (def.type === 'select') {
       el.addEventListener('change', commit);
+      continue;
+    }
+    if (def.type === 'date') {
+      const dateInput = el as HTMLInputElement;
+      wireDateInput(dateInput, {
+        hold: holdForDate,
+        release: closeDatePicker,
+        commit: () => { if (isUsableDate(dateInput)) commit(); },
+      });
       continue;
     }
     const textEl = el as HTMLInputElement | HTMLTextAreaElement;
@@ -3418,39 +3434,26 @@ function wirePanelTasks(conv: Conversation) {
   titleEl.addEventListener('focus', () => { taskTitleFocused = true; });
   titleEl.addEventListener('blur', () => { taskTitleFocused = false; });
   titleEl.addEventListener('keydown', e => { if (e.key === 'Enter') addEl.click(); });
-  // Calendar only: typed digits in the year segment run on to six places
-  // ("20266") and produce dates nobody meant. Every key but Tab/Escape is
-  // swallowed, and the calendar opens on click or focus instead.
-  const openCalendar = () => {
-    if (!dateEl) return;
-    try {
-      dateEl.showPicker();
-      datePickerOpenedAt = Date.now();
-    } catch { /* needs a user gesture */ }
-  };
   dueEl.addEventListener('change', () => {
     taskDraft.due = dueEl.value;
-    // Only the date field's visibility changes — no redraw, so the calendar
-    // opens on the element that stays in the page.
+    // Only the date field's visibility changes — no redraw, so the field the
+    // focus moves to is the one that stays in the page.
     if (!dateEl) return;
     const custom = taskDraft.due === PANEL_DUE_CUSTOM;
     dateEl.style.display = custom ? '' : 'none';
-    if (custom && !taskDraft.date) openCalendar();
-    else if (!custom) closeDatePicker();
+    // Focused rather than popping the calendar, which would take the keyboard
+    // away from the field. The calendar is on the field's icon.
+    if (custom) dateEl.focus();
+    else closeDatePicker();
   });
   if (dateEl) {
-    dateEl.addEventListener('keydown', e => {
-      if (e.key === 'Tab' || e.key === 'Escape') { closeDatePicker(); return; }
-      e.preventDefault();
-      if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') openCalendar();
-    });
-    dateEl.addEventListener('paste', e => e.preventDefault());
-    dateEl.addEventListener('click', openCalendar);
-    dateEl.addEventListener('change', () => {
-      // Backstop for a value that got in anyway: outside min..max means a bad year.
-      if (dateEl.value && (dateEl.value < dateEl.min || dateEl.value > dateEl.max)) dateEl.value = '';
-      taskDraft.date = dateEl.value;
-      closeDatePicker();
+    const keepDraft = () => { taskDraft.date = isUsableDate(dateEl) ? dateEl.value : ''; };
+    dateEl.addEventListener('input', keepDraft);
+    wireDateInput(dateEl, {
+      hold: holdForDate,
+      release: closeDatePicker,
+      commit: keepDraft,
+      enter: () => addEl.click(),
     });
   }
 
@@ -3459,9 +3462,10 @@ function wirePanelTasks(conv: Conversation) {
     if (!title) { titleEl.focus(); return; }
     const now = Date.now();
     const custom = dueEl.value === PANEL_DUE_CUSTOM;
-    if (custom && !(dateEl?.value || taskDraft.date)) { dateEl?.focus(); return; }
+    // Half typed, or a year outside min..max: stay on the field.
+    if (custom && !(dateEl?.value && isUsableDate(dateEl))) { dateEl?.focus(); return; }
     const due = custom
-      ? (({ dueAt, allDay }) => (dueAt === null ? undefined : { dueAt, allDay }))(inputsToDue(dateEl?.value || taskDraft.date, ''))
+      ? (({ dueAt, allDay }) => (dueAt === null ? undefined : { dueAt, allDay }))(inputsToDue(dateEl!.value, ''))
       : dueEl.value === ''
         ? undefined
         : dueFromOffset(Number(dueEl.value), undefined, now);
