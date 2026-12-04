@@ -990,35 +990,26 @@ interface PresetBarProps {
   onUpdateActive: () => void;
   /** The list's sort, which saving and updating store with the search. */
   sort?: SortSetting;
-  onRename: (id: string, name: string) => void;
-  /** Set the search's note ('' clears it). Without it the description can't be edited. */
-  onDescribe?: (id: string, description: string) => void;
-  onTogglePin: (id: string) => void;
-  /** Show or hide this query as a count tile on the Dashboard. */
-  onToggleDashboard: (id: string) => void;
-  /** Duplicate this preset as a starting point for a variation. */
-  onCopy: (id: string) => void;
-  onDelete: (id: string) => void;
-  onReorder: (id: string, delta: number) => void;
-  /** Names of the Dashboard ratio tiles that would break if this search were deleted. */
-  usedByTiles?: (id: string) => string[];
+  /** Open the Saved searches library. Without it there is no Manage button. */
+  onManage?: () => void;
 }
 
+/**
+ * The saved-search bar at the top of Advanced search: USING a search — pick
+ * one, update it with the current query, save the query as a new one.
+ *
+ * Organising searches (order, sections, quick bar, Dashboard, rename, copy,
+ * delete) used to be a list here behind "Manage"; it is the Saved searches
+ * library now (SavedSearchLibrary.tsx), which "Manage saved searches" opens.
+ */
 function PresetBar({
-  savedSearches, activeId, dirty, ctx,
-  onApply, onSaveNew, onUpdateActive, onRename, onDescribe, onTogglePin, onToggleDashboard, onCopy, onDelete, onReorder,
-  usedByTiles, sort,
+  savedSearches, activeId, dirty, ctx, onApply, onSaveNew, onUpdateActive, sort, onManage,
 }: PresetBarProps) {
   const [naming, setNaming] = useState(false);
   const [draftName, setDraftName] = useState('');
   const [draftDescription, setDraftDescription] = useState('');
-  const [describeDraft, setDescribeDraft] = useState('');
-  const [managing, setManaging] = useState(false);
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = useState('');
-  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
 
-  const presets = sortSavedSearches(savedSearches);
+  const count = Object.keys(savedSearches).length;
   const active = activeId ? savedSearches[activeId] : undefined;
 
   const submitNew = () => {
@@ -1029,24 +1020,14 @@ function PresetBar({
     setDraftDescription('');
     setNaming(false);
   };
-  // Rename and describe are one edit row: both say what the search is.
-  const commitEdit = (p: SavedSearch) => {
-    const name = renameDraft.trim();
-    if (!name) return;
-    if (name !== p.name) onRename(p.id, name);
-    const description = describeDraft.trim();
-    if (onDescribe && description !== (p.description || '')) onDescribe(p.id, description);
-    setRenamingId(null);
-  };
 
   return (
     <div style={{ marginBottom: 10 }}>
       {/* One line however many searches there are: the list lives in the
-          dropdown (and in Manage), not in a row of chips that wrapped onto
-          several lines and pushed the conditions down. */}
+          dropdown and in the Saved searches library. */}
       <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
         <span style={{ fontSize: 11, fontWeight: 700, color: color.text.secondary }}>Saved search</span>
-        {presets.length === 0 ? (
+        {count === 0 ? (
           <span style={{ fontSize: 11, color: color.text.muted }}>none yet — build a query and save it</span>
         ) : (
           <SavedSearchPicker
@@ -1069,12 +1050,12 @@ function PresetBar({
               Update “{active.name}”
             </button>
           )}
-          <button type="button" onClick={() => { setNaming(!naming); setManaging(false); }} style={addBtn}>
-            {naming ? 'Cancel' : '+ Save current'}
+          <button type="button" onClick={() => setNaming(!naming)} style={addBtn}>
+            {naming ? 'Cancel' : active ? '+ Save as new' : '+ Save current'}
           </button>
-          {presets.length > 0 && (
-            <button type="button" onClick={() => { setManaging(!managing); setNaming(false); }} style={addBtn}>
-              {managing ? 'Done' : 'Manage'}
+          {onManage && count > 0 && (
+            <button type="button" onClick={onManage} style={addBtn} title="Order, group, pin, rename or delete saved searches">
+              Manage saved searches
             </button>
           )}
         </div>
@@ -1113,119 +1094,6 @@ function PresetBar({
           </button>
         </div>
       )}
-
-      {managing && (
-        <div style={{ marginTop: 8, border: `1px solid ${color.border.subtle}`, borderRadius: 6, background: color.surface.sunken, padding: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
-          {/* Always this order, whatever the lists are sorted by: it is the one
-              the arrows here set. */}
-          {presets.length > 1 && (
-            <span style={{ fontSize: 11, color: color.text.muted }}>
-              The arrows set the order saved searches are listed in when sorted “Manual”.
-            </span>
-          )}
-          {presets.map((p, i) => (
-            <div key={p.id} style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-              {renamingId === p.id ? (
-                <>
-                  <input
-                    autoFocus
-                    value={renameDraft}
-                    onChange={(e) => setRenameDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') commitEdit(p);
-                      if (e.key === 'Escape') setRenamingId(null);
-                    }}
-                    aria-label="Name"
-                    style={{ ...control, flex: 1, minWidth: 140 }}
-                  />
-                  {onDescribe && (
-                    <input
-                      value={describeDraft}
-                      onChange={(e) => setDescribeDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') commitEdit(p);
-                        if (e.key === 'Escape') setRenamingId(null);
-                      }}
-                      placeholder="Description (optional)"
-                      aria-label="Description"
-                      style={{ ...control, flex: 2, minWidth: 180 }}
-                    />
-                  )}
-                  <button type="button"
-                    onClick={() => commitEdit(p)}
-                    style={addBtn}
-                  >
-                    Save
-                  </button>
-                  <button type="button" onClick={() => setRenamingId(null)} style={iconBtn}>×</button>
-                </>
-              ) : (
-                <>
-                  <span style={{ fontSize: 12, fontWeight: 600, color: color.text.primary, minWidth: 110 }}>{p.name}</span>
-                  <span
-                    title={searchTooltip(p, ctx)}
-                    style={{ fontSize: 11, color: color.text.muted, flex: 1, minWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                  >
-                    {p.description
-                      ? <><span style={{ color: color.text.secondary }}>{p.description}</span> · {describeQuery(p.query, ctx)}</>
-                      : describeQuery(p.query, ctx)}
-                  </span>
-                  {p.sortBy && (
-                    <span style={{ fontSize: 11, color: color.text.muted }}>Sort: {describeSort(p.sortBy, p.sortDir)}</span>
-                  )}
-                  <button type="button" onClick={() => onReorder(p.id, -1)} disabled={i === 0} title="Move up" style={{ ...iconBtn, opacity: i === 0 ? 0.4 : 1 }}>↑</button>
-                  <button type="button" onClick={() => onReorder(p.id, 1)} disabled={i === presets.length - 1} title="Move down" style={{ ...iconBtn, opacity: i === presets.length - 1 ? 0.4 : 1 }}>↓</button>
-                  <button type="button"
-                    onClick={() => onTogglePin(p.id)}
-                    title={p.pinned ? 'Unpin from the quick bar' : 'Pin to the quick bar'}
-                    style={{ ...iconBtn, color: p.pinned ? color.warning.base : color.text.muted }}
-                  >
-                    {p.pinned ? '★' : '☆'}
-                  </button>
-                  {/* A preset and a Dashboard tile are the same record asked in
-                      two moods — "show me" and "how many" — so a query built
-                      here can be counted without being rebuilt there. */}
-                  <button type="button"
-                    onClick={() => onToggleDashboard(p.id)}
-                    title={p.onDashboard ? 'Remove this count tile from the Dashboard' : 'Show a live count of this query on the Dashboard'}
-                    style={{ ...iconBtn, color: p.onDashboard ? color.accent.base : color.text.muted, fontWeight: p.onDashboard ? 700 : 600 }}
-                  >
-                    {p.onDashboard ? '▦ On dashboard' : '▦ Dashboard'}
-                  </button>
-                  <button type="button"
-                    onClick={() => { setRenamingId(p.id); setRenameDraft(p.name); setDescribeDraft(p.description || ''); }}
-                    title={onDescribe ? 'Rename or describe this search' : 'Rename this search'}
-                    style={iconBtn}
-                  >
-                    {onDescribe ? 'Edit' : 'Rename'}
-                  </button>
-                  <button type="button"
-                    onClick={() => onCopy(p.id)}
-                    title="Make a copy of this search to change without touching the original"
-                    style={iconBtn}
-                  >
-                    Copy
-                  </button>
-                  {confirmDelete === p.id ? (
-                    <>
-                      <button type="button"
-                        onClick={() => { onDelete(p.id); setConfirmDelete(null); }}
-                        style={{ ...iconBtn, background: color.danger.base, color: color.surface.raised, border: `1px solid ${color.danger.base}`, fontWeight: 700 }}
-                      >
-                        Delete?
-                      </button>
-                      <button type="button" onClick={() => setConfirmDelete(null)} style={iconBtn}>No</button>
-                      <DeleteTileWarning names={usedByTiles?.(p.id) ?? []} />
-                    </>
-                  ) : (
-                    <button type="button" onClick={() => setConfirmDelete(p.id)} style={{ ...iconBtn, color: color.danger.base }}>Delete</button>
-                  )}
-                </>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
     </div>
   );
 }
@@ -1256,26 +1124,6 @@ function SortRow({ sort }: { sort: SortSetting }) {
   );
 }
 
-/**
- * Shown next to "Delete?" when Dashboard ratio tiles use the search: the
- * tile would otherwise only say so after the fact, by showing "—".
- */
-function DeleteTileWarning({ names }: { names: string[] }) {
-  if (names.length === 0) return null;
-  const quoted = names.map((n) => `“${n || 'Untitled tile'}”`);
-  const list = quoted.length <= 2 ? quoted.join(' and ') : `${quoted.slice(0, 2).join(', ')} and ${quoted.length - 2} more`;
-  return (
-    <span
-      role="alert"
-      data-delete-warning
-      style={{ flexBasis: '100%', fontSize: 11, lineHeight: 1.4, color: color.danger.base, fontWeight: 600 }}
-    >
-      ⚠ Used by the Dashboard ratio tile{names.length !== 1 ? 's' : ''} {list}. {names.length !== 1 ? 'They' : 'It'} will show “—”
-      until you pick another search in {names.length !== 1 ? 'their' : 'its'} formula.
-    </span>
-  );
-}
-
 /** Hover text for a saved search: its description (when it has one), what it matches, and its sort. */
 function searchTooltip(p: SavedSearch, ctx: QueryContext): string {
   const sorted = p.sortBy ? `\nSorted by ${describeSort(p.sortBy, p.sortDir)}` : '';
@@ -1291,12 +1139,17 @@ function searchTooltip(p: SavedSearch, ctx: QueryContext): string {
  *
  * Choosing the blank row clears the active search when `onClear` is given.
  */
-export function SavedSearchPicker({ savedSearches, activeId, dirty, onApply, onClear, ctx, style, label = 'Saved search' }: {
+/** The picker option that opens the Saved searches library instead of picking. */
+const MANAGE_VALUE = 'crm-manage-searches';
+
+export function SavedSearchPicker({ savedSearches, activeId, dirty, onApply, onClear, onManage, ctx, style, label = 'Saved search' }: {
   savedSearches: Record<string, SavedSearch>;
   activeId: string | null;
   dirty?: boolean;
   onApply: (preset: SavedSearch) => void;
   onClear?: () => void;
+  /** Adds "Manage saved searches…" at the foot of the list. */
+  onManage?: () => void;
   ctx: QueryContext;
   style?: React.CSSProperties;
   label?: string;
@@ -1313,6 +1166,11 @@ export function SavedSearchPicker({ savedSearches, activeId, dirty, onApply, onC
       title={active ? searchTooltip(active, ctx) : count ? 'Apply a saved search' : 'No saved searches yet — build a query in Advanced search and save it'}
       disabled={count === 0}
       onChange={(e) => {
+        if (e.target.value === MANAGE_VALUE) {
+          e.target.value = value; // opening the library isn't picking
+          onManage?.();
+          return;
+        }
         const next = e.target.value ? savedSearches[e.target.value] : undefined;
         if (next) onApply(next);
         else onClear?.();
@@ -1333,6 +1191,7 @@ export function SavedSearchPicker({ savedSearches, activeId, dirty, onApply, onC
           {count === 0 ? 'No saved searches yet' : active && onClear ? '— No saved search —' : `Choose a saved search (${count})…`}
         </option>
       )}
+      after={onManage && count > 0 ? <option value={MANAGE_VALUE}>Manage saved searches…</option> : undefined}
       optionTitle={(p) => searchTooltip(p, ctx)}
       optionLabel={(p) => `${p.pinned ? '★ ' : ''}${p.name}${p.id === activeId && dirty ? ' (edited)' : ''}`}
     />
@@ -1390,23 +1249,15 @@ export interface AdvancedSearchProps {
   onApplyPreset: (preset: SavedSearch) => void;
   onSaveNewPreset: (name: string, description?: string) => void;
   onUpdateActivePreset: () => void;
-  onRenamePreset: (id: string, name: string) => void;
-  onDescribePreset?: (id: string, description: string) => void;
-  onTogglePinPreset: (id: string) => void;
-  onToggleDashboardPreset: (id: string) => void;
-  onCopyPreset: (id: string) => void;
-  onDeletePreset: (id: string) => void;
-  onReorderPreset: (id: string, delta: number) => void;
-  /** Names of the Dashboard ratio tiles that would break if this search were deleted. */
-  usedByTiles?: (id: string) => string[];
+  /** Open the Saved searches library, where searches are organised. */
+  onManagePresets?: () => void;
   /**
    * Hide the saved-preset bar, leaving just the query editor.
    *
    * For callers that own the saving themselves — the Dashboard's tile editor,
    * which has its own Save button. Showing both would put two save controls
    * with different meanings on one screen ("save this as a preset" vs "save
-   * this as a tile"), and the manage/pin/reorder controls next to them would
-   * be editing a list that screen doesn't show.
+   * this as a tile").
    */
   hidePresetBar?: boolean;
   /** The list's sort, shown with the saved-search bar. */
@@ -1448,14 +1299,7 @@ export default function AdvancedSearch(props: AdvancedSearchProps) {
           onApply={props.onApplyPreset}
           onSaveNew={props.onSaveNewPreset}
           onUpdateActive={props.onUpdateActivePreset}
-          onRename={props.onRenamePreset}
-          onDescribe={props.onDescribePreset}
-          onTogglePin={props.onTogglePinPreset}
-          onToggleDashboard={props.onToggleDashboardPreset}
-          onCopy={props.onCopyPreset}
-          onDelete={props.onDeletePreset}
-          onReorder={props.onReorderPreset}
-          usedByTiles={props.usedByTiles}
+          onManage={props.onManagePresets}
           sort={props.sort}
         />
         </div>

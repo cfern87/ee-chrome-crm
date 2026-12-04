@@ -8,6 +8,13 @@ import {
   emptyQuery, isQueryEmpty, filterByQuery, normalizeQuery, newSavedSearch, copySavedSearch, groupAsSavedSearch, sortSavedSearches, applyPresetOrder, describeQuery,
 } from '../search';
 import AdvancedSearch, { PinnedSearchChips, SavedSearchPicker } from './SearchBuilder';
+import { SavedSearchLibrary } from './SavedSearchLibrary';
+import { SearchSectionsContext } from './SavedSearchSelect';
+import {
+  readSearchSections, addSearchSection, renameSearchSection, moveSearchSection, deleteSearchSection,
+  orderBySections, sectionOf,
+} from '../searchSections';
+import { searchUsage, type SearchUsage } from '../searchUsage';
 import {
   Campaign, CampaignRecipient, RecipientStatus, summarize, renderTemplate, DEFAULTS,
   FailedSend, collectUnseenFailures, failureKey,
@@ -44,7 +51,7 @@ import { elevation, layer } from '../ui/tokens';
 import { ICON_DASHBOARD, ICON_CONTACTS, ICON_TASKS, ICON_CAMPAIGNS, ICON_AUTOMATIONS, ICON_TAGS, ICON_SETTINGS } from '../ui/icons';
 import { AutomationsPanel } from './AutomationsPanel';
 import { MessageTemplatesPanel } from './MessageTemplates';
-import { readActions, readActionButtons } from '../automations';
+import { readActions, readActionButtons, readAutomations } from '../automations';
 import { BlockedActionsNote, blockedButton } from './ContactExtras';
 import { newTask, nextDueAt, countOpenTasks } from '../tasks';
 import type { TaskHandlers } from './TasksPanel';
@@ -407,6 +414,9 @@ export default function DashboardApp() {
   // as it was applied, so edits since then can be offered as an update.
   const [query, setQuery] = useState<QueryGroup>(emptyQuery);
   const [showBuilder, setShowBuilder] = useState(false);
+  // The Saved searches library: a sheet over Contacts, like Advanced search,
+  // and never open at the same time as it.
+  const [showLibrary, setShowLibrary] = useState(false);
   const [activePresetId, setActivePresetId] = useState<string | null>(null);
   const [presetBaseline, setPresetBaseline] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<SortBy>('recent');
@@ -1648,7 +1658,7 @@ export default function DashboardApp() {
     setActivePresetId(preset.id);
     setOnlyContacts(null);
     setPresetBaseline(viewSignature(q, nextSort, nextDir, nextScope));
-    if (openBuilder) setShowBuilder(true);
+    if (openBuilder) { setShowBuilder(true); setShowLibrary(false); }
     // Switching presets always starts with nothing selected — even when the
     // new preset has the same filter and only sorts differently, which the
     // selectionResetKey effect deliberately lets through.
@@ -1672,7 +1682,9 @@ export default function DashboardApp() {
   });
 
   const saveNewPreset = async (name: string, description?: string) => {
-    const order = Object.keys(store.savedSearches).length;
+    // After the last one. Orders can be fractions (see applyPresetOrder), so
+    // the count of searches is not a free slot.
+    const order = Object.values(store.savedSearches).reduce((m, s) => Math.max(m, Math.floor(s.order) + 1), 0);
     const base = newSavedSearch(name, query, order);
     const preset = withViewSettings(description ? { ...base, description } : base);
     await updateStore({ ...store, savedSearches: { ...store.savedSearches, [preset.id]: preset } });
@@ -1841,11 +1853,11 @@ export default function DashboardApp() {
     return preset.name;
   };
 
-  const copyPreset = async (id: string) => {
+  const copyPreset = async (id: string, { apply = true }: { apply?: boolean } = {}) => {
     const result = copySavedSearch(store.savedSearches, id);
     if (!result) return;
     await updateStore({ ...store, savedSearches: result.searches });
-    applyPreset(result.searches[result.id]);
+    if (apply) applyPreset(result.searches[result.id]);
   };
 
   const deletePreset = async (id: string) => {
@@ -1879,17 +1891,41 @@ export default function DashboardApp() {
   //   * the order the user asked for is remembered until it is written, and
   //     re-applied on top of any store that arrives in the meantime (refresh);
   //   * the write itself is debounced, so a burst costs one write.
-  const reorderPreset = (id: string, delta: number) => {
+  const movePreset = (id: string, beforeId: string | null, sectionId: string | null) => {
     const current = storeRef.current;
-    const ordered = sortSavedSearches(current.savedSearches);
-    const from = ordered.findIndex((p) => p.id === id);
-    const to = from + delta;
-    if (from < 0 || to < 0 || to >= ordered.length) return;
-    const [moved] = ordered.splice(from, 1);
-    ordered.splice(to, 0, moved);
-    const wanted = ordered.map((p) => p.id);
+    const moving = current.savedSearches[id];
+    if (!moving) return;
+    const sections = readSearchSections(current.settings);
+    // Planned on the order the user SEES — section by section — so a drop
+    // lands exactly where the line was drawn.
+    const list = orderBySections(current.savedSearches, sections).filter((p) => p.id !== id);
+    let at = beforeId ? list.findIndex((p) => p.id === beforeId) : -1;
+    if (at < 0) {
+      // End of the target section (or of the whole list when it is empty).
+      let last = -1;
+      list.forEach((p, i) => { if (sectionOf(p, sections) === sectionId) last = i; });
+      at = last >= 0 ? last + 1 : list.length;
+    }
+    list.splice(at, 0, moving);
+    const wanted = list.map((p) => p.id);
+    let savedSearches = applyPresetOrder(current.savedSearches, wanted);
+    const changesSection = sectionOf(moving, sections) !== sectionId;
+    if (changesSection) {
+      const { section: _old, ...rest } = savedSearches[id];
+      savedSearches = { ...savedSearches, [id]: { ...rest, ...(sectionId ? { section: sectionId } : {}), updatedAt: Date.now() } };
+    }
+    const next = { ...current, savedSearches };
 
-    const next = { ...current, savedSearches: applyPresetOrder(current.savedSearches, wanted) };
+    if (changesSection) {
+      // A move into another section is one deliberate drop, and the section
+      // is a field the pending-order replay doesn't carry, so write it now —
+      // with any reorder still in the debounce, which storeRef already holds.
+      if (presetOrderTimerRef.current !== null) window.clearTimeout(presetOrderTimerRef.current);
+      presetOrderTimerRef.current = null;
+      pendingPresetOrderRef.current = null;
+      void updateStore(next);
+      return;
+    }
     // Optimistic: the list has to keep up with the cursor. Invalidating the
     // read tickets is what stops a load already in flight from undoing it —
     // the same guard updateStore applies to every other edit.
@@ -1901,6 +1937,57 @@ export default function DashboardApp() {
     if (presetOrderTimerRef.current !== null) window.clearTimeout(presetOrderTimerRef.current);
     presetOrderTimerRef.current = window.setTimeout(flushPresetOrder, PRESET_ORDER_WRITE_MS);
   };
+
+  // Sections of the Saved searches library (searchSections.ts). Each edit is a
+  // settings write, built from storeRef so quick successive edits stack.
+  const searchSections = useMemo(() => readSearchSections(store.settings), [store.settings]);
+  const editSections = (fn: (settings: Store['settings']) => Store['settings']) => {
+    const current = storeRef.current;
+    void updateStore({ ...current, settings: fn(current.settings) });
+  };
+  const addSection = (name: string): string => {
+    const current = storeRef.current;
+    const { settings, id } = addSearchSection(current.settings, name);
+    void updateStore({ ...current, settings });
+    return id;
+  };
+  // Several renames in one write: dropping the "8.5 " numbers from names.
+  const renameManyPresets = (names: Record<string, string>) => {
+    const current = storeRef.current;
+    const now = Date.now();
+    const savedSearches = { ...current.savedSearches };
+    for (const [id, name] of Object.entries(names)) {
+      const s = savedSearches[id];
+      if (s && name.trim() && name !== s.name) savedSearches[id] = { ...s, name: name.trim(), updatedAt: now };
+    }
+    void updateStore({ ...current, savedSearches });
+  };
+
+  // What uses each search and how many it matches — only worked out while the
+  // library is open, since that is the only screen that shows them.
+  const searchUsageMap = useMemo(() => {
+    const map = new Map<string, SearchUsage[]>();
+    if (!showLibrary) return map;
+    const src = {
+      savedSearches: store.savedSearches,
+      automations: readAutomations(store),
+      ratioTiles,
+      campaigns,
+    };
+    for (const id of Object.keys(store.savedSearches)) map.set(id, searchUsage(id, src));
+    return map;
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- recomputed when the store, tiles or campaigns change
+  }, [showLibrary, store, ratioTiles, campaigns]);
+  const searchCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!showLibrary) return map;
+    const ctx = { ...queryCtx, now: Date.now() };
+    for (const s of Object.values(store.savedSearches)) {
+      map.set(s.id, filterByQuery(contactsInScope(conversations, s.archiveScope), normalizeQuery(s.query), ctx).length);
+    }
+    return map;
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- queryCtx is rebuilt from store each render
+  }, [showLibrary, store, conversations]);
 
   // --- Tags ---
   const tags = Object.values(store.tags);
@@ -2327,6 +2414,7 @@ export default function DashboardApp() {
   );
 
   return (
+    <SearchSectionsContext.Provider value={searchSections}>
     <AppShell<Route>
       nav={NAV}
       footerNav={FOOTER_NAV}
@@ -2469,7 +2557,7 @@ export default function DashboardApp() {
                   size="sm"
                   variant={showBuilder || !isQueryEmpty(query) ? 'primary' : 'secondary'}
                   aria-expanded={showBuilder}
-                  onClick={() => setShowBuilder(!showBuilder)}
+                  onClick={() => { setShowBuilder(!showBuilder); setShowLibrary(false); }}
                   style={{ flexShrink: 0 }}
                 >
                   Advanced search{!isQueryEmpty(query) && ' · on'}
@@ -2480,6 +2568,7 @@ export default function DashboardApp() {
                   dirty={presetDirty}
                   onApply={(p) => applyPreset(p, { openBuilder: false })}
                   onClear={clearPreset}
+                  onManage={() => { setShowLibrary(true); setShowBuilder(false); }}
                   ctx={queryCtx}
                   style={{ flex: 1 }}
                 />
@@ -2879,15 +2968,45 @@ export default function DashboardApp() {
                 sort={{ by: sortBy, dir: sortDir, onChange: (by, dir) => { setSortBy(by); setSortDir(dir); } }}
                 onSaveNewPreset={saveNewPreset}
                 onUpdateActivePreset={updateActivePreset}
-                onRenamePreset={(id, name) => patchPreset(id, { name })}
-                onDescribePreset={(id, description) => patchPreset(id, { description: description || undefined })}
-                onTogglePinPreset={(id) => patchPreset(id, { pinned: !store.savedSearches[id]?.pinned })}
-                onToggleDashboardPreset={(id) => patchPreset(id, { onDashboard: !store.savedSearches[id]?.onDashboard })}
-                onCopyPreset={(id) => void copyPreset(id)}
-                onDeletePreset={deletePreset}
-                usedByTiles={(id) => tilesUsingSearch(ratioTiles, id).map((t) => t.name)}
-                onReorderPreset={reorderPreset}
+                onManagePresets={() => { setShowBuilder(false); setShowLibrary(true); }}
                 onSaveGroupAsSearch={saveGroupAsSearch}
+              />
+            </div>
+          )}
+          {showLibrary && (
+            <div
+              role="dialog"
+              aria-label="Saved searches"
+              style={{
+                position: 'absolute', top: space.md, left: space.md, right: space.md, zIndex: layer.overlay,
+                maxWidth: 1080, maxHeight: `calc(100% - ${space.xxl}px)`, overflowY: 'auto',
+                background: color.surface.raised,
+                border: `1px solid ${color.border.subtle}`,
+                borderRadius: radius.md, boxShadow: elevation.lg, padding: space.lg,
+              }}
+            >
+              <SavedSearchLibrary
+                savedSearches={store.savedSearches}
+                sections={searchSections}
+                ctx={queryCtx}
+                activeId={activePresetId && store.savedSearches[activePresetId] ? activePresetId : null}
+                countFor={(s) => searchCounts.get(s.id) ?? 0}
+                usageFor={(id) => searchUsageMap.get(id) ?? []}
+                onOpen={(p) => { applyPreset(p, { openBuilder: false }); setShowLibrary(false); setPage(0); }}
+                onEditConditions={(p) => { setShowLibrary(false); applyPreset(p); }}
+                onRename={(id, name, description) => patchPreset(id, { name, description: description || undefined })}
+                onTogglePin={(id) => patchPreset(id, { pinned: !store.savedSearches[id]?.pinned })}
+                onToggleDashboard={(id) => patchPreset(id, { onDashboard: !store.savedSearches[id]?.onDashboard })}
+                onCopy={(id) => void copyPreset(id, { apply: false })}
+                onDelete={deletePreset}
+                onMove={movePreset}
+                onAddSection={addSection}
+                onRenameSection={(id, name) => editSections((st) => renameSearchSection(st, id, name))}
+                onMoveSection={(id, delta) => editSections((st) => moveSearchSection(st, id, delta))}
+                onDeleteSection={(id) => editSections((st) => deleteSearchSection(st, id))}
+                onRenameMany={renameManyPresets}
+                onNewSearch={() => { setShowLibrary(false); clearPreset(); setShowBuilder(true); }}
+                onClose={() => setShowLibrary(false)}
               />
             </div>
           )}
@@ -3115,6 +3234,7 @@ export default function DashboardApp() {
       </div>
       )}
     </AppShell>
+    </SearchSectionsContext.Provider>
   );
 }
 

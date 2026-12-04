@@ -88,6 +88,11 @@ export interface SavedSearch {
   onDashboard?: boolean;
   /** The tile's short name in the daily report (see dashboardTiles.ts). Not copied with the preset. */
   shortname?: string;
+  /**
+   * Id of the section it is listed under (see searchSections.ts). Absent, or
+   * an id no section has any more, means "not in a section".
+   */
+  section?: string;
   order: number;
   createdAt: number;
   updatedAt: number;
@@ -1336,6 +1341,7 @@ export function copySavedSearch(
     ...(source.sortBy ? { sortBy: source.sortBy } : {}),
     ...(source.sortDir ? { sortDir: source.sortDir } : {}),
     ...(source.archiveScope ? { archiveScope: source.archiveScope } : {}),
+    ...(source.section ? { section: source.section } : {}),
     createdAt: now,
     updatedAt: now,
   };
@@ -1406,26 +1412,88 @@ export function sortSavedSearches(searches: Record<string, SavedSearch>): SavedS
  * get a new `updatedAt`: re-stamping an unchanged record would make every
  * replay look like a fresh edit to the cross-machine merge, and two machines
  * replaying at each other is a write-back loop with no fixed point.
+ *
+ * And as few as possible change: the longest run of searches already in the
+ * wanted relative order keeps its numbers, and only the others get new ones,
+ * placed between their neighbours (fractions where needed). Dragging one
+ * search from 15th to 2nd rewrites that one search, not the 13 it passed —
+ * so two machines reordering different searches at once can't overwrite each
+ * other's move, since each record is merged on its own. Numbers are renumbered
+ * densely only when the gaps get too fine to split.
  */
 export function applyPresetOrder(
   searches: Record<string, SavedSearch>,
   orderedIds: string[],
   now = Date.now()
 ): Record<string, SavedSearch> {
-  const wanted = orderedIds.filter((id) => searches[id]);
+  const seen = new Set<string>();
+  const wanted = orderedIds.filter((id) => searches[id] && !seen.has(id) && (seen.add(id), true));
   const rest = sortSavedSearches(searches)
-    .filter((p) => !wanted.includes(p.id))
+    .filter((p) => !seen.has(p.id))
     .map((p) => p.id);
   const ids = [...wanted, ...rest];
+  const orders = minimalOrders(ids.map((id) => searches[id].order)) ?? ids.map((_, i) => i);
   const out: Record<string, SavedSearch> = {};
   let changed = false;
   ids.forEach((id, index) => {
     const p = searches[id];
-    if (p.order === index) { out[id] = p; return; }
-    out[id] = { ...p, order: index, updatedAt: now };
+    if (p.order === orders[index]) { out[id] = p; return; }
+    out[id] = { ...p, order: orders[index], updatedAt: now };
     changed = true;
   });
   return changed ? out : searches;
+}
+
+/** Smallest gap minimalOrders will split; finer than this and it gives up. */
+const MIN_ORDER_GAP = 1e-6;
+
+/**
+ * New `order` values for a list that should sort in its given sequence,
+ * keeping as many current values as possible: those on the longest strictly
+ * increasing run stay, the rest are spread between their kept neighbours.
+ * Null when a gap is too fine to split (the caller renumbers densely).
+ */
+export function minimalOrders(current: number[]): number[] | null {
+  const n = current.length;
+  // Longest strictly increasing subsequence, O(n log n), with back-links.
+  const tails: number[] = [];
+  const prev: number[] = new Array(n).fill(-1);
+  for (let i = 0; i < n; i++) {
+    const v = current[i];
+    if (!Number.isFinite(v)) continue;
+    let lo = 0, hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (current[tails[mid]] < v) lo = mid + 1; else hi = mid;
+    }
+    if (lo > 0) prev[i] = tails[lo - 1];
+    tails[lo] = i;
+  }
+  const keep = new Array<boolean>(n).fill(false);
+  for (let i = tails.length ? tails[tails.length - 1] : -1; i >= 0; i = prev[i]) keep[i] = true;
+
+  const out = current.slice();
+  let i = 0;
+  while (i < n) {
+    if (keep[i]) { i++; continue; }
+    let j = i;
+    while (j < n && !keep[j]) j++;
+    // Items i..j-1 go strictly between out[i-1] and current[j].
+    const count = j - i;
+    const lo = i > 0 ? out[i - 1] : undefined;
+    const hi = j < n ? current[j] : undefined;
+    for (let k = 0; k < count; k++) {
+      let v: number;
+      if (lo === undefined && hi === undefined) v = k;
+      else if (lo === undefined) v = hi! - (count - k);
+      else if (hi === undefined) v = lo + k + 1;
+      else v = lo + ((hi - lo) * (k + 1)) / (count + 1);
+      out[i + k] = v;
+    }
+    if (lo !== undefined && hi !== undefined && (hi - lo) / (count + 1) < MIN_ORDER_GAP) return null;
+    i = j;
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------

@@ -15,7 +15,7 @@ A powerful CRM system for managing Facebook Messenger conversations with advance
 - **Search every field**: Name, last message, email, Facebook profile URL / username, Messenger chat URL, tags, tag groups, tag count, source, archive state, and your own custom fields
 - **Tag dates**: Filter on when a tag was applied — *last tagged over 60 days ago*, *tagged "Hot lead" in the last week*
 - **Rich operators**: contains / is / starts with / regex for text, ranges for numbers, relative and absolute windows for dates, has-any / has-all / has-none / is-exactly for tags
-- **Saved search presets**: Name and save any query (with its sort order and archive scope), pin the ones you use daily to a one-click bar, and update them in place as your process changes
+- **Saved search presets**: Name and save any query (with its sort order and archive scope), pin the ones you use daily to a one-click bar, and update them in place as your process changes. Organise them in the Saved searches library ("Manage saved searches…" in the picker): drag to reorder, group them into sections, see how many each matches and what uses it
 
 ### 💬 Bulk Messaging (Automated)
 - **Template messages**: Compose once with `{{name}}` / `{{firstName}}` personalization

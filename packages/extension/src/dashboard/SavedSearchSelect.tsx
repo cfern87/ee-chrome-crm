@@ -1,15 +1,23 @@
 // The one way saved searches are listed for picking: in the user's own order
-// (the arrows under Contacts → Advanced search → Manage) or A–Z, chosen at the
-// foot of the dropdown itself — it only matters while the list is open. The
+// (set by dragging in the Saved searches library, grouped by its sections) or
+// A–Z, chosen at the foot of the dropdown itself — it only matters while the list is open. The
 // choice is shared: set it in one place and every other list follows, on this
 // computer and the user's others.
 //
 // It is a synced preference (ui/prefs.ts).
 
-import React, { useMemo } from 'react';
+import React, { createContext, useContext, useMemo } from 'react';
 import { color, radius } from '../ui/primitives';
 import { useSyncedPref } from '../ui/prefs';
-import { sortSavedSearches, type SavedSearch } from '../search';
+import { type SavedSearch } from '../search';
+import { groupBySection, orderBySections, type SearchSection } from '../searchSections';
+
+/**
+ * The saved-search sections, provided once at the top of the dashboard so
+ * every picker and list orders and groups searches the same way without each
+ * caller threading them through. Empty = no sections (a flat list).
+ */
+export const SearchSectionsContext = createContext<SearchSection[]>([]);
 
 export type SavedSearchSort = 'manual' | 'az';
 
@@ -18,9 +26,11 @@ export function useSavedSearchSort(): [SavedSearchSort, (next: SavedSearchSort) 
   return [sort === 'az' ? 'az' : 'manual', setSort];
 }
 
-export function orderSavedSearches(searches: Record<string, SavedSearch>, sort: SavedSearchSort): SavedSearch[] {
+export function orderSavedSearches(
+  searches: Record<string, SavedSearch>, sort: SavedSearchSort, sections: SearchSection[] = [],
+): SavedSearch[] {
   // Starting from the manual order also settles ties between equal names.
-  const manual = sortSavedSearches(searches);
+  const manual = orderBySections(searches, sections);
   if (sort === 'manual') return manual;
   return manual.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
 }
@@ -28,11 +38,12 @@ export function orderSavedSearches(searches: Record<string, SavedSearch>, sort: 
 /** The saved searches in the order currently chosen. */
 export function useOrderedSavedSearches(searches: Record<string, SavedSearch> | undefined): SavedSearch[] {
   const [sort] = useSavedSearchSort();
-  return useMemo(() => orderSavedSearches(searches || {}, sort), [searches, sort]);
+  const sections = useContext(SearchSectionsContext);
+  return useMemo(() => orderSavedSearches(searches || {}, sort, sections), [searches, sort, sections]);
 }
 
 const SORT_OPTIONS: { value: SavedSearchSort; label: string; title: string }[] = [
-  { value: 'manual', label: 'Manual', title: 'Your own order — set it with the arrows in Contacts → Advanced search → Manage' },
+  { value: 'manual', label: 'Manual', title: 'Your own order and sections — set them in Saved searches (drag to reorder)' },
   { value: 'az', label: 'A–Z', title: 'Alphabetical by name' },
 ];
 
@@ -96,7 +107,15 @@ export function SavedSearchSelect({
   savedSearches, before, after, optionLabel, optionTitle, onChange, ...select
 }: SavedSearchSelectProps) {
   const [sort, setSort] = useSavedSearchSort();
+  const sections = useContext(SearchSectionsContext);
   const searches = useOrderedSavedSearches(savedSearches);
+  const option = (s: SavedSearch) => (
+    <option key={s.id} value={s.id} title={optionTitle?.(s)}>
+      {optionLabel ? optionLabel(s) : s.name}
+    </option>
+  );
+  // In the manual order the sections show as option groups; A–Z is one list.
+  const groups = sort === 'manual' && sections.length > 0 ? groupBySection(searches, sections) : null;
   return (
     <select
       {...select}
@@ -112,11 +131,13 @@ export function SavedSearchSelect({
       }}
     >
       {before}
-      {searches.map((s) => (
-        <option key={s.id} value={s.id} title={optionTitle?.(s)}>
-          {optionLabel ? optionLabel(s) : s.name}
-        </option>
-      ))}
+      {groups
+        ? groups.filter((g) => g.searches.length > 0).map((g) => (
+          <optgroup key={g.section?.id ?? '-'} label={g.section?.name ?? 'Not in a section'}>
+            {g.searches.map(option)}
+          </optgroup>
+        ))
+        : searches.map(option)}
       {after}
       {searches.length > 1 && (
         <optgroup label="Sort this list">

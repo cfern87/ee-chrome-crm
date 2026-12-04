@@ -102,8 +102,7 @@ function Harness({ initial, canSave = true }: { initial: QueryGroup; canSave?: b
     <AdvancedSearch
       query={query} onQueryChange={setQuery} tags={tags} tagGroups={{}} fieldDefs={{}}
       savedSearches={{}} activePresetId={null} dirty={false} matchCount={0} totalCount={0}
-      onApplyPreset={noop} onSaveNewPreset={noop} onUpdateActivePreset={noop} onRenamePreset={noop}
-      onTogglePinPreset={noop} onToggleDashboardPreset={noop} onCopyPreset={noop} onDeletePreset={noop} onReorderPreset={noop}
+      onApplyPreset={noop} onSaveNewPreset={noop} onUpdateActivePreset={noop}
       onSaveGroupAsSearch={canSave ? (group, name) => { saves.push({ group, name }); return `${name} (2)`; } : undefined}
     />
   );

@@ -7,7 +7,6 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 import { DashboardPanel } from './DashboardPanel';
-import AdvancedSearch from './SearchBuilder';
 import { emptyQuery, newCondition, newGroup, type SavedSearch, type QueryContext, type QueryGroup, type ArchiveScope } from '../search';
 import type { Conversation } from '../storage';
 import type { RatioTile } from '../ratioTiles';
@@ -168,66 +167,7 @@ describe('ratio tile on the Dashboard', () => {
   });
 });
 
-describe('deleting a saved search a ratio tile uses', () => {
-  function mountBuilder(usedBy: Record<string, string[]>) {
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
-    const deleted: string[] = [];
-    act(() => {
-      root!.render(
-        <AdvancedSearch
-          query={emptyQuery()}
-          onQueryChange={() => {}}
-          tags={{}} tagGroups={{}} fieldDefs={{}}
-          savedSearches={searches}
-          activePresetId={null}
-          dirty={false}
-          matchCount={0}
-          totalCount={0}
-          onApplyPreset={() => {}}
-          onSaveNewPreset={() => {}}
-          onUpdateActivePreset={() => {}}
-          onRenamePreset={() => {}}
-          onTogglePinPreset={() => {}}
-          onToggleDashboardPreset={() => {}}
-          onCopyPreset={() => {}}
-          onDeletePreset={(id) => deleted.push(id)}
-          onReorderPreset={() => {}}
-          usedByTiles={(id) => usedBy[id] ?? []}
-        />,
-      );
-    });
-    return { el: container, deleted };
-  }
-
-  /** The Delete button on the Manage row for this search. */
-  const deleteFor = (el: Element, name: string) => {
-    const row = Array.from(el.querySelectorAll('span')).find((s) => s.textContent === name)!.parentElement!;
-    return { row, button: Array.from(row.querySelectorAll('button')).find((b) => b.textContent === 'Delete')! };
-  };
-
-  it('warns before the delete, naming the tiles', () => {
-    const { el, deleted } = mountBuilder({ msg: ['Reply rate', 'Booked rate'] });
-    click(buttonNamed(el, 'Manage'));
-    const { row, button } = deleteFor(el, 'Messaged');
-    click(button);
-    const warning = row.querySelector('[data-delete-warning]')!;
-    expect(warning.textContent).toContain('“Reply rate” and “Booked rate”');
-    expect(warning.textContent).toContain('will show “—”');
-    // Still a warning, not a block: the delete goes through on confirm.
-    click(buttonNamed(row, 'Delete?'));
-    expect(deleted).toEqual(['msg']);
-  });
-
-  it('says nothing extra for a search no tile uses', () => {
-    const { el } = mountBuilder({ msg: ['Reply rate'] });
-    click(buttonNamed(el, 'Manage'));
-    const { row, button } = deleteFor(el, 'Replied');
-    click(button);
-    expect(row.querySelector('[data-delete-warning]')).toBeNull();
-  });
-});
+// Deleting a search a ratio tile uses: see SavedSearchLibrary.test.tsx.
 
 describe('ratio tile editor', () => {
   it('builds "A out of B" with a live preview and saves A∩B ÷ B', async () => {

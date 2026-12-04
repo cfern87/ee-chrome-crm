@@ -38,8 +38,41 @@ describe('applyPresetOrder', () => {
     const searches = bag(preset('a', 0), preset('b', 1), preset('c', 2));
     const next = applyPresetOrder(searches, ['a', 'c', 'b'], 5_000);
     expect(next.a.updatedAt).toBe(1_000); // never moved
-    expect(next.b.updatedAt).toBe(5_000);
+    // Moving c above b only has to renumber c: b keeps its place relative to a.
+    expect(next.b.updatedAt).toBe(1_000);
     expect(next.c.updatedAt).toBe(5_000);
+    expect(ids(next)).toEqual(['a', 'c', 'b']);
+  });
+
+  // A drag from far down to near the top: only the dragged search changes, so
+  // another machine's move of a different search can't be overwritten by it.
+  it('rewrites only the moved search on a long move', () => {
+    const list = 'abcdefghijklmno'.split('');
+    const searches = bag(...list.map((id, i) => preset(id, i)));
+    const wanted = ['a', 'o', ...list.slice(1, -1)];
+    const next = applyPresetOrder(searches, wanted, 5_000);
+    expect(ids(next)).toEqual(wanted);
+    expect(Object.values(next).filter((p) => p.updatedAt === 5_000).map((p) => p.id)).toEqual(['o']);
+    expect(next.o.order).toBeGreaterThan(0);
+    expect(next.o.order).toBeLessThan(1);
+  });
+
+  it('moves to the very top and the very bottom', () => {
+    const searches = bag(preset('a', 0), preset('b', 1), preset('c', 2));
+    expect(ids(applyPresetOrder(searches, ['c', 'a', 'b'], 5_000))).toEqual(['c', 'a', 'b']);
+    expect(ids(applyPresetOrder(searches, ['b', 'c', 'a'], 5_000))).toEqual(['b', 'c', 'a']);
+  });
+
+  it('renumbers densely once the gaps are too fine to split', () => {
+    const searches = bag(preset('a', 0), preset('b', 1e-9), preset('c', 2e-9));
+    const next = applyPresetOrder(searches, ['a', 'c', 'b'], 5_000);
+    expect(ids(next)).toEqual(['a', 'c', 'b']);
+    expect([next.a.order, next.c.order, next.b.order]).toEqual([0, 1, 2]);
+  });
+
+  it('ignores a repeated id in the wanted order', () => {
+    const searches = bag(preset('a', 0), preset('b', 1));
+    expect(ids(applyPresetOrder(searches, ['b', 'b', 'a'], 5_000))).toEqual(['b', 'a']);
   });
 
   // The replay case. A second pass with the same wanted order must be a no-op,
@@ -60,10 +93,11 @@ describe('applyPresetOrder', () => {
     expect(ids(applyPresetOrder(stale, ['c', 'b', 'a'], 5_000))).toEqual(['c', 'b', 'a']);
   });
 
-  it('densifies sparse orders left behind by deletions', () => {
+  // Gaps left by deletions are harmless; renumbering them would be a write
+  // to every record for no visible change.
+  it('leaves sparse orders that are already in order alone', () => {
     const searches = bag(preset('a', 0), preset('b', 5), preset('c', 9));
-    const next = applyPresetOrder(searches, ['a', 'b', 'c'], 5_000);
-    expect([next.a.order, next.b.order, next.c.order]).toEqual([0, 1, 2]);
+    expect(applyPresetOrder(searches, ['a', 'b', 'c'], 5_000)).toBe(searches);
   });
 
   it('ignores ids that no longer exist', () => {

@@ -469,12 +469,6 @@ export function DashboardPanel({
           onApplyPreset={(p) => { setDraftQuery(normalizeQuery(p.query)); }}
           onSaveNewPreset={() => {}}
           onUpdateActivePreset={() => { void save(); }}
-          onRenamePreset={() => {}}
-          onTogglePinPreset={() => {}}
-          onToggleDashboardPreset={() => {}}
-          onCopyPreset={() => {}}
-          onDeletePreset={() => {}}
-          onReorderPreset={() => {}}
         />
 
         <div style={{ display: 'flex', gap: space.sm, alignItems: 'center', marginBottom: 14 }}>
