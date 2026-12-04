@@ -180,34 +180,3 @@ export function ContactWorkspace({ conv, onMoved }: { conv: Conversation; onMove
     </div>
   );
 }
-
-/** Make a tag and put it on this contact in one step. */
-export function NewTagRow({ onCreate }: { onCreate: (name: string, tagColor: string) => void }) {
-  const [name, setName] = useState('');
-  const [tagColor, setTagColor] = useState('#FF6B6B');
-  const submit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!name.trim()) return;
-    onCreate(name.trim(), tagColor);
-    setName('');
-  };
-  return (
-    <form onSubmit={submit} style={{ display: 'flex', gap: space.xs, alignItems: 'center', marginTop: 10 }}>
-      <Input
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-        placeholder="Create new tag…"
-        aria-label="New tag name"
-        style={{ flex: 1, minWidth: 0 }}
-      />
-      <input
-        type="color"
-        value={tagColor}
-        onChange={(e) => setTagColor(e.target.value)}
-        aria-label="New tag colour"
-        style={{ width: 34, height: 30, padding: 0, border: 'none', background: 'none', cursor: 'pointer' }}
-      />
-      <Button type="submit" size="sm" variant="secondary" disabled={!name.trim()}>Add</Button>
-    </form>
-  );
-}

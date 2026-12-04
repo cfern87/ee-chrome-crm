@@ -129,10 +129,13 @@ describe('contact detail', () => {
   it('creates a new tag, even when every tag is already applied', () => {
     const onCreateTag = vi.fn();
     const el = mount({ onCreateTag }, conv({ tags: Object.keys(store.tags) }));
-    const name = el.querySelector<HTMLInputElement>('input[aria-label="New tag name"]')!;
-    type(name, ' Referral ');
-    act(() => { Simulate.submit(name.closest('form')!); });
+    // From the tag picker's search: the only place a tag is created now.
+    click(el, '+ Add tag');
+    const search = document.querySelector<HTMLInputElement>('[role="dialog"] input[aria-label="Search tags"]')!;
+    type(search, ' Referral ');
+    act(() => { Simulate.keyDown(search, { key: 'Enter' }); });
     expect(onCreateTag).toHaveBeenCalledWith('Referral', expect.any(String));
+    expect(el.querySelector('input[aria-label="New tag name"]')).toBeNull();
   });
 
   it('names the workspace and where else the contact is, for a team member', async () => {

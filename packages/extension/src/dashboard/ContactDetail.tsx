@@ -19,7 +19,7 @@ import {
   HIDDEN_TAG_TITLE, bucketTags, showsGroupLabels, formatRelativeTime, ProfileUrlEditor, ReadStateChip,
 } from './shared';
 import { funnelsFor, hiddenFunnelIds, describeStage, stagePosition, stageTitle, type FunnelView } from '../funnel';
-import { ContactQuickActions, ContactWorkspace, NewTagRow, type QuickActionsState } from './ContactExtras';
+import { ContactQuickActions, ContactWorkspace, type QuickActionsState } from './ContactExtras';
 import { ContactTasks, type TaskHandlers } from './TasksPanel';
 import { TagPicker } from './TagPicker';
 import {
@@ -764,7 +764,6 @@ export function ConvDetail({ conv, store, fieldDefs, deleteConfirm, deleteConfir
           onCreate={onCreateTag}
         />
 
-        <NewTagRow key={conv.id} onCreate={onCreateTag} />
       </div>
 
       {/* Custom fields */}

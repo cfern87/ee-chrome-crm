@@ -1575,13 +1575,6 @@ function resetPanelPosition(): void {
   panelEl.style.top = '';
 }
 
-// In-progress "create new tag" inputs. Kept at module scope so they survive a
-// panel re-render (otherwise typing a tag name would be wiped, and the color
-// would re-randomize, on any storage change). The color is chosen once, not on
-// every render.
-const newTagDraft: { name: string; color: string } = { name: '', color: randomColor() };
-let newTagNameFocused = false;
-
 
 // The header's "+ Tag" search (quickTag.ts). Module scope so a redraw — any
 // store write, a message arriving included — puts it back as it was. Closed on
@@ -1601,7 +1594,7 @@ const QUICK_TAG_NOTICE_MS = 3_000;
 const QUICK_TAG_FLASH_MS = 1_600;
 
 // In-progress custom-field edits, keyed by field id, for the same reason as
-// newTagDraft: any storage change rebuilds the panel, and without this a
+// the old create-tag draft: any storage change rebuilds the panel, and without this a
 // half-typed value would be replaced by the stored one mid-keystroke. An entry
 // is dropped once its value is committed, and the whole map is cleared when the
 // panel moves to another contact — a draft must never leak onto someone else.
@@ -1644,7 +1637,7 @@ let funnelRemoveArmed: string | null = null;
 let funnelCustom: string | null = null;
 
 // In-progress "add follow-up" row, module-scoped for the same reason as
-// newTagDraft. `due` is a day offset as a string ('' = no due date, 'custom' =
+// the field drafts above. `due` is a day offset as a string ('' = no due date, 'custom' =
 // use `date`), and `date` is the YYYY-MM-DD a custom pick left behind.
 //
 // Three days is the default because "follow up" almost never means "later
@@ -2807,13 +2800,6 @@ async function renderPanelContent() {
           `<span class="${chipClass(t)}" style="${chipStyle(t)}" title="${chipTitle(t)}">${chipHiddenMark(t)}${escapeHtml(t.name)}<button class="fb-crm-chip-x" data-remove="${escapeAttr(t.id)}" aria-label="Remove tag ${escapeHtml(t.name)}">✕</button></span>`,
       })}
 
-      ${sectionTitleRow('createTag', 'Create new tag')}
-      ${collapsedSections.has('createTag') ? '' : `<div class="fb-crm-new">
-        <input type="text" id="fb-crm-new-name" placeholder="Tag name..." value="${escapeHtml(newTagDraft.name)}" />
-        <input type="color" id="fb-crm-new-color" value="${safeColor(newTagDraft.color)}" />
-        <button id="fb-crm-create">Add</button>
-      </div>`}
-
       <div class="fb-crm-footer">
         ${deleteArmed ? `
           <div class="fb-crm-confirm">
@@ -2871,17 +2857,6 @@ async function renderPanelContent() {
     });
   });
 
-  // If the user was typing a tag name when a re-render happened, restore focus
-  // and place the caret at the end so their typing isn't interrupted.
-  if (newTagNameFocused) {
-    const el = panelEl.querySelector<HTMLInputElement>('#fb-crm-new-name');
-    if (el) {
-      // preventScroll: renderPanel puts the scroll back where it was.
-      el.focus({ preventScroll: true });
-      const v = el.value;
-      try { el.setSelectionRange(v.length, v.length); } catch { /* ignore */ }
-    }
-  }
   wireQuickTag(conv.id, store);
 }
 
@@ -3843,34 +3818,6 @@ function wirePanelActions(threadId: string) {
   });
   panelEl.querySelectorAll<HTMLElement>('[data-funnel-unhide]').forEach(btn => {
     btn.addEventListener('click', () => { void setFunnelHidden(btn.dataset.funnelUnhide!, false); });
-  });
-
-  panelEl.querySelector('#fb-crm-create')?.addEventListener('click', async () => {
-    const nameEl = panelEl!.querySelector<HTMLInputElement>('#fb-crm-new-name');
-    const colorEl = panelEl!.querySelector<HTMLInputElement>('#fb-crm-new-color');
-    const name = nameEl?.value.trim();
-    if (!name) { nameEl?.focus(); return; }
-
-    const ts = Date.now();
-    const tag: Tag = { id: genId(), name, color: colorEl?.value || randomColor(), createdAt: ts, updatedAt: ts };
-    // Reset the draft for the next tag (fresh random color, empty name).
-    newTagDraft.name = '';
-    newTagDraft.color = randomColor();
-    newTagNameFocused = false;
-    await tagEdit([{ op: 'createTag', tag, attachTo: threadId }]);
-  });
-
-  // Keep the in-progress draft in sync so a re-render can't lose it.
-  const nameInput = panelEl.querySelector<HTMLInputElement>('#fb-crm-new-name');
-  nameInput?.addEventListener('input', e => { newTagDraft.name = (e.target as HTMLInputElement).value; });
-  nameInput?.addEventListener('focus', () => { newTagNameFocused = true; });
-  nameInput?.addEventListener('blur', () => { newTagNameFocused = false; });
-  panelEl.querySelector<HTMLInputElement>('#fb-crm-new-color')
-    ?.addEventListener('input', e => { newTagDraft.color = (e.target as HTMLInputElement).value; });
-
-  // Allow Enter key in the tag name input to create the tag
-  nameInput?.addEventListener('keydown', e => {
-    if (e.key === 'Enter') panelEl?.querySelector<HTMLButtonElement>('#fb-crm-create')?.click();
   });
 
   // Delete contact. Deliberately two clicks on two different controls: the

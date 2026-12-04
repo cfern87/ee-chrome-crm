@@ -171,4 +171,16 @@ describe('A7. the Messenger panel', () => {
     expect(content).not.toContain("'Add existing tag'");
     expect(content).not.toContain('fb-crm-tag-search');
   });
+
+  it('creates tags only from the "+ Tag" search — no separate "Create new tag" section', () => {
+    expect(content).not.toContain("'Create new tag'");
+    expect(content).not.toMatch(/fb-crm-create|fb-crm-new-name|newTagDraft/);
+  });
+});
+
+describe('A8. the contact card creates tags only from its picker', () => {
+  it('has no separate new-tag row', () => {
+    expect(read('dashboard/ContactDetail.tsx')).not.toMatch(/NewTagRow/);
+    expect(read('dashboard/ContactExtras.tsx')).not.toMatch(/export function NewTagRow/);
+  });
 });
