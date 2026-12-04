@@ -3042,6 +3042,7 @@ export default function DashboardApp() {
               <UpcomingPanel
                 campaigns={campaigns}
                 store={store}
+                machines={machines}
                 view={upcoming.view}
                 failed={upcoming.failed}
                 updateStore={updateStore}

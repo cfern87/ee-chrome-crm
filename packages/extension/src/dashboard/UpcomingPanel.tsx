@@ -7,7 +7,7 @@ import type { Store } from '../storage';
 import { scheduledCampaigns, type Campaign } from '../campaigns';
 import { readActions, writeActions } from '../automations';
 import type { UpcomingAction, UpcomingView } from '../upcoming';
-import { sendBg, formatDateTime } from './shared';
+import { sendBg, formatDateTime, type MachineView } from './shared';
 import { ScheduledCampaignCard } from './Campaigns';
 import { Button, Card, EmptyState, Text } from '../ui/primitives';
 import { color, space } from '../ui/tokens';
@@ -95,9 +95,11 @@ function ScheduledActionCard({ row, openWorkspace, onToggle, onEdit, busy }: {
   );
 }
 
-export function UpcomingPanel({ campaigns, store, view, failed, updateStore, onChanged, onRefresh, onOpenActions, onCompose }: {
+export function UpcomingPanel({ campaigns, store, machines, view, failed, updateStore, onChanged, onRefresh, onOpenActions, onCompose }: {
   campaigns: Campaign[];
   store: Store;
+  /** This user's computers, to flag a campaign one of them is too old to send. */
+  machines?: MachineView | null;
   view: UpcomingView | null;
   failed: boolean;
   updateStore: (s: Store) => Promise<unknown>;
@@ -128,7 +130,7 @@ export function UpcomingPanel({ campaigns, store, view, failed, updateStore, onC
     ...scheduledCampaigns(campaigns).map((c) => ({
       key: c.id,
       at: c.startAt ?? 0,
-      node: <ScheduledCampaignCard campaign={c} store={store} onChanged={onChanged} />,
+      node: <ScheduledCampaignCard campaign={c} store={store} machines={machines} onChanged={onChanged} />,
     })),
     ...(view?.actions ?? []).map((row) => ({
       key: `${row.workspace}:${row.id}`,

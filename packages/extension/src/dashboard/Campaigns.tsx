@@ -24,6 +24,7 @@ import {
   type SelectionOrigin,
 } from '../campaignSource';
 import { resolveAudience, describeAudience } from '../campaignAudience';
+import { audienceSupport, type AudienceSupport } from '../audienceSupport';
 import type { CampaignSourceView } from '../campaigns';
 import { pickVariation, countVariations, variationIssue, VARIATION_COUNT_CAP } from '../variations';
 import { isOnline as isDeviceOnline, LEASE_TTL_MS, type DeviceInfo } from '../devices';
@@ -1588,7 +1589,10 @@ export function ActiveCampaignsView({
  * resolved by the sending machine when the time comes, so this card can only
  * say who it WOULD go to right now.
  */
-export function ScheduledCampaignCard({ campaign, store, onChanged }: { campaign: Campaign; store?: Store; onChanged: () => void }) {
+export function ScheduledCampaignCard({ campaign, store, machines, onChanged }: {
+  campaign: Campaign; store?: Store; machines?: MachineView | null; onChanged: () => void;
+}) {
+  const support = audienceSupport(campaign.audience, machines);
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
@@ -1622,7 +1626,7 @@ export function ScheduledCampaignCard({ campaign, store, onChanged }: { campaign
   const overdue = !!campaign.startAt && campaign.startAt <= Date.now();
 
   return (
-    <Card>
+    <Card style={support ? { border: `2px solid ${support.sender ? color.danger.base : color.warning.base}` } : undefined}>
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontWeight: 700, fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{campaign.name}</div>
@@ -1630,6 +1634,7 @@ export function ScheduledCampaignCard({ campaign, store, onChanged }: { campaign
         </div>
         <StatusBadge status={campaign.status} />
       </div>
+      {support && <OutdatedComputers support={support} />}
       {campaign.templateId && (
         <div style={{ marginTop: 6, fontSize: 12, color: color.text.muted }}>
           {linked?.body.trim()
@@ -1682,6 +1687,36 @@ export function ScheduledCampaignCard({ campaign, store, onChanged }: { campaign
       {err && <div style={{ marginTop: 6, fontSize: 12, color: color.danger.base }}>{err}</div>}
       <StopAtControl campaign={campaign} onChanged={onChanged} />
     </Card>
+  );
+}
+
+/** Said on a scheduled campaign that one of the other computers is too old to send. */
+function OutdatedComputers({ support }: { support: AudienceSupport }) {
+  const { needs, outdated, sender } = support;
+  const named = (d: AudienceSupport['outdated'][number]) => `${d.name} (${d.version ? `v${d.version}` : 'unknown version'})`;
+  const many = outdated.length > 1;
+  return (
+    <div
+      role="alert"
+      style={{
+        marginTop: 8, padding: '8px 12px', borderRadius: 6, fontSize: 12, lineHeight: 1.5,
+        background: sender ? '#fdecec' : color.warning.subtle, color: sender ? color.danger.base : color.warning.base,
+      }}
+    >
+      {sender ? (
+        <>
+          <strong>⚠ This won’t send as things are.</strong> {named(sender)} is the sending computer and is too old to
+          read this search. Once this is due there, it sends nothing at all, your other campaigns included. Update it
+          to v{needs} or later.
+        </>
+      ) : (
+        <>
+          <strong>⚠ Update before this is due.</strong> {outdated.map(named).join(', ')} {many ? 'are' : 'is'} too old to
+          read this search. If {many ? 'one of them' : 'it'} takes over sending, it sends nothing at all until updated
+          to v{needs} or later. A computer you no longer use can be removed under Settings → Machines.
+        </>
+      )}
+    </div>
   );
 }
 
