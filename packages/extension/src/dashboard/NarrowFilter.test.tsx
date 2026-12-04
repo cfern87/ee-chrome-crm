@@ -98,12 +98,12 @@ describe('Further narrow these results', () => {
     expect(buttons('Save changes')[0].disabled).toBe(true);
 
     await press(buttons('+ Choose')[0]);
-    const group = container!.querySelector('[aria-label="Further narrow these results"]')!;
-    await press([...group.querySelectorAll('button')].find((b) => b.textContent === 'UK')!);
+    // The tag picker opens over the page (portalled), so its rows are in <body>.
+    await press([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((o) => o.querySelector('[data-tag-name]')?.textContent === 'UK')!);
     expect(text()).toContain('Matches 1 of 3 contacts right now, after the filter');
 
     // The builder sits inside the action's form: its own buttons must not save it.
-    await press(buttons('Done')[0]);
+    await press([...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent === 'Done')!);
     await press(buttons('OR')[0]);
     await press(buttons('AND')[0]);
     expect(saved).toHaveLength(0);

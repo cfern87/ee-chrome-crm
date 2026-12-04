@@ -117,9 +117,11 @@ describe('contact detail', () => {
     const onAddTag = vi.fn();
     const el = mount({ onAddTag });
     click(el, '+ Add tag');
-    const search = el.querySelector<HTMLInputElement>('input[aria-label="Search tags"]')!;
+    // The picker is portalled to <body>.
+    const search = document.querySelector<HTMLInputElement>('[role="dialog"] input[aria-label="Search tags"]')!;
     type(search, 'hou');
-    expect(button(el, 'VIP')).toBeUndefined();
+    const names = [...document.querySelectorAll('[role="dialog"] [role="option"] [data-tag-name]')].map((n) => n.textContent);
+    expect(names).toEqual(['Houston']);
     act(() => { Simulate.keyDown(search, { key: 'Enter' }); });
     expect(onAddTag).toHaveBeenCalledWith('h');
   });

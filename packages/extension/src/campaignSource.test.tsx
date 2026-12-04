@@ -130,6 +130,9 @@ function Composer({ seed: initial }: { seed: ComposeSeed | null }) {
   );
 }
 
+/** A row of the open tag picker (portalled to <body>). */
+const tagOption = (name: string) => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+  .find((o) => o.querySelector('[data-tag-name]')?.textContent === name)!;
 const button = (el: HTMLElement, text: RegExp) => [...el.querySelectorAll('button')].find((b) => text.test(b.textContent || ''))!;
 const row = (el: HTMLElement, name: string) => [...el.querySelectorAll('label')].find((l) => l.textContent?.includes(name))!.querySelector('input')!;
 const click = async (el: Element) => { await act(async () => { (el as HTMLElement).click(); }); };
@@ -153,10 +156,13 @@ describe('composer', () => {
   it('records the tag the picker was filtered to for “Toggle all shown”', async () => {
     stubRuntime();
     const el = render(<Composer seed={null} />);
-    await click(button(el, /^Houston$/));
+    await click(el.querySelector<HTMLElement>('button[aria-label^="Filter recipients by tag"]')!);
+    await click(tagOption('Houston'));
     await click(button(el, /Toggle all shown/));
     await click(button(el, /^Start campaign/));
-    expect(sent[0].payload.source.parts).toEqual([{
+    // Picking in the tag picker also saves it as a recent tag (a preference write), so find the campaign itself.
+    const started = sent.find((m) => m.payload?.source);
+    expect(started.payload.source.parts).toEqual([{
       title: 'Composer, “Toggle all shown”', criteria: ['Tag: Houston', 'Showing: Active contacts only'], count: 1, matched: 1,
       view: { archiveScope: 'active', filterTags: ['hou'], words: ['Tag: Houston'] },
     }]);

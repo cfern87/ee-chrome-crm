@@ -16,7 +16,8 @@ const PREFIX = 'crm.ui.';
 /** Every dashboard preference, for handing over the ones made before they synced. */
 const NAMES = [
   'contactListWidth', 'contactsPageSize', 'dashboard.reportPromptDismissed', 'railCollapsed', 'savedSearchSort',
-  'searchTagsGrouped', 'settingsView', 'tagFilterCollapsed', 'tagFilterMode', 'tagFilterShowHidden', 'tagsGrouped',
+  'searchTagsGrouped', 'settingsView', 'tagFilterCollapsed', 'tagFilterMode', 'tagFilterShowHidden', 'tagPickerRecent',
+  'tagPickerSort', 'tagsGrouped',
 ];
 const OLD_IGNORED_KEY = PREFIX + 'ignoredDuplicates';
 

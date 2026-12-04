@@ -66,7 +66,7 @@ function positionedStyles() {
 }
 
 describe('the layer scale', () => {
-  const order = ['raised', 'sticky', 'popover', 'overlay', 'scrim', 'drawer', 'toast'] as const;
+  const order = ['raised', 'sticky', 'popover', 'overlay', 'scrim', 'drawer', 'menu', 'toast'] as const;
 
   it('is strictly increasing in the documented order', () => {
     for (let i = 1; i < order.length; i++) expect(layer[order[i]]).toBeGreaterThan(layer[order[i - 1]]);
@@ -92,6 +92,10 @@ describe('the layer scale', () => {
   it('puts the drawer above its own scrim, and both above overlays', () => {
     expect(layer.drawer).toBeGreaterThan(layer.scrim);
     expect(layer.scrim).toBeGreaterThan(layer.overlay);
+  });
+
+  it('puts the tag picker (portalled, opened from anywhere, even a drawer) above every panel', () => {
+    expect(layer.menu).toBeGreaterThan(layer.drawer);
   });
 
   it('keeps the toast above everything else', () => {
@@ -176,11 +180,11 @@ describe('contacts screen: Advanced search vs the selection row', () => {
     expect(src.slice(at, rowEnd)).not.toMatch(/position:\s*'absolute'/);
   });
 
-  it('the contact detail tag picker (a dropdown) stays under the Advanced search dialog', () => {
-    const detail = read('dashboard/ContactDetail.tsx');
-    const z = /top: '100%'[^}]*zIndex:\s*([^,}\n]+)/.exec(detail)?.[1].trim();
-    expect(z).toBe('layer.popover');
-    expect(zOf(z!)).toBeLessThan(dialogZ());
+  it('the tag picker opened from Advanced search paints over the dialog', () => {
+    const picker = read('dashboard/TagPicker.tsx');
+    const z = /position: 'fixed'[^}]*zIndex:\s*([^,}\n]+)/s.exec(picker)?.[1].trim();
+    expect(z).toBe('layer.menu');
+    expect(zOf(z!)).toBeGreaterThan(dialogZ());
   });
 
   it('the saving pill stays above the Advanced search dialog', () => {

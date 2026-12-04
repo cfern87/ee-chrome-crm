@@ -149,6 +149,8 @@ export const elevation = {
  *   overlay  — panels that open OVER the workspace (Advanced search)
  *   scrim    — the dimmed backdrop behind a modal drawer
  *   drawer   — the modal drawer itself
+ *   menu     — the tag picker: portalled to the page and opened from anywhere,
+ *              including Advanced search and drawers, so it clears them all
  *   toast    — status pills that must never be covered
  *
  * Sticky sits BELOW overlay on purpose: a sticky row painted over the open
@@ -161,6 +163,7 @@ export const layer = {
   overlay: 50,
   scrim: 60,
   drawer: 61,
+  menu: 70,
   toast: 1000,
 } as const;
 

@@ -7,9 +7,8 @@
 
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { color, radius } from '../ui/primitives';
-import { useSyncedPref } from '../ui/prefs';
-import { bucketTags, showsGroupLabels } from '../tagGrouping';
 import type { Tag, TagGroup, CustomFieldDef } from '../storage';
+import { TagPicker } from './TagPicker';
 import {
   QueryGroup, QueryNode, Condition, Combinator, SavedSearch, DurationUnit,
   FieldDef, QueryContext,
@@ -136,24 +135,6 @@ function QueryDndRoot({ query, onChange, children }: {
   return <QueryDndContext.Provider value={{ dragId, setDragId, drop }}>{children}</QueryDndContext.Provider>;
 }
 
-/**
- * Whether the tag pickers inside a search filter are split by tag group.
- *
- * A saved preference (ui/prefs.ts), OFF by default, which is the opposite of the contact
- * list's tag filter. That filter is a standing view you set once; a search
- * condition is a picker you open, choose from, and close, and in that moment a
- * heading per group is a row of chrome between you and the chip you came for.
- * Grouping is still how you find a tag you only half-remember, so it's one
- * click away — and one toggle covers every tag picker in the builder, because
- * "grouped here but flat in the row below" is not a distinction anyone wants.
- */
-export const SEARCH_TAGS_GROUPED_KEY = 'searchTagsGrouped';
-
-export function useSearchTagGrouping(): [boolean, () => void] {
-  const [grouped, setGrouped] = useSyncedPref<boolean>(SEARCH_TAGS_GROUPED_KEY, false);
-  return [grouped, () => setGrouped((v) => !v)];
-}
-
 // A raw enum option value is normally its own label — fine for something like
 // a custom-field dropdown, whose choices are already whatever the user typed.
 // The one built-in enum, 'source', has values that are internal vocabulary
@@ -206,26 +187,14 @@ const depthColor = (d: number) => DEPTH_COLORS[d % DEPTH_COLORS.length];
 
 interface Choice { value: string; label: string; color?: string; }
 
-/** A heading and the choices that fell under it. One bucket = a flat list. */
-interface ChoiceBucket { key: string; label: string; color?: string; choices: Choice[]; }
-
 /**
- * Chip-style multi-select. Selections stay visible as chips; the picker opens
- * inline (rather than as an overlay) so it can't be clipped by the surrounding
- * scroll container.
- *
- * `buckets` is how a tag picker gets split by tag group: the caller decides
- * what the sections are (so this component never has to know what a TagGroup
- * is), and passes `grouping` to render the Group/Ungroup control that switches
- * between them. Everything else — enum options, tag groups themselves — passes
- * one bucket and no grouping, and renders exactly as before.
+ * Chip-style multi-select for the short lists in a condition — enum values,
+ * tag groups, saved searches. Tags have their own picker (TagPicker). The list
+ * opens inline (rather than as an overlay) so it can't be clipped by the
+ * surrounding scroll container.
  */
-function MultiChipSelect({ choices, buckets, showBucketLabels, grouping, sortControl, selected, onChange, placeholder }: {
+function MultiChipSelect({ choices, sortControl, selected, onChange, placeholder }: {
   choices: Choice[];
-  buckets?: ChoiceBucket[];
-  showBucketLabels?: boolean;
-  /** Absent when grouping would change nothing (no choice here belongs to a group). */
-  grouping?: { grouped: boolean; onToggle: () => void };
   /** Shown in the open picker, for choices whose order the user can change. */
   sortControl?: React.ReactNode;
   selected: string[];
@@ -239,13 +208,7 @@ function MultiChipSelect({ choices, buckets, showBucketLabels, grouping, sortCon
     onChange(selected.includes(v) ? selected.filter((x) => x !== v) : [...selected, v]);
 
   const needle = filter.trim().toLowerCase();
-  const match = (c: Choice) => !needle || c.label.toLowerCase().includes(needle);
-
-  // Filtering hides whole sections rather than leaving an empty heading behind.
-  const visibleBuckets: ChoiceBucket[] = (buckets ?? [{ key: '__all__', label: '', choices }])
-    .map((b) => ({ ...b, choices: b.choices.filter(match) }))
-    .filter((b) => b.choices.length > 0);
-  const visibleCount = visibleBuckets.reduce((n, b) => n + b.choices.length, 0);
+  const visible = choices.filter((c) => !needle || c.label.toLowerCase().includes(needle));
 
   const chipFor = (c: Choice) => {
     const on = selected.includes(c.value);
@@ -301,7 +264,7 @@ function MultiChipSelect({ choices, buckets, showBucketLabels, grouping, sortCon
 
       {open && (
         <div style={{ border: `1px solid ${color.border.subtle}`, borderRadius: 6, padding: 6, background: color.surface.sunken }}>
-          {(choices.length > 8 || grouping || sortControl) && (
+          {(choices.length > 8 || sortControl) && (
             <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 6 }}>
               {choices.length > 8 && (
                 <input
@@ -312,34 +275,12 @@ function MultiChipSelect({ choices, buckets, showBucketLabels, grouping, sortCon
                   style={{ ...control, flex: 1, minWidth: 0, boxSizing: 'border-box' }}
                 />
               )}
-              {grouping && (
-                <button type="button"
-                  onClick={grouping.onToggle}
-                  aria-pressed={grouping.grouped}
-                  title={grouping.grouped ? 'Show every tag in one list' : 'Split the tags by tag group'}
-                  style={{ ...addBtn, padding: '4px 8px', whiteSpace: 'nowrap' }}
-                >
-                  {grouping.grouped ? 'Ungroup' : 'Group'}
-                </button>
-              )}
               {sortControl}
             </div>
           )}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 190, overflowY: 'auto' }}>
-            {visibleCount === 0 && <span style={{ fontSize: 11, color: color.text.muted }}>Nothing to choose from.</span>}
-            {visibleBuckets.map((b) => (
-              <div key={b.key}>
-                {showBucketLabels && b.label && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 4, margin: '2px 0 3px' }}>
-                    {b.color && <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: 2, background: b.color, flexShrink: 0 }} />}
-                    <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: 0.4, textTransform: 'uppercase', color: color.text.muted }}>
-                      {b.label}
-                    </span>
-                  </div>
-                )}
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>{b.choices.map(chipFor)}</div>
-              </div>
-            ))}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, maxHeight: 190, overflowY: 'auto' }}>
+            {visible.length === 0 && <span style={{ fontSize: 11, color: color.text.muted }}>Nothing to choose from.</span>}
+            {visible.map(chipFor)}
           </div>
         </div>
       )}
@@ -349,14 +290,10 @@ function MultiChipSelect({ choices, buckets, showBucketLabels, grouping, sortCon
 
 // ---- condition row -------------------------------------------------------
 
-/** The Group/Ungroup state every tag picker in one builder shares. */
-export interface TagGrouping { grouped: boolean; onToggle: () => void; }
-
 interface ConditionRowProps {
   cond: Condition;
   fields: FieldDef[];
   ctx: QueryContext;
-  tagGrouping: TagGrouping;
   onChange: (next: Condition) => void;
   onRemove: () => void;
 }
@@ -408,7 +345,7 @@ function DateOperand({ value, onChange }: { value: string | undefined; onChange:
   );
 }
 
-function ConditionRow({ cond, fields, ctx, tagGrouping, onChange, onRemove }: ConditionRowProps) {
+function ConditionRow({ cond, fields, ctx, onChange, onRemove }: ConditionRowProps) {
   const field = findField(fields, cond.field);
   const kind = field?.kind ?? 'text';
   const ops = operatorsFor(kind);
@@ -437,37 +374,20 @@ function ConditionRow({ cond, fields, ctx, tagGrouping, onChange, onRemove }: Co
     return seen;
   }, [fields]);
 
-  // Tag choices come out of the same bucketing every other tag list in the app
-  // uses (tagGrouping.ts), so a tag sits in the same place — and in the same
-  // order within its group — here as it does in the panel and the tag filter.
-  // Flat mode is one bucket, which is also what the picker renders when the
-  // store has no tag groups at all.
-  const tagPicker = useMemo(() => {
-    const all = Object.values(ctx.tags);
-    const raw = bucketTags(all, ctx.tagGroups, tagGrouping.grouped);
-    const buckets: ChoiceBucket[] = raw.map((b) => ({
-      key: b.key,
-      label: b.label,
-      color: b.color,
-      choices: b.tags.map((t) => ({ value: t.id, label: t.name, color: t.color })),
-    }));
-    return {
-      buckets,
-      choices: buckets.flatMap((b) => b.choices),
-      showBucketLabels: showsGroupLabels(raw),
-      // Offer the toggle only when it would actually change something — one tag
-      // in one real group is enough, since that alone produces a heading flat
-      // mode wouldn't. Same rule as the panel's sections and the tag filter.
-      groupable: all.some((t: Tag) => t.groupId && ctx.tagGroups[t.groupId]),
-    };
-  }, [ctx.tags, ctx.tagGroups, tagGrouping.grouped]);
-
-  const tagChoices = tagPicker.choices;
-  const tagPickerProps = {
-    buckets: tagPicker.buckets,
-    showBucketLabels: tagPicker.showBucketLabels,
-    grouping: tagPicker.groupable ? { grouped: tagGrouping.grouped, onToggle: tagGrouping.onToggle } : undefined,
-  };
+  // Tags are chosen with the app's one tag picker: same order, search, groups
+  // and hints as everywhere else (see TagPicker / ../tagPicker).
+  const tagPicker = (selected: string[], onPick: (ids: string[]) => void, emptyText: string) => (
+    <TagPicker
+      mode="multi"
+      label="Tags"
+      tags={ctx.tags}
+      groups={ctx.tagGroups}
+      selected={selected}
+      onChange={onPick}
+      emptyText={emptyText}
+      style={{ flex: 1, minWidth: 170 }}
+    />
+  );
 
   const groupChoices: Choice[] = useMemo(
     () => Object.values(ctx.tagGroups).map((g: TagGroup) => ({ value: g.id, label: g.name, color: g.color })),
@@ -548,18 +468,17 @@ function ConditionRow({ cond, fields, ctx, tagGrouping, onChange, onRemove }: Co
         );
 
       case 'multi': {
-        const choices = kind === 'tags' ? tagChoices
-          : kind === 'tagGroups' ? groupChoices
+        if (kind === 'tags') return tagPicker(cond.values || [], (values) => onChange({ ...cond, values }), 'no tags chosen');
+        const choices = kind === 'tagGroups' ? groupChoices
           : kind === 'savedSearch' ? searchChoices
           : (field?.options || []).map((o) => ({ value: o, label: enumOptionLabel(field?.key, o) }));
         return (
           <MultiChipSelect
             choices={choices}
-            {...(kind === 'tags' ? tagPickerProps : {})}
             sortControl={kind === 'savedSearch' && searchChoices.length > 1 ? <SavedSearchSortToggle /> : undefined}
             selected={cond.values || []}
             onChange={(values) => onChange({ ...cond, values })}
-            placeholder={kind === 'tags' ? 'no tags chosen' : kind === 'tagGroups' ? 'no groups chosen' : kind === 'savedSearch' ? (searchChoices.length ? 'no searches chosen' : 'no other saved searches yet') : 'no options chosen'}
+            placeholder={kind === 'tagGroups' ? 'no groups chosen' : kind === 'savedSearch' ? (searchChoices.length ? 'no searches chosen' : 'no other saved searches yet') : 'no options chosen'}
           />
         );
       }
@@ -611,15 +530,7 @@ function ConditionRow({ cond, fields, ctx, tagGrouping, onChange, onRemove }: Co
         </select>
 
         {/* A per-tag date condition needs to know WHICH tags before the date test. */}
-        {kind === 'tagDate' && (
-          <MultiChipSelect
-            choices={tagChoices}
-            {...tagPickerProps}
-            selected={cond.tagIds || []}
-            onChange={(tagIds) => onChange({ ...cond, tagIds })}
-            placeholder="any tag"
-          />
-        )}
+        {kind === 'tagDate' && tagPicker(cond.tagIds || [], (tagIds) => onChange({ ...cond, tagIds }), 'any tag')}
 
         <select value={cond.op} onChange={(e) => changeOp(e.target.value)} style={selectStyle}>
           {ops.map((o) => (
@@ -653,13 +564,12 @@ interface GroupEditorProps {
   group: QueryGroup;
   fields: FieldDef[];
   ctx: QueryContext;
-  tagGrouping: TagGrouping;
   depth: number;
   onChange: (next: QueryGroup) => void;
   onRemove?: () => void;
 }
 
-function GroupEditor({ group, fields, ctx, tagGrouping, depth, onChange, onRemove }: GroupEditorProps) {
+function GroupEditor({ group, fields, ctx, depth, onChange, onRemove }: GroupEditorProps) {
   const setChild = (index: number, next: QueryNode) => {
     const children = group.children.slice();
     children[index] = next;
@@ -872,7 +782,6 @@ function GroupEditor({ group, fields, ctx, tagGrouping, depth, onChange, onRemov
                   group={child}
                   fields={fields}
                   ctx={ctx}
-                  tagGrouping={tagGrouping}
                   depth={depth + 1}
                   onChange={(next) => setChild(i, next)}
                   onRemove={() => removeChild(i)}
@@ -882,7 +791,6 @@ function GroupEditor({ group, fields, ctx, tagGrouping, depth, onChange, onRemov
                   cond={child}
                   fields={fields}
                   ctx={ctx}
-                  tagGrouping={tagGrouping}
                   onChange={(next) => setChild(i, next)}
                   onRemove={() => removeChild(i)}
                 />
@@ -931,14 +839,12 @@ export function QueryEditor({ query, onChange, tags, tagGroups, fieldDefs, saved
     [tags, tagGroups, fieldDefs, savedSearches]
   );
   const fields = useMemo(() => buildFields(fieldDefs, tags, tagGroups), [fieldDefs, tags, tagGroups]);
-  const [tagsGrouped, toggleTagsGrouped] = useSearchTagGrouping();
   return (
     <QueryDndRoot query={query} onChange={onChange}>
       <GroupEditor
         group={query}
         fields={fields}
         ctx={ctx}
-        tagGrouping={{ grouped: tagsGrouped, onToggle: toggleTagsGrouped }}
         depth={0}
         onChange={onChange}
       />
@@ -1279,9 +1185,6 @@ export default function AdvancedSearch(props: AdvancedSearchProps) {
   );
   const fields = useMemo(() => buildFields(fieldDefs, tags, tagGroups), [fieldDefs, tags, tagGroups]);
   const empty = isQueryEmpty(query);
-  // One toggle for every tag picker in this builder — see SEARCH_TAGS_GROUPED_KEY.
-  const [tagsGrouped, toggleTagsGrouped] = useSearchTagGrouping();
-  const tagGrouping: TagGrouping = { grouped: tagsGrouped, onToggle: toggleTagsGrouped };
 
   return (
     <div style={{ background: color.surface.raised, border: `1px solid ${color.border.subtle}`, borderRadius: 8, padding: 12, marginBottom: 12 }}>
@@ -1311,7 +1214,6 @@ export default function AdvancedSearch(props: AdvancedSearchProps) {
             group={query}
             fields={fields}
             ctx={ctx}
-            tagGrouping={tagGrouping}
             depth={0}
             onChange={onQueryChange}
           />

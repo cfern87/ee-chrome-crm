@@ -40,6 +40,7 @@ import { onColor } from '../ui/contrast';
 import { sendBg, formatRelativeTime } from './shared';
 import { SendAsPicker, sendAsInvalid } from './SendAsPicker';
 import { StepListEditor, RecentCampaignPicker, StepCondition } from './PresetActionsSettings';
+import { TagPicker } from './TagPicker';
 import { LinkedTemplateSelect } from './MessageTemplates';
 import { useWorkspaces } from './TeamSettings';
 import { isTeamWorkspace } from '../team';
@@ -1203,10 +1204,16 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
                 {draft.tagTriggers.map((t, i) => (
                   <Stack key={i} direction="row" gap="xs" align="center" wrap>
                     <Text size="small">When</Text>
-                    <Select value={t.tagId} onChange={(e) => setTagTrigger(i, { tagId: e.target.value })} style={{ width: 200 }} aria-label="Tag">
-                      {!store.tags[t.tagId] && <option value={t.tagId}>Choose a tag…</option>}
-                      {tagList.map((tag) => <option key={tag.id} value={tag.id}>{tag.name}</option>)}
-                    </Select>
+                    <TagPicker
+                      mode="single"
+                      label="Trigger tag"
+                      placeholder="Choose a tag…"
+                      tags={store.tags}
+                      groups={store.tagGroups}
+                      selected={store.tags[t.tagId] ? [t.tagId] : []}
+                      onChange={([tagId]) => { if (tagId) setTagTrigger(i, { tagId }); }}
+                      style={{ width: 200 }}
+                    />
                     <Text size="small">is</Text>
                     <Select value={t.on} onChange={(e) => setTagTrigger(i, { on: e.target.value === 'removed' ? 'removed' : 'added' })} style={{ width: 180 }} aria-label="Added or removed">
                       <option value="added">added to a contact</option>

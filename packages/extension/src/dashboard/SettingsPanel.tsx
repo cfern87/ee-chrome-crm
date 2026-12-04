@@ -9,11 +9,12 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Store, Conversation, Tag, SaveResult, SyncUsage,
+  Store, Conversation, Tag, TagGroup, SaveResult, SyncUsage,
   forcePullFromSync, forcePushToSync, isDriveEnabled, setDriveEnabled,
   getDriveSyncInfo, DriveSyncInfo, DRIVE_SYNC_ALARM, DRIVE_SYNC_PERIOD_MINUTES,
   DIAG_TTL_MS,
 } from '../storage';
+import { TagPicker } from './TagPicker';
 import { BUILD_INFO } from '../buildInfo';
 import { getEntitlement, PLATFORM_URL, FREE_CONTACT_LIMIT, type Entitlement } from '../license';
 import {
@@ -1441,6 +1442,7 @@ export function CsvImportPanel({ store, updateStore }: CsvImportPanelProps) {
             {/* Tag controls */}
             <ImportTagControls
               existingTags={Object.values(store.tags)}
+              tagGroups={store.tagGroups}
               applyTags={applyTags}
               onApplyTags={setApplyTags}
               hasTagsColumn={mapping.tags != null}
@@ -1574,54 +1576,45 @@ export function FieldMapper({ headers, mapping, onChange }: { headers: string[];
   );
 }
 
-export function ImportTagControls({ existingTags, applyTags, onApplyTags, hasTagsColumn, importFileTags, onImportFileTags }: {
+export function ImportTagControls({ existingTags, tagGroups = NO_TAG_GROUPS, applyTags, onApplyTags, hasTagsColumn, importFileTags, onImportFileTags }: {
   existingTags: Tag[];
+  tagGroups?: Record<string, TagGroup>;
+  /** Tag NAMES (an import creates any that don't exist yet). */
   applyTags: string[];
   onApplyTags: (v: string[]) => void;
   hasTagsColumn: boolean;
   importFileTags: boolean;
   onImportFileTags: (v: boolean) => void;
 }) {
-  const [input, setInput] = useState('');
   const has = (name: string) => applyTags.some((v) => v.toLowerCase() === name.toLowerCase());
-  const toggle = (name: string) => onApplyTags(has(name) ? applyTags.filter((v) => v.toLowerCase() !== name.toLowerCase()) : [...applyTags, name]);
-  const addCustom = () => { const n = input.trim(); if (n && !has(n)) onApplyTags([...applyTags, n]); setInput(''); };
+  const byId = useMemo(() => Object.fromEntries(existingTags.map((t) => [t.id, t])), [existingTags]);
   const existingNames = new Set(existingTags.map((t) => t.name.toLowerCase()));
   const customSelected = applyTags.filter((t) => !existingNames.has(t.toLowerCase()));
+  // The picker works in ids; the import in names.
+  const selectedIds = existingTags.filter((t) => has(t.name)).map((t) => t.id);
   return (
     <div style={{ border: `1px solid ${color.border.subtle}`, borderRadius: 8, padding: '12px 14px', marginBottom: 12 }}>
       <span style={{ fontSize: 12, fontWeight: 700, color: color.text.secondary }}>Tags</span>
       <div style={{ fontSize: 11, color: color.text.muted, margin: '4px 0 8px' }}>Apply tags to <strong>every</strong> imported contact (created if new):</div>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
-        {existingTags.map((t) => {
-          const on = has(t.name);
-          return (
-            <button key={t.id} onClick={() => toggle(t.name)} style={{ padding: '4px 10px', borderRadius: 12, border: on ? 'none' : `1px solid ${t.color}`, background: on ? t.color : t.color + '22', color: on ? color.surface.raised : t.color, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>
-              {on ? '✓ ' : '+ '}{t.name}
-            </button>
-          );
-        })}
-        {existingTags.length === 0 && <span style={{ fontSize: 11, color: color.text.muted }}>No tags yet — type one below.</span>}
-      </div>
-      {customSelected.length > 0 && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
-          {customSelected.map((t) => (
-            <span key={t} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '4px 10px', borderRadius: 12, background: color.special.base, color: color.surface.raised, fontSize: 12, fontWeight: 600 }}>
-              {t} <span style={{ fontSize: 10, opacity: 0.85 }}>new</span>
-              <span onClick={() => toggle(t)} style={{ cursor: 'pointer', marginLeft: 2 }}>×</span>
-            </span>
-          ))}
-        </div>
-      )}
-      <div style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
-        <input
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addCustom(); } }}
-          placeholder="Add a tag for all contacts…"
-          style={{ flex: 1, padding: '7px 10px', border: `1px solid ${color.border.subtle}`, borderRadius: 6, fontSize: 12, outline: 'none', boxSizing: 'border-box' }}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 10 }}>
+        <TagPicker
+          mode="multi"
+          label="Tags for every imported contact"
+          triggerLabel="+ Choose tags"
+          emptyText={customSelected.length ? undefined : 'None yet.'}
+          tags={byId}
+          groups={tagGroups}
+          selected={selectedIds}
+          onChange={(ids) => onApplyTags([...ids.map((id) => byId[id]?.name).filter((n): n is string => !!n), ...customSelected])}
+          onCreate={(name) => { if (!has(name)) onApplyTags([...applyTags, name]); }}
         />
-        <button onClick={addCustom} style={{ background: color.surface.raised, color: color.accent.base, border: `1px solid ${color.accent.subtle}`, padding: '7px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>Add</button>
+        {customSelected.map((t) => (
+          <span key={t} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, padding: '3px 9px', borderRadius: 12, background: color.special.base, color: color.surface.raised, fontSize: 12, fontWeight: 600 }}>
+            {t} <span style={{ fontSize: 10, opacity: 0.85 }}>new</span>
+            <button type="button" aria-label={`Remove ${t}`} onClick={() => onApplyTags(applyTags.filter((v) => v !== t))}
+              style={{ border: 'none', background: 'none', color: 'inherit', cursor: 'pointer', padding: 0, marginLeft: 2, font: 'inherit' }}>×</button>
+          </span>
+        ))}
       </div>
       <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: hasTagsColumn ? color.text.secondary : color.text.muted, cursor: hasTagsColumn ? 'pointer' : 'default' }}>
         <input type="checkbox" checked={hasTagsColumn && importFileTags} disabled={!hasTagsColumn} onChange={(e) => onImportFileTags(e.target.checked)} style={{ cursor: hasTagsColumn ? 'pointer' : 'default' }} />
@@ -1630,6 +1623,8 @@ export function ImportTagControls({ existingTags, applyTags, onApplyTags, hasTag
     </div>
   );
 }
+
+const NO_TAG_GROUPS: Record<string, TagGroup> = {};
 
 // `valueColor` rather than `color`, which would shadow the token module inside
 // this function.

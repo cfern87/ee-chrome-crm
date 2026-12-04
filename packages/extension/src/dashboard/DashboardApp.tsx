@@ -77,6 +77,7 @@ import {
 import { SettingsPanel, type SettingsFocus, type SettingsView } from './SettingsPanel';
 import { DAILY_REPORT_SECTION_ID } from './DailyReportSettings';
 import { TagFilter, ConvDetail, type TagFilterMode } from './ContactDetail';
+import { BulkTagEditor } from './BulkTagEditor';
 import { TagsPanel, FieldsPanel } from './SchemaPanels';
 import { DashboardPanel } from './DashboardPanel';
 import { DASHBOARD_TILE_ORDER_KEY, keepPendingTileOrder, readShortname, readTileOrder, writeTileOrder, type TileOrder } from '../dashboardTiles';
@@ -451,7 +452,6 @@ export default function DashboardApp() {
   // Contacts is showing a past campaign's criteria. Held with the filters it
   // applied, so the notice goes once any of them is changed.
   const [replay, setReplay] = useState<{ name: string; changed: boolean; key: string } | null>(null);
-  const [bulkTagMenu, setBulkTagMenu] = useState<'assign' | 'remove' | null>(null);
   const [bulkDeleteConfirm, setBulkDeleteConfirm] = useState(false);
   // A quick action that deletes, waiting for its confirming second click.
   const [bulkPresetArmed, setBulkPresetArmed] = useState<string | null>(null);
@@ -1138,7 +1138,6 @@ export default function DashboardApp() {
   const firstSelectionKey = useRef(true);
   const clearBulkSelection = () => {
     setSelectedIds(new Set());
-    setBulkTagMenu(null);
     setBulkDeleteConfirm(false);
     setBulkPresetArmed(null);
     setBulkPresetResult(null);
@@ -1269,18 +1268,10 @@ export default function DashboardApp() {
   // store, so two of them overlapping can't discard each other — see the
   // comment on mutateStore. `selectedIds` is read straight through: an id that
   // no longer names a contact is a no-op mutation, not an error.
-  const handleBulkAssignTag = async (tagId: string) => {
-    await mutateStore(
-      Array.from(selectedIds, (id): Mutation => ({ op: 'addTags', conversationId: id, tagIds: [tagId] }))
-    );
-    setBulkTagMenu(null);
-  };
-
-  const handleBulkRemoveTag = async (tagId: string) => {
-    await mutateStore(
-      Array.from(selectedIds, (id): Mutation => ({ op: 'removeTags', conversationId: id, tagIds: [tagId] }))
-    );
-    setBulkTagMenu(null);
+  // The bulk tag editor stages its changes and hands over one batch on Apply.
+  const selectedContacts = Array.from(selectedIds, (id) => store.conversations[id]).filter((c): c is Conversation => !!c);
+  const handleBulkApplyTags = async (mutations: Mutation[]) => {
+    if (mutations.length) await mutateStore(mutations);
   };
 
   const handleBulkDelete = async () => {
@@ -2877,12 +2868,10 @@ export default function DashboardApp() {
                   count={selectedIds.size}
                   offPage={offPageSelected}
                   busy={savesInFlight > 0}
-                  tags={tags}
+                  selectedContacts={selectedContacts}
                   actions={bulkPresets}
                   store={store}
                   readScanRunning={!!readScan?.running}
-                  tagMode={bulkTagMenu === 'remove' ? 'remove' : 'assign'}
-                  onTagMode={setBulkTagMenu}
                   armedId={bulkPresetArmed}
                   result={bulkPresetResult}
                   resultWarn={bulkPresetWarn}
@@ -2894,8 +2883,7 @@ export default function DashboardApp() {
                     go('campaigns', 'compose');
                   }}
                   onCheckReplies={handleCheckReadStatus}
-                  onAddTag={handleBulkAssignTag}
-                  onRemoveTag={handleBulkRemoveTag}
+                  onApplyTags={handleBulkApplyTags}
                   onAction={(p) => {
                     setBulkDeleteConfirm(false);
                     if (needsConfirm(p) && bulkPresetArmed !== p.id) { setBulkPresetArmed(p.id); setBulkPresetResult(null); return; }
@@ -3017,6 +3005,7 @@ export default function DashboardApp() {
         <FollowUps
           conversations={conversations}
           tags={tags}
+          tagGroups={store.tagGroups}
           handlers={taskHandlers}
           onApply={(mutations) => void mutateStore(mutations)}
           filters={followUpFilters}
@@ -3428,21 +3417,19 @@ function BulkPane(p: {
   offPage: number;
   /** A bulk save is in flight: actions pause so a second press can't hit the same selection. */
   busy: boolean;
-  tags: Tag[];
+  /** The selected contacts, for who holds which tag. */
+  selectedContacts: Conversation[];
   /** Actions with a button (readActionButtons). */
   actions: PresetAction[];
   store: Store;
   readScanRunning: boolean;
-  tagMode: 'assign' | 'remove';
-  onTagMode: (m: 'assign' | 'remove') => void;
   armedId: string | null;
   result: string | null;
   resultWarn: boolean;
   deleteConfirm: boolean;
   onMessage: () => void;
   onCheckReplies: () => void;
-  onAddTag: (tagId: string) => void;
-  onRemoveTag: (tagId: string) => void;
+  onApplyTags: (mutations: Mutation[]) => void | Promise<void>;
   onAction: (a: PresetAction) => void;
   onCancelArmed: () => void;
   onOpenAll: () => void;
@@ -3534,30 +3521,11 @@ function BulkPane(p: {
           </>
         )}
 
-        <div style={{ ...heading, display: 'flex', alignItems: 'center', gap: space.sm }}>
-          <span>Tags</span>
-          <span style={{ display: 'inline-flex', gap: 4, textTransform: 'none', letterSpacing: 0 }}>
-            <button onClick={() => p.onTagMode('assign')} aria-pressed={p.tagMode === 'assign'}
-              style={btn({ padding: '2px 8px', ...(p.tagMode === 'assign' ? { background: color.accent.base, color: color.surface.raised } : {}) })}>Add</button>
-            <button onClick={() => p.onTagMode('remove')} aria-pressed={p.tagMode === 'remove'}
-              style={btn({ padding: '2px 8px', ...(p.tagMode === 'remove' ? { background: color.accent.base, color: color.surface.raised } : {}) })}>Remove</button>
-          </span>
-        </div>
-        {p.tags.length === 0 ? (
+        <div style={heading}>Tags</div>
+        {Object.keys(p.store.tags).length === 0 ? (
           <Text size="small" tone="muted">No tags exist yet.</Text>
         ) : (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            {p.tags.map((tag) => (
-              <button
-                key={tag.id}
-                onClick={() => (p.tagMode === 'remove' ? p.onRemoveTag(tag.id) : p.onAddTag(tag.id))}
-                title={`${p.tagMode === 'remove' ? 'Remove' : 'Add'} “${tag.name}” ${p.tagMode === 'remove' ? 'from' : 'to'} all ${p.count}`}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 5, background: tag.color, color: onColor(tag.color), border: 'none', padding: '4px 10px', borderRadius: 12, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}
-              >
-                {p.tagMode === 'remove' ? '−' : '+'} {tag.name}
-              </button>
-            ))}
-          </div>
+          <BulkTagEditor tags={p.store.tags} groups={p.store.tagGroups} contacts={p.selectedContacts} onApply={p.onApplyTags} />
         )}
 
         <div style={heading}>More</div>

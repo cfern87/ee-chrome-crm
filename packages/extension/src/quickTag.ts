@@ -1,34 +1,32 @@
-// The panel header's "+ Tag": search every tag and put one on the contact
-// without opening any section of the panel.
+// The panel header's "+ Tag": search every tag and put several on the contact
+// — or take them off — without opening any section of the panel.
 //
-// The logic half only (what to list, what a pick writes); content.ts draws it.
+// The logic half only (what to list, what a click writes); content.ts draws it.
+// Rows, order, ranking and hints come from tagPicker.ts, the same as the
+// dashboard's picker, so a tag is found in the same place in both.
 // Plain module with no React, for the same reason as funnel.ts.
 
-import { oneTagRemovals, type Conversation, type Tag, type TagGroup } from './storage';
+import type { Conversation, Tag, TagGroup } from './storage';
 import type { Mutation } from './mutations';
-import { bucketTagsByGroup } from './tagGrouping';
 import { funnelsFor, isFunnelHiddenFor } from './funnel';
+import { creatableName, replacedNames, tagHint, tagPickerRows, tagPickerSections } from './tagPicker';
 
 export interface QuickTagOption {
   tag: Tag;
-  /** The contact already has it: listed so a search for it finds it, not pickable. */
+  /** The contact already has it: a click takes it off. */
   held: boolean;
   /** The tag's group and what picking it does there. '' for an ungrouped tag. */
   hint: string;
 }
 
-/** Names of the tags that picking `tagId` would take off the contact. */
-function replacedBy(conv: Conversation, tag: Tag, tags: Record<string, Tag>, groups: Record<string, TagGroup>): string[] {
-  return oneTagRemovals(conv, [tag.id], tags, groups).remove.map((id) => tags[id].name);
-}
+/** One line of the "+ Tag" list. */
+export type QuickTagRow =
+  | { kind: 'heading'; label: string; color?: string }
+  | { kind: 'tag'; option: QuickTagOption }
+  | { kind: 'create'; name: string };
 
-/** 0 = name starts with the query, 1 = a later word does, 2 = contains it, 3 = only the group name matches. */
-function matchRank(name: string, groupName: string, q: string): number | null {
-  const n = name.toLowerCase();
-  if (n.startsWith(q)) return 0;
-  if (n.split(/[^\p{L}\p{N}]+/u).some((w) => w.startsWith(q))) return 1;
-  if (n.includes(q)) return 2;
-  return groupName.toLowerCase().includes(q) ? 3 : null;
+function toOption(conv: Conversation, tag: Tag, held: boolean, tags: Record<string, Tag>, groups: Record<string, TagGroup>): QuickTagOption {
+  return { tag, held, hint: tagHint(tag, tags, groups, { conv, withGroup: true, withHidden: false }) };
 }
 
 /**
@@ -43,29 +41,33 @@ export function quickTagOptions(
   groups: Record<string, TagGroup>,
   query: string,
 ): QuickTagOption[] {
-  const q = query.trim().toLowerCase();
-  const ordered = bucketTagsByGroup(Object.values(tags), groups).flatMap((b) => b.tags);
-  const funnels = funnelsFor(conv, tags, groups);
+  return tagPickerRows({ tags, groups, query, conv, heldLast: true })
+    .map((r) => toOption(conv, r.tag, r.held, tags, groups));
+}
 
-  const rows: Array<QuickTagOption & { rank: number }> = [];
-  for (const tag of ordered) {
-    const group = tag.groupId ? groups[tag.groupId] : undefined;
-    const rank = q ? matchRank(tag.name, group?.name || '', q) : 0;
-    if (rank === null) continue;
-    const held = conv.tags.includes(tag.id);
-    const parts: string[] = [];
-    if (group) {
-      parts.push(group.name);
-      const view = funnels.find((v) => v.group.id === group.id);
-      if (view) parts.push(`stage ${view.stages.findIndex((s) => s.id === tag.id) + 1} of ${view.stages.length}`);
-      const replaced = held ? [] : replacedBy(conv, tag, tags, groups);
-      if (replaced.length) parts.push(`replaces ${replaced.join(', ')}`);
-    }
-    rows.push({ tag, held, hint: parts.join(' · '), rank });
+/**
+ * What the panel draws. Without a query the tags sit under their group
+ * headings, held ones in place (ticked), so the list reads like the contact's
+ * own tag sections. While searching it is the ranked list of quickTagOptions,
+ * ending in "Create" when no tag has that name yet.
+ */
+export function quickTagRows(
+  conv: Conversation,
+  tags: Record<string, Tag>,
+  groups: Record<string, TagGroup>,
+  query: string,
+): QuickTagRow[] {
+  if (!query.trim()) {
+    const rows = tagPickerRows({ tags, groups, conv });
+    return tagPickerSections(rows, { sort: 'group', query: '' }).flatMap((s): QuickTagRow[] => [
+      ...(s.label ? [{ kind: 'heading' as const, label: s.label, color: s.color }] : []),
+      ...s.rows.map((r) => ({ kind: 'tag' as const, option: toOption(conv, r.tag, r.held, tags, groups) })),
+    ]);
   }
-  // Stable sort: equal ranks keep the group order they came in.
-  rows.sort((a, b) => Number(a.held) - Number(b.held) || a.rank - b.rank);
-  return rows.map(({ tag, held, hint }) => ({ tag, held, hint }));
+  const out: QuickTagRow[] = quickTagOptions(conv, tags, groups, query).map((option) => ({ kind: 'tag', option }));
+  const name = creatableName(query, tags);
+  if (name) out.push({ kind: 'create', name });
+  return out;
 }
 
 export interface QuickTagPick {
@@ -76,6 +78,8 @@ export interface QuickTagPick {
   /** One line saying what happened. */
   notice: string;
 }
+
+const NOTHING: QuickTagPick = { mutations: [], funnelGroupId: null, notice: '' };
 
 /**
  * What picking `tagId` writes. A funnel hidden for this contact is shown again —
@@ -90,9 +94,9 @@ export function quickTagPick(
   groups: Record<string, TagGroup>,
 ): QuickTagPick {
   const tag = tags[tagId];
-  if (!tag || conv.tags.includes(tagId)) return { mutations: [], funnelGroupId: null, notice: '' };
+  if (!tag || conv.tags.includes(tagId)) return NOTHING;
 
-  const replaced = replacedBy(conv, tag, tags, groups);
+  const replaced = replacedNames(conv, tag, tags, groups);
   const notice = `Added ${tag.name}${replaced.length ? ` · replaced ${replaced.join(', ')}` : ''}`;
   const mutations: Mutation[] = [{ op: 'addTags', conversationId: conv.id, tagIds: [tagId] }];
   const view = funnelsFor(conv, tags, groups).find((v) => v.group.id === tag.groupId);
@@ -102,4 +106,32 @@ export function quickTagPick(
     mutations.push({ op: 'setFunnelHidden', conversationId: conv.id, groupId: view.group.id, hidden: false });
   }
   return { mutations, funnelGroupId: view.group.id, notice };
+}
+
+/** A click on a row: adds a tag the contact lacks (as quickTagPick), takes off one it holds. */
+export function quickTagToggle(
+  conv: Conversation,
+  tagId: string,
+  tags: Record<string, Tag>,
+  groups: Record<string, TagGroup>,
+): QuickTagPick {
+  const tag = tags[tagId];
+  if (!tag) return NOTHING;
+  if (!conv.tags.includes(tagId)) return quickTagPick(conv, tagId, tags, groups);
+  return {
+    mutations: [{ op: 'removeTags', conversationId: conv.id, tagIds: [tagId] }],
+    funnelGroupId: null,
+    notice: `Removed ${tag.name}`,
+  };
+}
+
+/** The "Create" row: one write that makes the tag and puts it on the contact. */
+export function quickTagCreate(conv: Conversation, rawName: string, color: string, id: string, ts: number): QuickTagPick {
+  const name = rawName.trim().replace(/\s+/g, ' ');
+  if (!name) return NOTHING;
+  return {
+    mutations: [{ op: 'createTag', tag: { id, name, color, createdAt: ts, updatedAt: ts }, attachTo: conv.id }],
+    funnelGroupId: null,
+    notice: `Created and added ${name}`,
+  };
 }

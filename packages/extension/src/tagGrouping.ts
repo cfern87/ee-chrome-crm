@@ -17,7 +17,7 @@ export interface TagBucket {
   tags: Tag[];
 }
 
-const UNGROUPED_KEY = '__ungrouped__';
+export const UNGROUPED_KEY = '__ungrouped__';
 
 /**
  * Sort order for tags within a single group (or the ungrouped bucket).

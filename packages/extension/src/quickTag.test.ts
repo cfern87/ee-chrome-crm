@@ -3,7 +3,7 @@
 // the tag" is asserted on the same state the panel draws from.
 
 import { describe, it, expect } from 'vitest';
-import { quickTagOptions, quickTagPick } from './quickTag';
+import { quickTagOptions, quickTagPick, quickTagRows, quickTagToggle, quickTagCreate } from './quickTag';
 import { funnelsFor, isFunnelHiddenFor } from './funnel';
 import { applyMutations } from './mutations';
 import { EMPTY_STORE, type Store, type Conversation, type Tag, type TagGroup } from './storage';
@@ -135,5 +135,69 @@ describe('quickTagPick', () => {
   it('writes nothing for a tag already held, or one that no longer exists', () => {
     expect(pick(makeStore(['vip']), 'vip').mutations).toEqual([]);
     expect(pick(makeStore(), 'gone').mutations).toEqual([]);
+  });
+});
+
+// ENGINEER'S SPEC — the Messenger panel's "+ Tag" as a multi-select: grouped
+// rows with headings, a held tag that can be taken off again, and a tag made
+// from the search when nothing matches. The panel stays open between picks.
+
+describe('quickTagRows', () => {
+  const kinds = (s: Store, q = '') => quickTagRows(s.conversations.c1, s.tags, s.tagGroups, q)
+    .map((r) => (r.kind === 'heading' ? `# ${r.label}` : r.kind === 'create' ? `+ ${r.name}` : r.option.tag.id));
+
+  it('heads each group, in group order, with no query — held tags stay in their group', () => {
+    expect(kinds(makeStore(['vip']))).toEqual([
+      '# Pipeline', 'lead', 'call', 'won', '# Temperature', 'hot', 'cold', '# Ungrouped', 'vip', 'recall',
+    ]);
+  });
+
+  it('is a ranked list without headings while searching, held last, ending in a create row', () => {
+    expect(kinds(makeStore(['call']), 'call')).toEqual(['recall', 'call', '+ call']);
+    expect(kinds(makeStore(), 'Brand new')).toEqual(['+ Brand new']);
+  });
+
+  it('offers no create row for a name that already exists', () => {
+    expect(kinds(makeStore(), 'vip')).toEqual(['vip']);
+  });
+});
+
+describe('quickTagToggle', () => {
+  const toggle = (s: Store, id: string) => {
+    const p = quickTagToggle(s.conversations.c1, id, s.tags, s.tagGroups);
+    return { ...p, conv: applyMutations(s, p.mutations, 5_000).store.conversations.c1 };
+  };
+
+  it('adds a tag the contact lacks, exactly as a pick does', () => {
+    const s = makeStore(['hot']);
+    const r = toggle(s, 'cold');
+    expect(r.conv.tags).toEqual(['cold']);
+    expect(r.notice).toBe('Added Cold · replaced Hot');
+  });
+
+  it('takes a held tag off again', () => {
+    const r = toggle(makeStore(['vip', 'lead']), 'vip');
+    expect(r.conv.tags).toEqual(['lead']);
+    expect(r.notice).toBe('Removed VIP');
+    expect(r.funnelGroupId).toBeNull();
+  });
+
+  it('does nothing for a tag that no longer exists', () => {
+    expect(toggle(makeStore(), 'gone').mutations).toEqual([]);
+  });
+});
+
+describe('quickTagCreate', () => {
+  it('makes the tag and puts it on the contact in one write', () => {
+    const s = makeStore();
+    const r = quickTagCreate(s.conversations.c1, '  Brand  new ', '#123456', 'new1', 42);
+    const out = applyMutations(s, r.mutations, 5_000).store;
+    expect(out.tags.new1).toMatchObject({ name: 'Brand new', color: '#123456', createdAt: 42 });
+    expect(out.conversations.c1.tags).toEqual(['new1']);
+    expect(r.notice).toBe('Created and added Brand new');
+  });
+
+  it('refuses an empty name', () => {
+    expect(quickTagCreate(makeStore().conversations.c1, '  ', '#123456', 'x', 1).mutations).toEqual([]);
   });
 });

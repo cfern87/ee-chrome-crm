@@ -8,7 +8,7 @@
 
 import { safeHref } from '../escape';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { Conversation, Tag } from '../storage';
+import type { Conversation, Tag, TagGroup } from '../storage';
 import type { Mutation } from '../mutations';
 import { allTasks, formatDue, isOverdue, priorityOf, rescheduleDue, RESCHEDULE_DAYS, TASK_PRIORITIES, type TaskEntry, type TaskPriority } from '../tasks';
 import {
@@ -23,6 +23,7 @@ import {
 import { useSyncedPref } from '../ui/prefs';
 import { SubNav, ReadStateChip, formatRelativeTime } from './shared';
 import { ContactPicker, PriorityBadge, PRIORITY_LABEL, TaskForm, useNow, type TaskHandlers } from './TasksPanel';
+import { TagPicker } from './TagPicker';
 
 /** Above this many chats, opening them takes a second click. */
 export const OPEN_CHATS_CONFIRM_OVER = 8;
@@ -35,6 +36,8 @@ const DUE_SLICES: DueSlice[] = ['all', 'overdue', 'today', 'week', 'later', 'non
 export interface FollowUpsProps {
   conversations: Conversation[];
   tags: Tag[];
+  /** For the tag filter's groups. */
+  tagGroups?: Record<string, TagGroup>;
   handlers: TaskHandlers;
   /** Several edits as one write. */
   onApply: (mutations: Mutation[]) => void;
@@ -330,9 +333,12 @@ function isTyping(el: EventTarget | null): boolean {
   return node.tagName === 'TEXTAREA' || node.tagName === 'SELECT';
 }
 
+const NO_GROUPS: Record<string, TagGroup> = {};
+
 export function FollowUps({
-  conversations, tags, handlers, onApply, filters, onFiltersChange, renderContact, onViewContacts, onMessage, onOpenChats,
+  conversations, tags, tagGroups = NO_GROUPS, handlers, onApply, filters, onFiltersChange, renderContact, onViewContacts, onMessage, onOpenChats,
 }: FollowUpsProps) {
+  const tagsById = useMemo(() => Object.fromEntries(tags.map((t) => [t.id, t])), [tags]);
   const now = useNow();
   const [groupBy, setGroupBy] = useSyncedPref<string>('followupsGroupBy', 'due');
   const by: GroupBy = groupBy === 'contact' || groupBy === 'priority' ? groupBy : 'due';
@@ -530,10 +536,17 @@ export function FollowUps({
               <option value="any">Any priority</option>
               {TASK_PRIORITIES.map((p) => <option key={p} value={p}>{PRIORITY_LABEL[p]} priority</option>)}
             </Select>
-            <Select aria-label="Contact tag" value={filters.tagId} onChange={(e) => set({ tagId: e.target.value })} style={{ width: 140 }}>
-              <option value="">Any tag</option>
-              {tags.slice().sort((a, b) => a.name.localeCompare(b.name)).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-            </Select>
+            <TagPicker
+              mode="single"
+              label="Contact tag"
+              placeholder="Any tag"
+              clearLabel="Any tag"
+              tags={tagsById}
+              groups={tagGroups}
+              selected={filters.tagId ? [filters.tagId] : []}
+              onChange={([tagId]) => set({ tagId: tagId || '' })}
+              style={{ width: 160 }}
+            />
             <Select aria-label="Reply state" value={filters.reply} onChange={(e) => set({ reply: e.target.value as ReplyFilter })} style={{ width: 160 }}>
               {(Object.keys(REPLY_LABELS) as ReplyFilter[]).map((r) => <option key={r} value={r}>{REPLY_LABELS[r]}</option>)}
             </Select>

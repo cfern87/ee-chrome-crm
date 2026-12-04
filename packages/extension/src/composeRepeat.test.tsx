@@ -103,6 +103,9 @@ function setup(initial: Partial<ComposerDraft>, workspaces: unknown = null) {
   return { el: container, sent, saved, opened };
 }
 
+/** A row of the open tag picker (portalled to <body>). */
+const tagOption = (name: string) => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+  .find((o) => o.querySelector('[data-tag-name]')?.textContent === name)!;
 const button = (el: HTMLElement, text: RegExp) => [...el.querySelectorAll('button')].find((b) => text.test(b.textContent || ''));
 const radio = (el: HTMLElement, i: number) => el.querySelectorAll<HTMLInputElement>('input[name="campaign-start-mode"]')[i];
 
@@ -171,7 +174,7 @@ describe('Compose: Repeating', () => {
 
     const narrowing = el.querySelector<HTMLElement>('[aria-label="Further narrow these results"]')!;
     await act(async () => { button(narrowing, /^\+ Choose$/)!.click(); });
-    await act(async () => { button(narrowing, /^VIP$/)!.click(); });
+    await act(async () => { tagOption('VIP').click(); });
     expect(button(el, /^Save repeating action/)!.textContent).toContain('0 matching now');
     await act(async () => { button(el, /^Save repeating action/)!.click(); });
     expect(readActions(saved.at(-1)!)[0]).toMatchObject({

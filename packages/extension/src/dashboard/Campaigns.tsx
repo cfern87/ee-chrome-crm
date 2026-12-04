@@ -39,8 +39,8 @@ import {
   MachineView, describeHold, sendBg, previewTags, formatRelativeTime, formatDateTime,
   minutes, describePace, readPace, paceToConfig, ProfileUrlEditor, CopyButton, type SendingPace,
 } from './shared';
-import { bucketTags, showsGroupLabels } from '../tagGrouping';
-import { QueryEditor, useSearchTagGrouping } from './SearchBuilder';
+import { QueryEditor } from './SearchBuilder';
+import { TagPicker } from './TagPicker';
 import { SavedSearchSelect } from './SavedSearchSelect';
 import { SendAsPicker, sendAsInvalid, type SendAsValue } from './SendAsPicker';
 import type { SendAsMode } from '../campaigns';
@@ -334,12 +334,8 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
   // possible messages, so it needs to be re-rollable to be worth anything.
   const [previewRoll, setPreviewRoll] = useState(0);
 
-  // The recipient picker's tag filter, bucketed by tag group on the same
-  // preference the advanced-search pickers use (off by default).
-  const [tagsGrouped, toggleTagsGrouped] = useSearchTagGrouping();
-  const tagBuckets = useMemo(() => bucketTags(tags, store.tagGroups, tagsGrouped), [tags, store.tagGroups, tagsGrouped]);
-  const showTagBucketLabels = showsGroupLabels(tagBuckets);
-  const tagsGroupable = tags.some((t) => t.groupId && store.tagGroups[t.groupId]);
+  // The recipient list's tag filter: the app's tag picker, one tag at a time.
+  const tagsById = useMemo(() => Object.fromEntries(tags.map((t) => [t.id, t])), [tags]);
 
   // Adopt whatever opened this composer — a selection from Contacts, or a
   // resend of a past campaign's failures. Consumed immediately so a later
@@ -1110,42 +1106,19 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
             style={{ ...inputStyle, marginBottom: 10 }}
           />
           {tags.length > 0 && (
-            <div style={{ marginBottom: 10 }}>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-                <button onClick={() => setFilterTag(null)} style={{ padding: '3px 9px', borderRadius: 12, border: `1px solid ${color.border.control}`, background: filterTag === null ? color.accent.base : color.surface.raised, color: filterTag === null ? color.surface.raised : color.text.secondary, fontSize: 11, cursor: 'pointer', fontWeight: 600 }}>
-                  All
-                </button>
-                {/* Same Group/Ungroup the advanced-search tag pickers get, on the
-                    same preference — this is a search filter too, and having one
-                    of them grouped and the other flat is just confusing. */}
-                {tagsGroupable && (
-                  <button
-                    onClick={toggleTagsGrouped}
-                    aria-pressed={tagsGrouped}
-                    title={tagsGrouped ? 'Show every tag in one list' : 'Split the tags by tag group'}
-                    style={{ marginLeft: 'auto', background: 'none', border: 'none', color: color.accent.base, fontSize: 11, fontWeight: 600, cursor: 'pointer', textDecoration: 'underline' }}
-                  >
-                    {tagsGrouped ? 'Ungroup' : 'Group'}
-                  </button>
-                )}
-              </div>
-              {tagBuckets.map((b) => (
-                <div key={b.key} style={{ marginTop: 6 }}>
-                  {showTagBucketLabels && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginBottom: 3 }}>
-                      {b.color && <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: 2, background: b.color, flexShrink: 0 }} />}
-                      <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: 0.4, textTransform: 'uppercase', color: color.text.muted }}>{b.label}</span>
-                    </div>
-                  )}
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                    {b.tags.map((t) => (
-                      <button key={t.id} onClick={() => setFilterTag(filterTag === t.id ? null : t.id)} style={{ padding: '3px 9px', borderRadius: 12, border: 'none', background: filterTag === t.id ? t.color : t.color + '33', color: filterTag === t.id ? color.surface.raised : t.color, fontSize: 11, cursor: 'pointer', fontWeight: 600 }}>
-                        {t.name}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ))}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+              <span style={{ fontSize: 12, color: color.text.muted }}>Tag</span>
+              <TagPicker
+                mode="single"
+                label="Filter recipients by tag"
+                tags={tagsById}
+                groups={store.tagGroups}
+                selected={filterTag ? [filterTag] : []}
+                onChange={(ids) => setFilterTag(ids[0] ?? null)}
+                placeholder="All tags"
+                clearLabel="All tags"
+                style={{ width: 220 }}
+              />
             </div>
           )}
           <div style={{ maxHeight: 460, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>

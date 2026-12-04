@@ -4,7 +4,7 @@
 // which is what DashboardApp keeps.
 
 import { safeHref } from '../escape';
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Store, Conversation, Tag, CustomFieldDef, TagGroup } from '../storage';
 import { tagGroupMode } from '../storage';
 import { tagDisplayOrder } from '../tagGrouping';
@@ -13,7 +13,6 @@ import {
   Button, Card, Chip, Input, SectionTitle, Select, Stack, Text,
   color, fontSize, fontWeight, radius, space,
 } from '../ui/primitives';
-import { layer } from '../ui/tokens';
 import { tint, onColor } from '../ui/contrast';
 import { useSyncedPref } from '../ui/prefs';
 import {
@@ -22,6 +21,7 @@ import {
 import { funnelsFor, hiddenFunnelIds, describeStage, stagePosition, stageTitle, type FunnelView } from '../funnel';
 import { ContactQuickActions, ContactWorkspace, NewTagRow, type QuickActionsState } from './ContactExtras';
 import { ContactTasks, type TaskHandlers } from './TasksPanel';
+import { TagPicker } from './TagPicker';
 import {
   displayHistory, groupHistory, messageFromArg, actorEmail,
   type AutomationChange, type AutomationRunInfo, type HistoryEvent,
@@ -249,6 +249,7 @@ export function TagFilter({
   const [expanded, setExpanded] = useState(false);
 
   const activeSet = useMemo(() => new Set(active), [active]);
+  const tagsById = useMemo(() => Object.fromEntries(tags.map((t) => [t.id, t])), [tags]);
   const hiddenCount = tags.filter((t) => t.hideInSidebar).length;
 
   // Every active filter stays visible, even one that is a hidden tag and the
@@ -380,6 +381,19 @@ export function TagFilter({
           ))}
 
           <div style={{ display: 'flex', alignItems: 'center', gap: space.md, flexWrap: 'wrap' }}>
+            {/* Every tag, searchable, by group, with counts — the chips above
+                are the quick way to the most used ones. */}
+            <TagPicker
+              mode="multi"
+              label="Filter by tag"
+              triggerLabel="Browse all"
+              showSelection={false}
+              tags={tagsById}
+              groups={tagGroups}
+              usage={usage}
+              selected={active}
+              onChange={onChange}
+            />
             {ranked.length > TAG_FILTER_VISIBLE && (
               <Button size="sm" variant="link" onClick={() => setExpanded(!expanded)}>
                 {expanded ? 'Show fewer' : `Show all ${ranked.length}`}
@@ -478,11 +492,10 @@ export interface ConvDetailProps {
   onMoved: (conversationId: string) => void;
 }
 
-export function ConvDetail({ conv, store, tags, fieldDefs, deleteConfirm, deleteConfirm2, grouped, taskHandlers, onClose, onDelete, onArchive, onOpen, onRemoveTag, onAddTag, onSetChoice, onSetStage, onSetCustomField, onRename, onSetProfileUrl, onStartDelete, onConfirmDelete1, onCancelDelete, quickActions, onSetFunnelHidden, onRemoveFromFunnel, onCreateTag, onMoved }: ConvDetailProps) {
+export function ConvDetail({ conv, store, fieldDefs, deleteConfirm, deleteConfirm2, grouped, taskHandlers, onClose, onDelete, onArchive, onOpen, onRemoveTag, onAddTag, onSetChoice, onSetStage, onSetCustomField, onRename, onSetProfileUrl, onStartDelete, onConfirmDelete1, onCancelDelete, quickActions, onSetFunnelHidden, onRemoveFromFunnel, onCreateTag, onMoved }: ConvDetailProps) {
   // Single-choice groups get their own dropdown (below the funnels), so their
   // tags aren't offered again in "add tag". Applied ones still show as chips.
-  const isChoiceTag = (t: Tag) => !!t.groupId && tagGroupMode(store.tagGroups[t.groupId]) === 'single';
-  const availableTags = tags.filter((t) => !conv.tags.includes(t.id) && !isChoiceTag(t));
+  const isChoiceTag = useCallback((t: Tag) => !!t.groupId && tagGroupMode(store.tagGroups[t.groupId]) === 'single', [store.tagGroups]);
   const choiceGroups = Object.values(store.tagGroups)
     .filter((g) => tagGroupMode(g) === 'single')
     .sort((a, b) => a.order - b.order || a.createdAt - b.createdAt)
@@ -495,8 +508,6 @@ export function ConvDetail({ conv, store, tags, fieldDefs, deleteConfirm, delete
       return { group, options, current };
     })
     .filter((c) => c.options.length > 0);
-  const [addingTag, setAddingTag] = useState(false);
-  const [tagSearch, setTagSearch] = useState('');
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState('');
 
@@ -516,16 +527,14 @@ export function ConvDetail({ conv, store, tags, fieldDefs, deleteConfirm, delete
   // a stage chip by hand keeps working exactly as it did.
   const funnels = funnelsFor(conv, store.tags, store.tagGroups);
   const hiddenFunnels = new Set(hiddenFunnelIds(conv, store.tagGroups));
-  const needle = tagSearch.trim().toLowerCase();
-  const matchingTags = availableTags.filter((t) => !needle || t.name.toLowerCase().includes(needle));
   const appliedBuckets = bucketTags(appliedTags, store.tagGroups, grouped);
-  const availableBuckets = bucketTags(matchingTags, store.tagGroups, grouped);
-  const pickTag = (tagId: string) => { onAddTag(tagId); setAddingTag(false); setTagSearch(''); };
   const showAppliedLabels = showsGroupLabels(appliedBuckets);
-  const showAvailableLabels = showsGroupLabels(availableBuckets);
+  // What the picker shows ticked: this contact's tags, less the single-choice
+  // ones (those have their own dropdowns above).
+  const pickerSelected = conv.tags.filter((id) => store.tags[id] && !isChoiceTag(store.tags[id]));
 
   // Reset rename editor whenever a different contact is shown.
-  useEffect(() => { setEditingName(false); setAddingTag(false); setTagSearch(''); }, [conv.id]);
+  useEffect(() => { setEditingName(false); }, [conv.id]);
 
   const startRename = () => { setNameDraft(conv.participantName || ''); setEditingName(true); };
   const commitRename = () => { onRename(nameDraft); setEditingName(false); };
@@ -735,62 +744,25 @@ export function ConvDetail({ conv, store, tags, fieldDefs, deleteConfirm, delete
           </div>
         )}
 
-        {availableTags.length > 0 && (
-          <div style={{ position: 'relative' }}>
-            <button
-              onClick={() => setAddingTag(!addingTag)}
-              style={{ border: `1px dashed ${color.border.control}`, background: color.surface.raised, color: color.text.muted, padding: '5px 12px', borderRadius: 12, fontSize: 12, cursor: 'pointer' }}
-            >
-              + Add tag
-            </button>
-            {addingTag && (
-              // Grouped the same way as the chips above, so picking a tag means
-              // looking in the same place you'd expect to find it.
-              <div style={{ position: 'absolute', top: '100%', left: 0, zIndex: layer.popover, background: color.surface.raised, border: `1px solid ${color.border.subtle}`, borderRadius: 8, boxShadow: '0 4px 12px rgba(0,0,0,0.12)', padding: 8, minWidth: 220, maxHeight: 320, overflowY: 'auto', marginTop: 4 }}>
-                <Input
-                  autoFocus
-                  type="search"
-                  value={tagSearch}
-                  onChange={(e) => setTagSearch(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && needle && availableBuckets[0]) { e.preventDefault(); pickTag(availableBuckets[0].tags[0].id); }
-                    if (e.key === 'Escape') { e.preventDefault(); if (tagSearch) setTagSearch(''); else setAddingTag(false); }
-                  }}
-                  placeholder="Search tags…"
-                  aria-label="Search tags"
-                  style={{ width: '100%', boxSizing: 'border-box', marginBottom: 4 }}
-                />
-                {matchingTags.length === 0 && <Text as="div" size="small" tone="muted">No tags match</Text>}
-                {availableBuckets.map((bucket) => (
-                  <div key={bucket.key}>
-                    {showAvailableLabels && (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 10px 3px' }}>
-                        <div style={{ width: 8, height: 8, borderRadius: 2, background: bucket.color || color.border.control, flexShrink: 0 }} />
-                        <span style={{ fontSize: 10, fontWeight: 700, color: color.text.muted, textTransform: 'uppercase', letterSpacing: 0.4 }}>
-                          {bucket.label}
-                        </span>
-                      </div>
-                    )}
-                    {/* Chips rather than rows: these were <div onClick>, so
-                        adding a tag was impossible without a mouse. */}
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: space.xs, padding: `${space.xxs}px ${space.sm}px ${space.sm}px` }}>
-                      {bucket.tags.map((tag) => (
-                        <Chip
-                          key={tag.id}
-                          label={tag.name}
-                          fill={tag.color}
-                          hidden={tag.hideInSidebar}
-                          title={tag.hideInSidebar ? HIDDEN_TAG_TITLE : undefined}
-                          onClick={() => pickTag(tag.id)}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+        {/* The app's tag picker: held tags ticked (a click takes one off),
+            grouped like the chips above, and a new tag made from the search. */}
+        <TagPicker
+          key={conv.id}
+          mode="multi"
+          label="Add tags"
+          triggerLabel="+ Add tag"
+          showSelection={false}
+          tags={store.tags}
+          groups={store.tagGroups}
+          conv={conv}
+          exclude={isChoiceTag}
+          selected={pickerSelected}
+          onChange={(next) => {
+            for (const id of next) if (!pickerSelected.includes(id)) onAddTag(id);
+            for (const id of pickerSelected) if (!next.includes(id)) onRemoveTag(id);
+          }}
+          onCreate={onCreateTag}
+        />
 
         <NewTagRow key={conv.id} onCreate={onCreateTag} />
       </div>

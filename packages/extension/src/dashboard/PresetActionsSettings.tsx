@@ -10,8 +10,8 @@
 // needs — so adding a fifth tag to a preset is one click and never a rethink
 // of the layout.
 
-import React, { useEffect, useRef, useState } from 'react';
-import type { Store, SaveResult, TagGroup } from '../storage';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import type { Store, SaveResult, Tag, TagGroup } from '../storage';
 import {
   PresetAction, PresetStep, PresetStepKind,
   readPresetActions, newPresetAction, describePreset, isDestructive, sendsMessages,
@@ -32,6 +32,7 @@ import { ensureHostPermission, TEST_PERMISSION_NOTE } from './WebhookSettings';
 import { QueryEditor } from './SearchBuilder';
 import { WORKER_NOT_LOADED } from '../product';
 import { SendAsPicker } from './SendAsPicker';
+import { TagPicker } from './TagPicker';
 import { LinkedTemplateSelect } from './MessageTemplates';
 
 const STEP_LABELS: Record<PresetStepKind, string> = {
@@ -419,6 +420,10 @@ function StepRow({ step, store, kinds, tags, fields, onChange, onRemove, onMove,
   onMove: (delta: number) => void;
 }) {
   const funnels = funnelStages(store.tags, store.tagGroups);
+  const notAStage = useCallback(
+    (t: Tag) => !funnels.some((f) => f.stages.some((st) => st.id === t.id)),
+    [funnels],
+  );
   return (
     <div style={{ background: color.surface.raised, borderRadius: radius.sm, padding: `${space.xs}px ${space.sm}px` }}>
     <Stack direction="row" gap="xs" align="center" wrap>
@@ -446,27 +451,20 @@ function StepRow({ step, store, kinds, tags, fields, onChange, onRemove, onMove,
         // Every funnel's stages, grouped by funnel and in stage order. The tag
         // id alone picks the option (it is unique across groups); the group is
         // stored beside it — see the step's comment in presets.ts.
-        <Select
-          value={step.tagId}
-          aria-label="Funnel step"
-          onChange={(e) => {
-            const tagId = e.target.value;
-            const f = funnels.find((x) => x.stages.some((s) => s.id === tagId));
-            if (f) onChange({ ...step, groupId: f.group.id, tagId });
+        <TagPicker
+          mode="single"
+          label="Funnel step"
+          placeholder="Choose a funnel step…"
+          tags={store.tags}
+          groups={store.tagGroups}
+          exclude={notAStage}
+          selected={step.tagId && funnels.some((f) => f.stages.some((st) => st.id === step.tagId)) ? [step.tagId] : []}
+          onChange={([tagId]) => {
+            const f = funnels.find((x) => x.stages.some((st) => st.id === tagId));
+            if (f && tagId) onChange({ ...step, groupId: f.group.id, tagId });
           }}
           style={{ width: 220 }}
-        >
-          {!funnels.some((f) => f.stages.some((s) => s.id === step.tagId)) && (
-            <option value={step.tagId}>Choose a funnel step…</option>
-          )}
-          {funnels.map((f) => (
-            <optgroup key={f.group.id} label={f.group.name}>
-              {f.stages.map((s, i) => (
-                <option key={s.id} value={s.id}>{i + 1}. {s.name}</option>
-              ))}
-            </optgroup>
-          ))}
-        </Select>
+        />
       )}
 
       {step.kind === 'advanceFunnel' && (
@@ -498,17 +496,16 @@ function StepRow({ step, store, kinds, tags, fields, onChange, onRemove, onMove,
       )}
 
       {(step.kind === 'addTag' || step.kind === 'removeTag') && (
-        <Select
-          value={step.tagId}
-          aria-label="Tag"
-          onChange={(e) => onChange({ ...step, tagId: e.target.value })}
-          style={{ width: 170 }}
-        >
-          <option value="">Choose a tag…</option>
-          {tags.map((t) => (
-            <option key={t.id} value={t.id}>{t.name}</option>
-          ))}
-        </Select>
+        <TagPicker
+          mode="single"
+          label="Tag"
+          placeholder="Choose a tag…"
+          tags={store.tags}
+          groups={store.tagGroups}
+          selected={step.tagId ? [step.tagId] : []}
+          onChange={([tagId]) => { if (tagId) onChange({ ...step, tagId }); }}
+          style={{ width: 200 }}
+        />
       )}
 
       {(step.kind === 'appendName' || step.kind === 'prependName') && (
