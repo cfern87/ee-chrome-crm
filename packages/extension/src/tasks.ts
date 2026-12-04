@@ -233,6 +233,17 @@ export function rescheduleDue(t: Pick<FollowUpTask, 'dueAt' | 'allDay'>, days: n
   return dueFromOffset(days, `${pad(d.getHours())}:${pad(d.getMinutes())}`, now);
 }
 
+/**
+ * New due date for a picked calendar day ("Date…" next to the +N chips): same
+ * rule as rescheduleDue — a timed task keeps its time of day, anything else
+ * becomes all-day. Null for an empty or malformed date.
+ */
+export function rescheduleToDate(t: Pick<FollowUpTask, 'dueAt' | 'allDay'>, date: string): { dueAt: number; allDay: boolean } | null {
+  const time = t.dueAt === undefined || t.allDay ? '' : dueToInputs(t).time;
+  const next = inputsToDue(date, time);
+  return next.dueAt === null ? null : { dueAt: next.dueAt, allDay: next.allDay };
+}
+
 /** A due date as the pair of values a date and a time input hold. */
 export function dueToInputs(t: Pick<FollowUpTask, 'dueAt' | 'allDay'>): { date: string; time: string } {
   if (t.dueAt === undefined) return { date: '', time: '' };

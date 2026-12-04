@@ -4,7 +4,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   newTask, patchTask, pruneDoneTasks, isOverdue, bucketOf, dueFromOffset, inputsToDue, dueToInputs,
-  nextDueAt, sortTasks, normalizeTask, rescheduleDue, MAX_DONE_TASKS, type FollowUpTask,
+  nextDueAt, sortTasks, normalizeTask, rescheduleDue, rescheduleToDate, MAX_DONE_TASKS, type FollowUpTask,
 } from './tasks';
 import { applyMutations } from './mutations';
 import { stepsFor, readPresetActions, writePresetActions, type PresetAction } from './presets';
@@ -44,6 +44,24 @@ describe('rescheduleDue', () => {
 
   it('gives an undated task an all-day due date', () => {
     expect(rescheduleDue(task('a'), 7, NOW)).toEqual({ dueAt: day(2026, 9, 23), allDay: true });
+  });
+});
+
+describe('rescheduleToDate', () => {
+  it('moves an all-day task to the picked day', () => {
+    const late = task('a', { dueAt: day(2026, 9, 1), allDay: true });
+    expect(rescheduleToDate(late, '2026-10-02')).toEqual({ dueAt: day(2026, 10, 2), allDay: true });
+  });
+
+  it('keeps the time of day of a timed task', () => {
+    const timed = task('a', { dueAt: day(2026, 9, 10, 14, 30) });
+    expect(rescheduleToDate(timed, '2026-12-25')).toEqual({ dueAt: day(2026, 12, 25, 14, 30), allDay: false });
+  });
+
+  it('gives an undated task an all-day due date, and refuses a bad date', () => {
+    expect(rescheduleToDate(task('a'), '2026-11-03')).toEqual({ dueAt: day(2026, 11, 3), allDay: true });
+    expect(rescheduleToDate(task('a'), '')).toBeNull();
+    expect(rescheduleToDate(task('a'), '2026-1')).toBeNull();
   });
 });
 

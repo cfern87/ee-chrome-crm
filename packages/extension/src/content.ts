@@ -28,7 +28,7 @@ import {
   type PresetAction, type PresetCampaignSend, type PresetWebhookSend,
 } from './presets';
 import {
-  openTasksOf, sortTasks, isOverdue, formatDue, priorityOf, newTask, dueFromOffset, inputsToDue, rescheduleDue,
+  openTasksOf, sortTasks, isOverdue, formatDue, priorityOf, newTask, dueFromOffset, inputsToDue, rescheduleDue, rescheduleToDate, dueToInputs,
   RESCHEDULE_DAYS, TASK_TITLE_MAX,
 } from './tasks';
 import { PRODUCT_NAME, WORKER_NOT_LOADED } from './product';
@@ -1654,6 +1654,8 @@ let funnelCustom: string | null = null;
 // Three days is the default because "follow up" almost never means "later
 // today". Tomorrow is offered as a choice but isn't the default.
 const taskDraft: { title: string; due: string; date: string } = { title: '', due: '3', date: '' };
+/** The open task whose "Date…" chip was pressed: its date field shows under the chips. */
+let reschedPickId: string | null = null;
 let taskTitleFocused = false;
 
 /** How many open follow-ups the panel lists before pointing at the dashboard. */
@@ -2129,7 +2131,11 @@ function tasksSectionHtml(conv: Conversation): string {
           <div class="fb-crm-task-due">${escapeHtml(formatDue(t, now))}</div>
           <div class="fb-crm-task-resched" role="group" aria-label="Reschedule">${RESCHEDULE_DAYS
             .map((n) => `<button type="button" data-task-resched="${escapeAttr(t.id)}" data-days="${n}" title="${n === 1 ? 'Due tomorrow' : `Due ${n} days from today`}">+${n}d</button>`)
-            .join('')}</div>
+            .join('')}<button type="button" data-task-resched-pick="${escapeAttr(t.id)}" aria-expanded="${reschedPickId === t.id}"
+              title="Pick the day it's due">Date…</button></div>
+          ${reschedPickId === t.id ? `<input type="date" class="fb-crm-task-resched-date" data-task-resched-date="${escapeAttr(t.id)}"
+            aria-label="New due date: ${escapeAttr(t.title)}" min="${dateInputValue(now)}" max="${dateInputValue(now + 5 * 366 * 86_400_000)}"
+            value="${escapeAttr(t.dueAt !== undefined && t.dueAt >= now ? dueToInputs(t).date : '')}" />` : ''}
         </div>
       </div>`;
   }).join('');
@@ -3437,6 +3443,47 @@ function wirePanelTasks(conv: Conversation) {
         await mutate([{ op: 'updateTask', conversationId: threadId, taskId: t.id, patch }]);
         await renderPanel();
       });
+    });
+  });
+
+  // "Date…": show a date field for that task (pressed again, hide it). A day
+  // picked from the calendar, or typed and confirmed, becomes the due date.
+  panelEl.querySelectorAll<HTMLButtonElement>('[data-task-resched-pick]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.taskReschedPick!;
+      reschedPickId = reschedPickId === id ? null : id;
+      void renderPanel().then(() => {
+        const el = panelEl?.querySelector<HTMLInputElement>('[data-task-resched-date]');
+        if (!el) return;
+        el.focus();
+        try { el.showPicker(); } catch { /* no user activation left: the field's own icon still works */ }
+      });
+    });
+  });
+
+  panelEl.querySelectorAll<HTMLInputElement>('[data-task-resched-date]').forEach(el => {
+    let done = false;
+    wireDateInput(el, {
+      hold: holdForDate,
+      release: closeDatePicker,
+      commit: () => {
+        if (done || !el.value || !isUsableDate(el)) return;
+        const t = openTasksOf(conv).find((x) => x.id === el.dataset.taskReschedDate);
+        const patch = t && rescheduleToDate(t, el.value);
+        if (!t || !patch) return;
+        done = true;
+        reschedPickId = null;
+        el.disabled = true;
+        void panelAction(async () => {
+          await mutate([{ op: 'updateTask', conversationId: threadId, taskId: t.id, patch }]);
+          await renderPanel();
+        });
+      },
+    });
+    el.addEventListener('keydown', e => {
+      if (e.key !== 'Escape') return;
+      reschedPickId = null;
+      void renderPanel();
     });
   });
 
