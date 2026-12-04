@@ -116,17 +116,16 @@ function ConditionLine({ node }: { node: Extract<OutlineNode, { type: 'condition
   );
 }
 
-function OutlineGroup({ node, depth, accentFor, isRoot }: {
+function OutlineGroup({ node, depth, accentFor, hideNote }: {
   node: OutlineGroupNode;
   depth: number;
   accentFor: (depth: number) => string;
-  isRoot?: boolean;
+  hideNote?: boolean;
 }) {
   const accent = accentFor(depth);
   return (
     <div style={{ borderLeft: `3px solid ${accent}`, paddingLeft: 8 }}>
-      {/* The outermost note is already on screen, right under the pointer. */}
-      {!isRoot && node.note && <div style={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{node.note}</div>}
+      {!hideNote && node.note && <div style={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{node.note}</div>}
       <div style={{ fontSize: 11, fontWeight: 600, color: node.negate ? color.danger.base : accent, marginBottom: 2 }}>
         {groupHeading(node)}
       </div>
@@ -174,13 +173,20 @@ export function placeTip(card: { top: number; bottom: number; left: number }, ti
   return { left, top, width, maxHeight };
 }
 
-export function CollapsedGroup({ group, fields, ctx, depth, accentFor, onExpand }: {
+export function CollapsedGroup({ group, fields, ctx, depth, accentFor, onExpand, title, action = 'click to edit', dataAttrs, label }: {
   group: QueryGroup;
   fields: FieldDef[];
   ctx: QueryContext;
   depth: number;
   accentFor: (depth: number) => string;
   onExpand: () => void;
+  /** What the card says; a group's own note when not given. */
+  title?: React.ReactNode;
+  /** What clicking does, in the card's hint line. */
+  action?: string;
+  /** Marks the card for tests and styling; `data-collapsed-group` when not given. */
+  dataAttrs?: Record<string, string>;
+  label?: string;
 }) {
   const accent = accentFor(depth);
   const tipId = useId();
@@ -224,8 +230,9 @@ export function CollapsedGroup({ group, fields, ctx, depth, accentFor, onExpand 
     <>
       <button type="button"
         ref={card}
-        data-collapsed-group={group.id}
+        {...(dataAttrs || { 'data-collapsed-group': group.id })}
         aria-expanded={false}
+        aria-label={label}
         aria-describedby={open ? tipId : undefined}
         onClick={() => { now(false); onExpand(); }}
         onMouseEnter={() => later(true, HOVER_OPEN_MS)}
@@ -243,11 +250,11 @@ export function CollapsedGroup({ group, fields, ctx, depth, accentFor, onExpand 
         {/* width 0 + flex: the note wraps to the panel instead of widening it. */}
         <span style={{ flex: 1, width: 0, minWidth: 0 }}>
           <span style={{ display: 'block', fontSize: 12, fontWeight: 600, lineHeight: '18px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-            {group.note}
+            {title ?? group.note}
           </span>
           <span style={{ display: 'block', fontSize: 11, color: color.text.muted, marginTop: 2 }}>
             {group.negate && <span style={{ color: color.danger.base, fontWeight: 700 }}>NOT group · </span>}
-            {total} condition{total === 1 ? '' : 's'} hidden · hover to preview · click to edit
+            {total} condition{total === 1 ? '' : 's'} hidden · hover to preview · {action}
             {unfinished > 0 && <span style={{ color: color.warning.base }}> · ⚠ {unfinished} unfinished (ignored)</span>}
           </span>
         </span>
@@ -272,7 +279,8 @@ export function CollapsedGroup({ group, fields, ctx, depth, accentFor, onExpand 
             border: `1px solid ${color.border.subtle}`, borderRadius: radius.sm, boxShadow: elevation.lg,
           }}
         >
-          <OutlineGroup node={outline} depth={depth} accentFor={accentFor} isRoot />
+          {/* A group's own note is already on screen, right under the pointer. */}
+          <OutlineGroup node={outline} depth={depth} accentFor={accentFor} hideNote={title === undefined} />
         </div>,
         document.body
       )}

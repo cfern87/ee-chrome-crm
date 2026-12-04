@@ -554,6 +554,95 @@ function ConditionRow({ cond, fields, ctx, onChange, onRemove }: ConditionRowPro
       {!issue && !refIssue && field?.hint && (
         <div style={{ fontSize: 11, color: color.text.muted, marginTop: 4 }}>{field.hint}</div>
       )}
+      {kind === 'savedSearch' && def?.arity === 'multi' && (
+        <SavedSearchRefs ids={cond.values || []} fields={fields} ctx={ctx} />
+      )}
+    </div>
+  );
+}
+
+// ---- "is in saved search": what each chosen search does ------------------
+//
+// Each chosen search shows the way a group folded behind its note does: its
+// name, a count, an outline on hover, and a click to open its conditions —
+// read only, since the search itself is edited in the saved searches library.
+
+function SavedSearchRefs({ ids, fields, ctx }: { ids: string[]; fields: FieldDef[]; ctx: QueryContext }) {
+  const found = ids.map((id) => ctx.savedSearches?.[id]).filter((s): s is SavedSearch => !!s);
+  if (!found.length) return null;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 6 }}>
+      {found.map((s) => <SavedSearchRef key={s.id} search={s} fields={fields} ctx={ctx} />)}
+    </div>
+  );
+}
+
+function SavedSearchRef({ search, fields, ctx }: { search: SavedSearch; fields: FieldDef[]; ctx: QueryContext }) {
+  const [open, setOpen] = useState(false);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+  useEffect(() => {
+    if (open && refocus.current) { refocus.current = false; toggle.current?.focus(); }
+  }, [open]);
+  const about = search.description?.trim();
+  const scope = search.archiveScope && search.archiveScope !== 'active' ? ` · archived: ${search.archiveScope}` : '';
+  const title = (
+    <>
+      <span style={{ fontSize: 10, fontWeight: 700, color: color.text.muted, textTransform: 'uppercase', letterSpacing: 0.3 }}>Saved search · </span>
+      {search.name}
+      {about && <span style={{ display: 'block', fontWeight: 400, color: color.text.secondary }}>{about}</span>}
+    </>
+  );
+  if (!open) {
+    return (
+      <CollapsedGroup
+        group={search.query}
+        fields={fields}
+        ctx={ctx}
+        depth={1}
+        accentFor={() => color.special.base}
+        title={title}
+        action="click to show"
+        label={`Saved search ${search.name}: show its conditions`}
+        dataAttrs={{ 'data-saved-search-ref': search.id }}
+        onExpand={() => { refocus.current = true; setOpen(true); }}
+      />
+    );
+  }
+  return (
+    <div
+      data-saved-search-ref-open={search.id}
+      style={{ border: `1px solid ${color.special.base}33`, borderLeft: `3px solid ${color.special.base}`, borderRadius: 6, padding: 8, background: '#fafbfc' }}
+    >
+      <div style={{ display: 'flex', gap: 6, alignItems: 'flex-start', marginBottom: 6 }}>
+        <button type="button"
+          ref={toggle}
+          onClick={() => setOpen(false)}
+          aria-expanded={true}
+          title="Hide this search's conditions"
+          style={iconBtn}
+        >
+          ▾ Collapse
+        </button>
+        <div style={{ flex: 1, width: 0, minWidth: 0, fontSize: 12, fontWeight: 600, lineHeight: '18px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+          {title}
+          <span style={{ display: 'block', fontSize: 11, fontWeight: 400, color: color.text.muted }}>
+            Preview only — change it in Manage saved searches{scope}
+          </span>
+        </div>
+      </div>
+      <fieldset disabled style={{ border: 'none', margin: 0, padding: 0, minWidth: 0, pointerEvents: 'none', opacity: 0.9 }}>
+        <ReadOnlyContext.Provider value={true}>
+          <QueryEditor
+            query={search.query}
+            onChange={() => { /* read only */ }}
+            tags={ctx.tags}
+            tagGroups={ctx.tagGroups}
+            fieldDefs={ctx.fieldDefs}
+            savedSearches={ctx.savedSearches}
+          />
+        </ReadOnlyContext.Provider>
+      </fieldset>
     </div>
   );
 }
