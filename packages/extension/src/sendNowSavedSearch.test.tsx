@@ -68,7 +68,7 @@ const button = (el: HTMLElement, text: RegExp) => [...el.querySelectorAll('butto
 const click = async (el: Element) => { await act(async () => { (el as HTMLElement).click(); }); };
 
 describe('send now to a saved search', () => {
-  it('offers Saved search and Pick contacts, not By tag', () => {
+  it('offers Saved search and Pick contacts', () => {
     const el = render(<Composer initial={storeWith()} start={{}} />);
     const options = [...el.querySelectorAll('[aria-label="Who it goes to"] button')].map((b) => b.textContent);
     expect(options).toEqual(['Saved search', 'Pick contacts']);

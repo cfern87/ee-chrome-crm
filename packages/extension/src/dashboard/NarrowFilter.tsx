@@ -10,7 +10,7 @@ import { QueryEditor } from './SearchBuilder';
 import { Stack, Text, Toggle, color, space } from '../ui/primitives';
 
 /** Starts on a tag condition, the commonest way to narrow a list. */
-function startingFilter(): QueryGroup {
+export function startingFilter(): QueryGroup {
   return { ...emptyQuery(), children: [newCondition('tags', 'tags')] };
 }
 

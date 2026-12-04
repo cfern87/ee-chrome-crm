@@ -299,6 +299,7 @@ export interface CampaignSource {
  * Who a scheduled campaign is for, as a RULE rather than a list:
  * - 'tags': contacts carrying any (or all) of these tags at the start time;
  * - 'savedSearch': whoever that saved search matches at the start time;
+ * - 'filtered': likewise, for a custom or further narrowed search;
  * - 'contacts': the people picked by hand. Their membership can't change, but
  *   they are still re-read then — someone archived or deleted since is dropped,
  *   and names and chat links are the current ones.
@@ -306,6 +307,10 @@ export interface CampaignSource {
 export type CampaignAudience =
   | { kind: 'tags'; tagIds: string[]; match: 'any' | 'all' }
   | { kind: 'savedSearch'; savedSearchId: string }
+  // Conditions written in the composer: a one-off custom search, or (with
+  // savedSearchId) a saved search narrowed further. Its own kind so a build
+  // that doesn't know it can't read it as the whole saved search.
+  | { kind: 'filtered'; savedSearchId?: string; filter: QueryGroup }
   | { kind: 'contacts'; ids: string[] };
 
 /** A scheduled campaign whose start time has come. */

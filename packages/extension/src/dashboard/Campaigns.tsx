@@ -39,18 +39,18 @@ import {
   minutes, describePace, readPace, paceToConfig, ProfileUrlEditor, CopyButton, type SendingPace,
 } from './shared';
 import { bucketTags, showsGroupLabels } from '../tagGrouping';
-import { useSearchTagGrouping } from './SearchBuilder';
+import { QueryEditor, useSearchTagGrouping } from './SearchBuilder';
 import { SavedSearchSelect } from './SavedSearchSelect';
 import { SendAsPicker, sendAsInvalid, type SendAsValue } from './SendAsPicker';
 import type { SendAsMode } from '../campaigns';
 import { TemplateInsertPicker, SaveAsTemplate, LinkedTemplateSelect } from './MessageTemplates';
 import { readTemplates, resolveMessage } from '../templates';
 import { effectivePace } from '../pace';
-import { readActions, writeActions, contactsPassingCondition, filterIsComplete, savedSearchProblem, MAX_AUTOMATIONS } from '../automations';
-import { NarrowFilter } from './NarrowFilter';
-import type { QueryGroup } from '../search';
+import { readActions, writeActions, filterIsComplete, savedSearchProblem, MAX_AUTOMATIONS } from '../automations';
+import { NarrowFilter, startingFilter } from './NarrowFilter';
+import { isQueryEmpty, type QueryGroup } from '../search';
 import { repeatTooOften } from '../actionMessages';
-import { defaultRepeat, repeatAction, tagsAsSearch, type RepeatDraft } from '../composeRepeat';
+import { defaultRepeat, repeatAction, customAsSearch, type RepeatDraft } from '../composeRepeat';
 import { RepeatControls } from './RepeatControls';
 import { isTeamWorkspace } from '../team';
 import type { WorkspacesView } from '../teamService';
@@ -247,18 +247,22 @@ export interface ComposerDraft {
   /** Scheduled only: send this saved template as it reads at the start time
    *  (Campaign.templateId). `template` keeps what was typed. */
   templateId?: string;
-  /** Scheduled only: who it's for, worked out at the start time (CampaignAudience). */
-  audienceKind?: CampaignAudience['kind'];
-  audienceTagIds?: string[];
-  audienceMatch?: 'any' | 'all';
+  /** Who it's for: ticked people, or a search worked out when it goes. */
+  audienceKind?: 'savedSearch' | 'contacts';
+  /** A saved search's id, or CUSTOM_SEARCH. */
   audienceSearchId?: string;
-  /** Repeating on a saved search: extra conditions for this action only (Automation.when). */
+  /** The conditions typed under “Custom search…”. */
+  audienceCustom?: QueryGroup;
+  /** Extra conditions on top of the saved search, for this send or action only. */
   audienceNarrow?: QueryGroup;
   /** Picker narrowed to these ids (see ComposeSeed.restrict), or null for everyone. */
   restrictTo: string[] | null;
   /** Where a narrowed picker came from, shown above it. */
   note: string | null;
 }
+
+/** The “Custom search…” entry in the composer's saved search list. */
+export const CUSTOM_SEARCH = '__custom__';
 
 export function emptyComposerDraft(pace: SendingPace): ComposerDraft {
   return { template: '', selected: [], dryRun: false, skipIfUnread: false, sendAs: 'profile', pace, restrictTo: null, note: null };
@@ -383,36 +387,40 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
   // those people are re-read then (archived since = dropped).
   const isLater = draft.startMode === 'later';
   // Repeating is saved as an action, which runs on a saved search: picked
-  // contacts aren't offered, and tags have to be saved as a search first.
+  // contacts aren't offered, and a custom search has to be saved first.
   const isRepeat = draft.startMode === 'repeat';
   const repeat = draft.repeat ?? defaultRepeat();
   const [savedRepeat, setSavedRepeat] = useState<{ id: string; name: string; team: boolean } | null>(null);
   const scheduledStart = isLater ? parseLocalDateTime(draft.startAt) : undefined;
-  const audienceKind: CampaignAudience['kind'] = isLater
-    ? (draft.audienceKind || 'contacts')
-    : isRepeat ? (draft.audienceKind === 'tags' ? 'tags' : 'savedSearch')
-    // Sending now: a saved search or hand-picked people (tags aren't offered).
-    : draft.audienceKind === 'savedSearch' ? 'savedSearch' : 'contacts';
+  const audienceKind: 'savedSearch' | 'contacts' = isRepeat ? 'savedSearch' : draft.audienceKind || 'contacts';
   const isNow = !isLater && !isRepeat;
-  const audienceTagIds = draft.audienceTagIds || [];
-  const audienceMatch = draft.audienceMatch || 'any';
-  const draftAudience = useMemo<CampaignAudience | null>(() => {
-    if (audienceKind === 'tags') return audienceTagIds.length ? { kind: 'tags', tagIds: audienceTagIds, match: audienceMatch } : null;
-    if (audienceKind === 'savedSearch') return draft.audienceSearchId ? { kind: 'savedSearch', savedSearchId: draft.audienceSearchId } : null;
-    return selectedWithUrl.length ? { kind: 'contacts', ids: selectedWithUrl.map((c) => c.id) } : null;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [audienceKind, audienceTagIds.join(','), audienceMatch, draft.audienceSearchId, selectedWithUrl.map((c) => c.id).join(',')]);
-  // "Right now that's N people" for a tag / saved-search audience.
-  // A repeating action can narrow its saved search with conditions of its own.
-  const narrow = isRepeat && audienceKind === 'savedSearch' ? draft.audienceNarrow : undefined;
+  // With no saved searches yet, the custom one is the only thing to offer.
+  const hasSearches = Object.keys(store.savedSearches || {}).length > 0;
+  const pickedSearch = draft.audienceSearchId;
+  const searchId = pickedSearch === CUSTOM_SEARCH || (pickedSearch && store.savedSearches[pickedSearch])
+    ? pickedSearch : hasSearches ? '' : CUSTOM_SEARCH;
+  const isCustom = searchId === CUSTOM_SEARCH;
+  const [blankCustom] = useState(startingFilter);
+  const custom = draft.audienceCustom ?? blankCustom;
+  const narrow = !isCustom && searchId ? draft.audienceNarrow : undefined;
+  const customReady = !isQueryEmpty(custom) && filterIsComplete(custom, store);
   const narrowReady = filterIsComplete(narrow, store);
-  const audiencePreview = useMemo(() => {
-    if (audienceKind === 'contacts' || !draftAudience || !narrowReady) return null;
-    const all = resolveAudience(draftAudience, store);
-    if (!narrow) return all;
-    const passes = new Set(contactsPassingCondition({ when: narrow }, Object.keys(store.conversations), store));
-    return { ...all, recipients: all.recipients.filter((r) => passes.has(r.threadId)) };
-  }, [audienceKind, draftAudience, store, narrow, narrowReady]);
+  const draftAudience = useMemo<CampaignAudience | null>(() => {
+    if (audienceKind === 'contacts') return selectedWithUrl.length ? { kind: 'contacts', ids: selectedWithUrl.map((c) => c.id) } : null;
+    if (isCustom) return customReady ? { kind: 'filtered', filter: custom } : null;
+    if (!searchId || !narrowReady) return null;
+    return narrow ? { kind: 'filtered', savedSearchId: searchId, filter: narrow } : { kind: 'savedSearch', savedSearchId: searchId };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [audienceKind, searchId, custom, customReady, narrow, narrowReady, selectedWithUrl.map((c) => c.id).join(',')]);
+  // "Right now that's N people" for a search audience.
+  const audiencePreview = useMemo(
+    () => (audienceKind === 'contacts' || !draftAudience ? null : resolveAudience(draftAudience, store)),
+    [audienceKind, draftAudience, store],
+  );
+  // Why a search audience isn't ready to use yet.
+  const searchUnready = !searchId ? 'Pick a saved search.'
+    : isCustom ? 'Finish every condition in the custom search.'
+      : 'Finish every condition under “Further narrow these results”, or switch it off.';
   const readyCount = audienceKind === 'contacts' ? selectedWithUrl.length : audiencePreview?.recipients.length ?? 0;
 
   // "If you start this now": the new campaign dropped into the live queue, so
@@ -527,8 +535,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
   // Repeating: saved as an action, then listed in Upcoming like any other.
   const saveRepeat = async () => {
     if (!updateStore) { setError('Repeating messages can’t be saved from here.'); return; }
-    if (audienceKind === 'tags') { setError('Save these tags as a search first, under Recipients: a repeating message runs on a saved search.'); return; }
-    const searchId = draft.audienceSearchId;
+    if (isCustom) { setError('Save this custom search first, under Recipients: a repeating message runs on a saved search.'); return; }
     if (!searchId || !store.savedSearches[searchId]) { setError('Pick a saved search.'); return; }
     const searchProblem = savedSearchProblem(store.savedSearches[searchId], store);
     if (searchProblem) { setError(searchProblem); return; }
@@ -579,12 +586,12 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
       if (!scheduledStart) { setError('Pick when to start sending.'); return; }
       if (scheduledStart <= Date.now()) { setError('The start time has already passed — pick a later one, or send now.'); return; }
       if (!draftAudience) {
-        setError(audienceKind === 'tags' ? 'Pick at least one tag.' : audienceKind === 'savedSearch' ? 'Pick a saved search.' : 'Select at least one recipient with a saved chat URL.');
+        setError(audienceKind === 'savedSearch' ? searchUnready : 'Select at least one recipient with a saved chat URL.');
         return;
       }
       if (audiencePreview?.blocked) { setError(audiencePreview.blocked); return; }
     } else if (audienceKind === 'contacts' && selectedWithUrl.length === 0) { setError('Select at least one recipient with a saved chat URL.'); return; }
-    else if (audienceKind !== 'contacts' && !draftAudience) { setError('Pick a saved search.'); return; }
+    else if (audienceKind !== 'contacts' && !draftAudience) { setError(searchUnready); return; }
     if (minDelay > maxDelay) { setError('Min delay cannot be greater than max delay.'); return; }
     if (pauseMin > pauseMax) { setError('Min pause cannot be greater than max pause.'); return; }
     if (sendAsInvalid(sendAsValue)) { setError('The Page id must be digits only, or left blank for any Page.'); return; }
@@ -600,12 +607,12 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
       : null;
     if (searched) {
       const problem = searched.blocked || searched.missing
-        || (searched.recipients.length === 0 ? 'Nobody with a saved chat URL matches that saved search right now.' : null);
+        || (searched.recipients.length === 0 ? 'Nobody with a saved chat URL matches that search right now.' : null);
       if (problem) { setError(problem); return; }
     }
 
     setStarting(true);
-    // A scheduled tag or saved-search audience is recorded by the background when it starts.
+    // A scheduled search audience is recorded by the background when it starts.
     const source = searched
       ? { parts: [{ ...audiencePart(searched.audience, store), count: searched.recipients.length, matched: searched.matched }] }
       : audienceKind === 'contacts'
@@ -832,7 +839,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
                 <span style={{ color: color.text.muted }}>{isRepeat ? ' — worked out again at each run' : isLater ? ' — worked out again when it starts' : ' — worked out again when you start'}</span>
               </>
             ) : audienceKind !== 'contacts' ? (
-              <span style={{ color: color.text.muted }}>{audienceKind === 'tags' ? 'No tags picked yet' : 'No saved search picked yet'}</span>
+              <span style={{ color: color.text.muted }}>{!searchId ? 'No saved search picked yet' : 'Search conditions not finished yet'}</span>
             ) : (
               <>
                 <strong>{selectedWithUrl.length}</strong> recipient{selectedWithUrl.length !== 1 ? 's' : ''} ready
@@ -926,7 +933,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
                   type="radio"
                   name="campaign-start-mode"
                   checked={isRepeat}
-                  onChange={() => patch({ startMode: 'repeat', repeat, audienceKind: draft.audienceKind === 'tags' ? 'tags' : 'savedSearch' })}
+                  onChange={() => patch({ startMode: 'repeat', repeat, audienceKind: 'savedSearch' })}
                 />
                 Repeating
               </label>
@@ -935,8 +942,8 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
             {isLater && (
               <div style={{ marginTop: 6, fontSize: 12, color: color.accent.hover, lineHeight: 1.4 }}>
                 Held until then. Who it goes to is worked out <strong>when it starts</strong>, not now — choose the
-                audience under Recipients (by tag or saved search), and anyone tagged or untagged in the meantime is
-                in or out accordingly. It starts on whichever machine is sending at the time. The message is kept as
+                audience under Recipients (a saved or custom search), and anyone who starts or stops matching in the
+                meantime is in or out accordingly. It starts on whichever machine is sending at the time. The message is kept as
                 written now, unless you link a saved template under Compose template.
               </div>
             )}
@@ -1029,10 +1036,9 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
           </div>
           <div role="radiogroup" aria-label="Who it goes to" style={{ display: 'flex', gap: 6, marginBottom: 10, flexWrap: 'wrap' }}>
             {([
-              ['tags', 'By tag'],
               ['savedSearch', 'Saved search'],
               ['contacts', 'Pick contacts'],
-            ] as const).filter(([k]) => !(isNow && k === 'tags')).map(([k, label]) => (
+            ] as const).map(([k, label]) => (
               <button
                 key={k}
                 role="radio"
@@ -1048,32 +1054,27 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
           </div>
           {audienceKind !== 'contacts' && (
             <AudienceRuleEditor
-              kind={audienceKind}
               store={store}
-              tagBuckets={tagBuckets}
-              showTagBucketLabels={showTagBucketLabels}
-              tagIds={audienceTagIds}
-              match={audienceMatch}
-              searchId={draft.audienceSearchId}
-              preview={audiencePreview}
-              narrowing={isRepeat}
-              sendingNow={isNow}
+              searchId={searchId}
+              custom={custom}
               narrow={draft.audienceNarrow}
+              preview={audiencePreview}
+              sendingNow={isNow}
               onChange={patch}
             />
           )}
-          {isRepeat && audienceKind === 'tags' && audienceTagIds.length > 0 && updateStore && (
+          {isRepeat && isCustom && customReady && updateStore && (
             <div style={{ marginTop: 8, fontSize: 12, color: color.text.muted, lineHeight: 1.4 }}>
               A repeating message runs on a saved search.{' '}
               <button
                 onClick={async () => {
-                  const s = tagsAsSearch(audienceTagIds, audienceMatch, store);
+                  const s = customAsSearch(custom, store);
                   await updateStore({ ...store, savedSearches: { ...store.savedSearches, [s.id]: s } });
                   patch({ audienceKind: 'savedSearch', audienceSearchId: s.id });
                 }}
                 style={{ background: 'none', border: 'none', padding: 0, color: color.accent.base, fontSize: 12, fontWeight: 600, cursor: 'pointer', textDecoration: 'underline' }}
               >
-                Save these tags as a search
+                Save this custom search
               </button>
             </div>
           )}
@@ -1185,92 +1186,60 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
 }
 
 /**
- * The rule an audience is worked out from — tags or a saved search — and who it
- * matches right now, as a preview.
+ * The search an audience is worked out from — a saved one, optionally narrowed,
+ * or conditions typed here — and who it matches right now, as a preview.
  */
 function AudienceRuleEditor({
-  kind, store, tagBuckets, showTagBucketLabels, tagIds, match, searchId, preview, narrowing, sendingNow, narrow, onChange,
+  store, searchId, custom, narrow, preview, sendingNow, onChange,
 }: {
-  kind: 'tags' | 'savedSearch';
   store: Store;
-  tagBuckets: ReturnType<typeof bucketTags>;
-  showTagBucketLabels: boolean;
-  tagIds: string[];
-  match: 'any' | 'all';
-  searchId?: string;
+  /** A saved search's id, CUSTOM_SEARCH, or '' before one is picked. */
+  searchId: string;
+  custom: QueryGroup;
+  narrow?: QueryGroup;
   preview: ReturnType<typeof resolveAudience> | null;
-  /** Repeating, where the saved search can be narrowed for this action. */
-  narrowing: boolean;
   /** Worked out when Start is pressed rather than at a later start time. */
   sendingNow: boolean;
-  narrow?: QueryGroup;
   onChange: (p: Partial<ComposerDraft>) => void;
 }) {
-  const hasSearches = Object.keys(store.savedSearches || {}).length > 0;
-  const toggleTag = (id: string) => onChange({ audienceTagIds: tagIds.includes(id) ? tagIds.filter((t) => t !== id) : [...tagIds, id] });
   const names = preview ? preview.recipients.map((r) => r.participantName || 'Unknown') : [];
-  const chip = (on: boolean): React.CSSProperties => ({ padding: '2px 8px', borderRadius: 10, border: `1px solid ${color.border.control}`, background: on ? color.text.secondary : color.surface.raised, color: on ? color.surface.raised : color.text.secondary, fontSize: 11, cursor: 'pointer', fontWeight: 600 });
+  const isCustom = searchId === CUSTOM_SEARCH;
+  const unfinished = isCustom ? isQueryEmpty(custom) || !filterIsComplete(custom, store) : !!searchId && !filterIsComplete(narrow, store);
 
   return (
     <div>
-      {kind === 'tags' && (
-        <>
-          {tagBuckets.length === 0 && <div style={{ fontSize: 12, color: color.text.muted }}>No tags yet.</div>}
-          {tagBuckets.map((b) => (
-            <div key={b.key} style={{ marginTop: 6 }}>
-              {showTagBucketLabels && (
-                <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: 0.4, textTransform: 'uppercase', color: color.text.muted, marginBottom: 3 }}>{b.label}</div>
-              )}
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                {b.tags.map((t) => {
-                  const on = tagIds.includes(t.id);
-                  return (
-                    <button key={t.id} aria-pressed={on} onClick={() => toggleTag(t.id)} style={{ padding: '3px 9px', borderRadius: 12, border: 'none', background: on ? t.color : t.color + '33', color: on ? color.surface.raised : t.color, fontSize: 11, cursor: 'pointer', fontWeight: 600 }}>
-                      {on ? '✓ ' : ''}{t.name}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-          {tagIds.length > 1 && (
-            <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 10, fontSize: 12, color: color.text.secondary }}>
-              Has
-              <button style={chip(match === 'any')} onClick={() => onChange({ audienceMatch: 'any' })}>any of them</button>
-              <button style={chip(match === 'all')} onClick={() => onChange({ audienceMatch: 'all' })}>all of them</button>
-            </div>
-          )}
-        </>
-      )}
-      {kind === 'savedSearch' && (
-        !hasSearches ? (
-          <div style={{ fontSize: 12, color: color.text.muted, lineHeight: 1.4 }}>
-            No saved searches yet. Build one in Contacts → Advanced search and save it, then pick it here.
-          </div>
-        ) : (
-          <SavedSearchSelect
+      <SavedSearchSelect
+        savedSearches={store.savedSearches}
+        aria-label="Saved search"
+        value={searchId}
+        onChange={(e) => onChange({ audienceSearchId: e.target.value || undefined })}
+        style={{ width: '100%', padding: '7px 9px', border: `1px solid ${color.border.control}`, borderRadius: 6, fontSize: 13 }}
+        before={<option value="">Choose a saved search…</option>}
+        after={<option value={CUSTOM_SEARCH}>Custom search…</option>}
+      />
+      {isCustom && (
+        <div role="group" aria-label="Custom search" style={{ marginTop: 10 }}>
+          <QueryEditor
+            query={custom}
+            onChange={(audienceCustom) => onChange({ audienceCustom })}
+            tags={store.tags}
+            tagGroups={store.tagGroups}
+            fieldDefs={store.fieldDefs}
             savedSearches={store.savedSearches}
-            aria-label="Saved search"
-            value={searchId || ''}
-            onChange={(e) => onChange({ audienceSearchId: e.target.value || undefined })}
-            style={{ width: '100%', padding: '7px 9px', border: `1px solid ${color.border.control}`, borderRadius: 6, fontSize: 13 }}
-            before={<option value="">Choose a saved search…</option>}
           />
-        )
-      )}
-      {kind === 'savedSearch' && narrowing && searchId && store.savedSearches[searchId] && (
-        <div style={{ marginTop: 10 }}>
-          <NarrowFilter when={narrow} store={store} onChange={(audienceNarrow) => onChange({ audienceNarrow })} />
-          {!filterIsComplete(narrow, store) && (
-            <div role="status" style={{ marginTop: 6, fontSize: 12, color: color.warning.base }}>
-              Finish every condition to see who it matches.
-            </div>
-          )}
+          <div style={{ marginTop: 6, fontSize: 12, color: color.text.muted, lineHeight: 1.4 }}>
+            For this message only. Archived contacts are left out.
+          </div>
         </div>
       )}
-      {kind === 'savedSearch' && !narrowing && narrow && (
-        <div role="status" style={{ marginTop: 10, fontSize: 12, color: color.warning.base, lineHeight: 1.4 }}>
-          Your extra filter applies to Repeating only. A one-off send goes to everyone in the saved search.
+      {!isCustom && searchId && (
+        <div style={{ marginTop: 10 }}>
+          <NarrowFilter when={narrow} store={store} onChange={(audienceNarrow) => onChange({ audienceNarrow })} />
+        </div>
+      )}
+      {unfinished && (
+        <div role="status" style={{ marginTop: 6, fontSize: 12, color: color.warning.base }}>
+          Finish every condition to see who it matches.
         </div>
       )}
       {preview?.blocked && (

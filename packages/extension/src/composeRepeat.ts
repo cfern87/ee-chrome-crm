@@ -10,7 +10,7 @@ import {
   type Automation, type CalendarRule,
 } from './automations';
 import type { SendAsMode } from './campaigns';
-import { newSavedSearch, type QueryGroup, type SavedSearch } from './search';
+import { describeQuery, newSavedSearch, type QueryGroup, type SavedSearch } from './search';
 import type { Store } from './storage';
 
 /** The composer's repeat settings (part of ComposerDraft). */
@@ -95,17 +95,17 @@ export function repeatAction(input: RepeatActionInput): Automation {
 }
 
 /**
- * A tag audience as a saved search, so it can repeat: an action's schedule
- * runs on a saved search. Archived contacts are left out, as the tag audience
+ * A custom search as a saved search, so it can repeat: an action's schedule
+ * runs on a saved search. Archived contacts are left out, as the custom search
  * left them out.
  */
-export function tagsAsSearch(tagIds: string[], match: 'any' | 'all', store: Pick<Store, 'tags' | 'savedSearches'>, now = Date.now()): SavedSearch {
-  const names = tagIds.map((id) => store.tags[id]?.name || '(deleted tag)');
-  const query: QueryGroup = {
-    type: 'group', id: `g_${now.toString(36)}`, combinator: 'and',
-    children: [{ type: 'condition', id: `c_${now.toString(36)}`, field: 'tags', op: match === 'all' ? 'hasAll' : 'hasAny', values: tagIds }],
-  } as QueryGroup;
-  const name = `Tagged ${names.join(match === 'all' ? ' and ' : ' or ')}`;
+export function customAsSearch(
+  query: QueryGroup, store: Pick<Store, 'tags' | 'tagGroups' | 'fieldDefs' | 'savedSearches'>, now = Date.now(),
+): SavedSearch {
+  const words = describeQuery(query, {
+    now, tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs, savedSearches: store.savedSearches,
+  });
+  const name = words.length > 60 ? `${words.slice(0, 57)}…` : words;
   const taken = new Set(Object.values(store.savedSearches || {}).map((s) => s.name));
   let unique = name;
   for (let n = 2; taken.has(unique); n++) unique = `${name} (${n})`;

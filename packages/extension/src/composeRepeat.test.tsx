@@ -9,7 +9,7 @@ import { MessagingPanel, emptyComposerDraft, type ComposerDraft } from './dashbo
 import { defaultQueueState } from './campaigns';
 import { readPace } from './pace';
 import { readActions, normalizeAutomation, WEEKLY_MINUTES, DAILY_MINUTES, MONTHLY_MINUTES } from './automations';
-import { defaultRepeat, repeatAction, tagsAsSearch, withFrequency } from './composeRepeat';
+import { defaultRepeat, repeatAction, customAsSearch, withFrequency } from './composeRepeat';
 import { matchSavedSearch } from './automations';
 import { EMPTY_STORE, type Store } from './storage';
 
@@ -53,12 +53,13 @@ describe('composeRepeat', () => {
     expect(withFrequency(r, 60).runAtHour).toBeUndefined();
   });
 
-  it('saves a tag audience as a search that matches the same people', () => {
-    const s = tagsAsSearch(['hot', 'vip'], 'any', base);
-    expect(s.name).toBe('Tagged Hot or VIP');
+  it('saves a custom search as a search that matches the same people', () => {
+    const query = { type: 'group', id: 'g2', combinator: 'and', children: [{ type: 'condition', id: 'c2', field: 'tags', op: 'hasAny', values: ['hot', 'vip'] }] } as any;
+    const s = customAsSearch(query, base);
+    expect(s.name).toContain('Hot');
     expect(matchSavedSearch(s, base).map((c) => c.id).sort()).toEqual(['x', 'y']);
-    const again = tagsAsSearch(['hot'], 'all', { ...base, savedSearches: { ...base.savedSearches, t: { ...s, id: 't', name: 'Tagged Hot' } } });
-    expect(again.name).toBe('Tagged Hot (2)');
+    const again = customAsSearch(query, { ...base, savedSearches: { ...base.savedSearches, t: { ...s, id: 't' } } });
+    expect(again.name).toBe(`${s.name} (2)`);
   });
 });
 
@@ -179,12 +180,13 @@ describe('Compose: Repeating', () => {
     expect(saved.at(-1)!.savedSearches).toEqual(base.savedSearches);
   });
 
-  it('turns a tag audience into a saved search it can repeat on', async () => {
-    const { el, saved } = setup({ template: 'Hi', startMode: 'repeat', audienceKind: 'tags', audienceTagIds: ['vip'] });
+  it('turns a custom search into a saved search it can repeat on', async () => {
+    const audienceCustom = { type: 'group', id: 'g3', combinator: 'and', children: [{ type: 'condition', id: 'c3', field: 'tags', op: 'hasAny', values: ['vip'] }] } as any;
+    const { el, saved } = setup({ template: 'Hi', startMode: 'repeat', audienceSearchId: '__custom__', audienceCustom });
     await act(async () => { button(el, /^Save repeating action/)!.click(); });
-    expect(el.textContent).toContain('Save these tags as a search first');
-    await act(async () => { button(el, /^Save these tags as a search$/)!.click(); });
-    const search = Object.values(saved.at(-1)!.savedSearches).find((s) => s.name === 'Tagged VIP');
+    expect(el.textContent).toContain('Save this custom search first');
+    await act(async () => { button(el, /^Save this custom search$/)!.click(); });
+    const search = Object.values(saved.at(-1)!.savedSearches).find((s) => s.id !== 's1');
     expect(search).toBeTruthy();
     await act(async () => { button(el, /^Save repeating action/)!.click(); });
     expect(readActions(saved.at(-1)!)[0]?.savedSearchId).toBe(search!.id);

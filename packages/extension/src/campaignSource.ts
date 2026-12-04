@@ -277,6 +277,27 @@ export function audiencePart(audience: CampaignAudience, store: SourceStore, now
         ? savedSearchPart(search, store, now)
         : { title: 'Scheduled by saved search', criteria: ['The saved search had been deleted'] };
     }
+    case 'filtered': {
+      const filter = normalizeQuery(audience.filter);
+      if (!audience.savedSearchId) {
+        const part = savedSearchPart({ id: '', name: '', query: filter, order: 0, createdAt: now, updatedAt: now, archiveScope: 'active' }, store, now);
+        return { ...part, title: 'Custom search' };
+      }
+      const search = store.savedSearches?.[audience.savedSearchId];
+      if (!search) {
+        return { title: 'Scheduled by saved search', criteria: ['The saved search had been deleted', ...queryLines(filter, store, 'Only if', now)] };
+      }
+      const base = savedSearchPart(search, store, now);
+      const view = narrowView(base.view, filter, store, now);
+      return {
+        ...base,
+        title: `${base.title}, further narrowed`,
+        criteria: [...base.criteria, ...queryLines(filter, store, 'Only if', now)],
+        ...(view ? { view } : {}),
+      };
+    }
+    default:
+      return { title: 'Audience', criteria: [] };
   }
 }
 
