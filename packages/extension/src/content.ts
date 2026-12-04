@@ -20,7 +20,7 @@ import {
   tagGroupMode,
 } from './storage';
 import type { Store, Tag, Conversation, CustomFieldDef, TagGroup } from './storage';
-import { bucketTags, showsGroupLabels, tagDisplayOrder, type TagBucket } from './tagGrouping';
+import { bucketTags, showsGroupLabels, tagDisplayOrder, collapseToFurthestStage, type TagBucket } from './tagGrouping';
 import { quickTagOptions, quickTagPick } from './quickTag';
 import { funnelsFor, hiddenFunnelIds, stageEditsFor, isNoOpStageEdit, describeStage, stagePosition, stageTitle, type FunnelView, removeFromFunnelEdits, isExclusiveFunnel, neighbourStages, stepEditsFor } from './funnel';
 import {
@@ -1196,7 +1196,10 @@ async function injectSidebarTagsOnce() {
     // fully present in the CRM panel, the dashboard and search. It's for tags
     // that sit on most of your contacts, where a chip on every row is noise.
     const tags: Tag[] = conv
-      ? (conv.tags.map(tid => store.tags[tid]).filter((t): t is Tag => !!t && !t.hideInSidebar))
+      // "Only show the furthest tag" funnels collapse first, so a hidden
+      // furthest stage hides the group's chip rather than promoting another.
+      ? (collapseToFurthestStage(conv.tags, store.tags, store.tagGroups)
+          .map(tid => store.tags[tid]).filter((t): t is Tag => !!t && !t.hideInSidebar))
       : [];
 
     // Find or create our chip container inside the link

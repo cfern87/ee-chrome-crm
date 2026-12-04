@@ -2040,6 +2040,17 @@ export default function DashboardApp() {
     await updateStore({ ...store, tagGroups: { ...store.tagGroups, [groupId]: touchDef(nextGroup) } });
   };
 
+  // "Only show the furthest tag in this group". Display only (tagGrouping.ts
+  // collapseToFurthestStage), read at render time — no per-contact writes.
+  const setTagGroupFunnelFurthestOnly = async (groupId: string, on: boolean) => {
+    const g = store.tagGroups[groupId];
+    if (!g || !!g.funnelFurthestOnly === on) return;
+    const nextGroup: TagGroup = { ...g };
+    if (on) nextGroup.funnelFurthestOnly = true;
+    else delete nextGroup.funnelFurthestOnly;
+    await updateStore({ ...store, tagGroups: { ...store.tagGroups, [groupId]: touchDef(nextGroup) } });
+  };
+
   // "Hidden by default on profile cards". Read at render time (funnel.ts
   // isFunnelHiddenFor), so it reaches every contact without a manual
   // hide/unhide at once — no per-contact writes.
@@ -2721,7 +2732,7 @@ export default function DashboardApp() {
                               tag filter, the sort options and the advanced
                               query — those read conv.tags, not this list. */}
                           {(() => {
-                            const chips = previewTags(conv.tags, store.tags);
+                            const chips = previewTags(conv.tags, store.tags, store.tagGroups);
                             if (chips.length === 0) return null;
                             return (
                               <span style={{ display: 'flex', flexWrap: 'wrap', gap: space.xxs, marginTop: space.xxs }}>
@@ -2968,6 +2979,7 @@ export default function DashboardApp() {
                 onRecolorGroup={recolorTagGroup}
                 onSetGroupMode={setTagGroupMode}
                 onSetGroupFunnelExclusive={setTagGroupFunnelExclusive}
+                onSetGroupFunnelFurthestOnly={setTagGroupFunnelFurthestOnly}
                 onSetGroupFunnelHiddenByDefault={setTagGroupFunnelHiddenByDefault}
                 onDeleteGroup={deleteTagGroup}
               />

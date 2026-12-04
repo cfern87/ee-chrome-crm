@@ -519,7 +519,7 @@ export function DashboardPanel({
                   {c.participantName || 'Unknown'}
                 </span>
                 <span style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
-                  {previewTags(c.tags, tags).map((t) => (
+                  {previewTags(c.tags, tags, ctx.tagGroups).map((t) => (
                     <Chip key={t.id} label={t.name} fill={t.color} />
                   ))}
                 </span>

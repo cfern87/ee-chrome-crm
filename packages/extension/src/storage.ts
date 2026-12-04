@@ -118,6 +118,13 @@ export interface TagGroup {
   // holdsOneTag). Absent = false: picking a stage ADDS that tag and removes
   // nothing, and picking a stage the contact already holds removes just that one.
   funnelExclusive?: boolean;
+  // Funnel groups only: "Only show the furthest tag in this group". Display
+  // only, independent of funnelExclusive: in a preview row (Messenger's
+  // sidebar, the contact lists) a contact holding several stages shows just
+  // the chip of the furthest one. If that furthest stage is itself hidden from
+  // previews (Tag.hideInSidebar), the group shows NO chip — an earlier stage
+  // is never promoted in its place. See collapseToFurthestStage.
+  funnelFurthestOnly?: boolean;
   // Funnel groups only: "Hidden by default" on profile cards. Applies to every
   // contact that hasn't hidden or unhidden this funnel themselves
   // (Conversation.hiddenFunnels / shownFunnels win) — see isFunnelHiddenFor.

@@ -7,7 +7,7 @@
 // without the React plugin — see build.mjs — so anything it imports has to be
 // import-clean of JSX or the content-script build breaks.
 
-import type { Tag, TagGroup } from './storage';
+import { tagGroupMode, type Tag, type TagGroup } from './storage';
 
 /** A tag group and the subset of tags that fell into it. */
 export interface TagBucket {
@@ -96,4 +96,35 @@ export function bucketTags(tags: Tag[], groups: Record<string, TagGroup>, groupe
  */
 export function showsGroupLabels(buckets: TagBucket[]): boolean {
   return buckets.some((b) => b.key !== UNGROUPED_KEY);
+}
+
+/**
+ * Applies "Only show the furthest tag in this group" (TagGroup.funnelFurthestOnly)
+ * to a contact's tag ids: for each such funnel group, only the furthest stage
+ * the contact holds (last in tagDisplayOrder — the stage order) is kept; the
+ * group's other stages are dropped. Everything else passes through in order.
+ *
+ * Run this BEFORE dropping tags hidden from previews, never after: when the
+ * furthest stage is hidden the group must show nothing, not fall back to the
+ * furthest visible stage. A funnelFurthestOnly flag left on a group that is no
+ * longer a funnel counts for nothing. Display only — filters, sorting and
+ * search keep reading conv.tags.
+ */
+export function collapseToFurthestStage(
+  tagIds: string[], tags: Record<string, Tag>, groups: Record<string, TagGroup>,
+): string[] {
+  const furthest = new Map<string, Tag>();
+  for (const id of tagIds) {
+    const t = tags[id];
+    const g = t?.groupId ? groups[t.groupId] : undefined;
+    if (!t || !g || !g.funnelFurthestOnly || tagGroupMode(g) !== 'funnel') continue;
+    const best = furthest.get(g.id);
+    if (!best || tagDisplayOrder(best, t) < 0) furthest.set(g.id, t);
+  }
+  if (furthest.size === 0) return tagIds;
+  return tagIds.filter((id) => {
+    const gid = tags[id]?.groupId;
+    const keep = gid ? furthest.get(gid) : undefined;
+    return !keep || keep.id === id;
+  });
 }

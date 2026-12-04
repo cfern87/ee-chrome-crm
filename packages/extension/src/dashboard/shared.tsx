@@ -10,6 +10,7 @@
 import { safeHref } from '../escape';
 import React, { useEffect, useRef, useState } from 'react';
 import type { Store, Tag, TagGroup, SyncUsage } from '../storage';
+import { collapseToFurthestStage } from '../tagGrouping';
 import { DRIVE_SYNC_ALARM } from '../storage';
 import { isSignedIn } from '../license';
 import type { DeviceOverview } from '../devices';
@@ -75,15 +76,18 @@ export const HIDDEN_TAG_TITLE = 'Hidden from conversation previews — still ava
 
 /**
  * The tags to draw as chips in a *preview* row (the contact list, the recipient
- * picker). Tags marked "hide in previews" are dropped.
+ * picker). Funnel groups marked "only show the furthest tag" are collapsed to
+ * their furthest stage first, then tags marked "hide in previews" are dropped —
+ * in that order, so a hidden furthest stage hides the group's chip outright.
  *
  * Display only. Nothing that decides which contacts appear — the tag filter,
  * sorting, and the advanced query — goes through here; those all read
  * `conv.tags` and `store.tags` directly, so a hidden tag still filters, sorts
  * and searches exactly like any other.
  */
-export function previewTags(tagIds: string[], tags: Record<string, Tag>): Tag[] {
-  return tagIds.map((id) => tags[id]).filter((t): t is Tag => !!t && !t.hideInSidebar);
+export function previewTags(tagIds: string[], tags: Record<string, Tag>, groups: Record<string, TagGroup>): Tag[] {
+  return collapseToFurthestStage(tagIds, tags, groups)
+    .map((id) => tags[id]).filter((t): t is Tag => !!t && !t.hideInSidebar);
 }
 
 // Tag-group bucketing lives in ../tagGrouping (a plain, non-JSX module) so the

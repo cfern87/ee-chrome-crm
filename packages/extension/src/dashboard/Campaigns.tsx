@@ -1172,7 +1172,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
                   {/* Also a preview, and only two chips fit — so a tag marked
                       "hide in previews" must not be one of them. Filtered
                       before the slice, or it would crowd out a useful tag. */}
-                  {previewTags(c.tags, store.tags).slice(0, 2).map((tag) => (
+                  {previewTags(c.tags, store.tags, store.tagGroups).slice(0, 2).map((tag) => (
                     <span key={tag.id} style={{ background: tag.color, color: color.surface.raised, fontSize: 9, padding: '1px 5px', borderRadius: 7 }}>{tag.name}</span>
                   ))}
                 </label>
