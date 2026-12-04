@@ -1345,6 +1345,44 @@ export function copySavedSearch(
   return { searches: applyPresetOrder({ ...searches, [copy.id]: copy }, ordered, now), id: copy.id };
 }
 
+/** A copy of a query node with fresh ids, so it shares no fold state or drag target with the original. */
+function withFreshIds(node: QueryNode): QueryNode {
+  if (node.type === 'condition') return { ...node, id: newCondition().id };
+  return { ...node, id: newGroup().id, children: node.children.map(withFreshIds) };
+}
+
+/** The group's note as a search name: first line, trimmed to fit a picker. */
+export function groupSearchName(group: QueryGroup): string {
+  const first = (group.note || '').trim().split('\n')[0].trim();
+  return first.length > 60 ? `${first.slice(0, 57)}…` : first;
+}
+
+/**
+ * One group of a query, saved as a search of its own, so other searches can
+ * use it through "is in saved search". The group becomes the new search's whole
+ * query (NOT and AND/OR included); its note becomes the description. The name
+ * is made unique among the existing searches. Placed last in the list.
+ */
+export function groupAsSavedSearch(
+  group: QueryGroup,
+  name: string,
+  searches: Record<string, SavedSearch>,
+  archiveScope?: ArchiveScope,
+): SavedSearch {
+  const wanted = name.trim() || 'Saved group';
+  const taken = new Set(Object.values(searches).map((s) => s.name));
+  let unique = wanted;
+  for (let n = 2; taken.has(unique); n++) unique = `${wanted} (${n})`;
+  const { note, ...rest } = withFreshIds(normalizeQuery(group)) as QueryGroup;
+  const order = Object.values(searches).reduce((m, s) => Math.max(m, s.order + 1), 0);
+  const description = note?.trim();
+  return {
+    ...newSavedSearch(unique, rest, order),
+    ...(description ? { description } : {}),
+    ...(archiveScope ? { archiveScope } : {}),
+  };
+}
+
 export function sortSavedSearches(searches: Record<string, SavedSearch>): SavedSearch[] {
   return Object.values(searches).sort((a, b) => a.order - b.order || a.createdAt - b.createdAt);
 }

@@ -15,7 +15,7 @@ import {
   FieldDef, QueryContext,
   buildFields, findField, operatorsFor, operatorDef,
   newGroup, newCondition, switchConditionField, conditionIssue, describeQuery, describeSort, SORT_LABELS, type SortBy, isQueryEmpty, sortSavedSearches,
-  TODAY_TOKEN, isTodayToken, moveNode, savedSearchRefIssue, GROUP_NOTE_MAX,
+  TODAY_TOKEN, isTodayToken, moveNode, savedSearchRefIssue, GROUP_NOTE_MAX, groupSearchName,
 } from '../search';
 import { CollapsedGroup, NoteField, groupHeading, useCollapsedGroups } from './GroupNote';
 import { SavedSearchSelect, SavedSearchSortToggle, useOrderedSavedSearches } from './SavedSearchSelect';
@@ -40,6 +40,85 @@ const QueryDndContext = createContext<QueryDnd | null>(null);
 
 /** Set by SavedSearchPreview: everything shown, nothing to collapse or type in. */
 const ReadOnlyContext = createContext(false);
+
+/**
+ * Saves one group as a saved search of its own (returns the name it got).
+ * Only the Contacts builder provides it; elsewhere the control isn't shown.
+ */
+type SaveGroup = (group: QueryGroup, name: string) => Promise<string | void> | string | void;
+const SaveGroupContext = createContext<SaveGroup | null>(null);
+
+/**
+ * "save as search", under a nested group. Deliberately quiet — small, muted
+ * text rather than a button — and two steps: the first click only opens a
+ * name field, so a stray click saves nothing.
+ */
+function SaveGroupAsSearch({ group }: { group: QueryGroup }) {
+  const save = useContext(SaveGroupContext);
+  const [naming, setNaming] = useState(false);
+  const [name, setName] = useState('');
+  const [saved, setSaved] = useState<string | null>(null);
+  useEffect(() => {
+    if (!saved) return undefined;
+    const t = window.setTimeout(() => setSaved(null), 4000);
+    return () => window.clearTimeout(t);
+  }, [saved]);
+  if (!save) return null;
+  const empty = group.children.length === 0;
+  const submit = async () => {
+    const wanted = name.trim();
+    if (!wanted) return;
+    const got = await save(group, wanted);
+    setNaming(false);
+    setSaved(typeof got === 'string' ? got : wanted);
+  };
+  const quiet: React.CSSProperties = {
+    border: 'none', background: 'none', padding: '0 2px', fontSize: 10, lineHeight: '14px',
+    color: color.text.muted, cursor: 'pointer', textDecoration: 'underline dotted', opacity: 0.75,
+  };
+  if (naming) {
+    return (
+      <div data-save-group={group.id} style={{ display: 'flex', gap: 5, alignItems: 'center', marginTop: 4, flexWrap: 'wrap' }}>
+        <input
+          autoFocus
+          value={name}
+          maxLength={120}
+          onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter') void submit(); if (e.key === 'Escape') setNaming(false); }}
+          aria-label="Name for the new saved search"
+          placeholder="Name this group as a saved search"
+          style={{ ...control, flex: '1 1 160px', fontSize: 11, padding: '3px 6px' }}
+        />
+        <button type="button"
+          onClick={() => void submit()}
+          disabled={!name.trim()}
+          style={{ ...addBtn, cursor: name.trim() ? 'pointer' : 'not-allowed', opacity: name.trim() ? 1 : 0.5 }}
+        >
+          Save as search
+        </button>
+        <button type="button" onClick={() => setNaming(false)} style={{ ...quiet, textDecoration: 'none' }}>cancel</button>
+      </div>
+    );
+  }
+  return (
+    <div data-save-group={group.id} style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 2 }}>
+      {saved ? (
+        <span role="status" style={{ fontSize: 10, lineHeight: '14px', color: color.text.muted }}>
+          Saved as “{saved}” · use it with “is in saved search”
+        </span>
+      ) : (
+        <button type="button"
+          onClick={() => { setName(groupSearchName(group)); setNaming(true); }}
+          disabled={empty}
+          title="Save this group as a saved search of its own, to reuse with “is in saved search”"
+          style={{ ...quiet, cursor: empty ? 'default' : 'pointer', opacity: empty ? 0.4 : 0.75 }}
+        >
+          save as search…
+        </button>
+      )}
+    </div>
+  );
+}
 
 function QueryDndRoot({ query, onChange, children }: {
   query: QueryGroup;
@@ -638,16 +717,22 @@ function GroupEditor({ group, fields, ctx, tagGrouping, depth, onChange, onRemov
   };
   const line = <div aria-hidden="true" style={{ height: 3, borderRadius: 2, background: color.accent.base, margin: '-1px 0' }} />;
 
+  // The whole query already has "+ Save current"; this is for the groups inside it.
+  const saveLink = !readOnly && depth > 0 ? <SaveGroupAsSearch group={group} /> : null;
+
   if (collapsed) {
     return (
-      <CollapsedGroup
-        group={group}
-        fields={fields}
-        ctx={ctx}
-        depth={depth}
-        accentFor={depthColor}
-        onExpand={() => { refocus.current = true; collapse.setCollapsed(group.id, false); }}
-      />
+      <div>
+        <CollapsedGroup
+          group={group}
+          fields={fields}
+          ctx={ctx}
+          depth={depth}
+          accentFor={depthColor}
+          onExpand={() => { refocus.current = true; collapse.setCollapsed(group.id, false); }}
+        />
+        {saveLink}
+      </div>
     );
   }
 
@@ -823,6 +908,7 @@ function GroupEditor({ group, fields, ctx, tagGrouping, depth, onChange, onRemov
           </div>
         )}
       </div>
+      {saveLink}
     </div>
   );
 }
@@ -1325,6 +1411,11 @@ export interface AdvancedSearchProps {
   hidePresetBar?: boolean;
   /** The list's sort, shown with the saved-search bar. */
   sort?: SortSetting;
+  /**
+   * Save one nested group as a saved search of its own; resolves to the name
+   * it was saved under. Without it the groups offer no "save as search".
+   */
+  onSaveGroupAsSearch?: SaveGroup;
 }
 
 export default function AdvancedSearch(props: AdvancedSearchProps) {
@@ -1370,16 +1461,18 @@ export default function AdvancedSearch(props: AdvancedSearchProps) {
         </div>
       )}
 
-      <QueryDndRoot query={query} onChange={onQueryChange}>
-        <GroupEditor
-          group={query}
-          fields={fields}
-          ctx={ctx}
-          tagGrouping={tagGrouping}
-          depth={0}
-          onChange={onQueryChange}
-        />
-      </QueryDndRoot>
+      <SaveGroupContext.Provider value={props.onSaveGroupAsSearch ?? null}>
+        <QueryDndRoot query={query} onChange={onQueryChange}>
+          <GroupEditor
+            group={query}
+            fields={fields}
+            ctx={ctx}
+            tagGrouping={tagGrouping}
+            depth={0}
+            onChange={onQueryChange}
+          />
+        </QueryDndRoot>
+      </SaveGroupContext.Provider>
 
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 10, flexWrap: 'wrap', width: 0, minWidth: '100%' }}>
         <span style={{ fontSize: 12, fontWeight: 700, color: empty ? color.text.muted : color.accent.base }}>

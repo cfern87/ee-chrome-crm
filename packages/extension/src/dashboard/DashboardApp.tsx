@@ -5,7 +5,7 @@ import { getEntitlement, FREE_CONTACT_LIMIT, isSignedIn, SESSION_KEY, type Entit
 
 import {
   QueryGroup, SavedSearch, ArchiveScope, QueryContext, SortBy, SORT_LABELS, sortContacts,
-  emptyQuery, isQueryEmpty, filterByQuery, normalizeQuery, newSavedSearch, copySavedSearch, sortSavedSearches, applyPresetOrder, describeQuery,
+  emptyQuery, isQueryEmpty, filterByQuery, normalizeQuery, newSavedSearch, copySavedSearch, groupAsSavedSearch, sortSavedSearches, applyPresetOrder, describeQuery,
 } from '../search';
 import AdvancedSearch, { PinnedSearchChips, SavedSearchPicker } from './SearchBuilder';
 import {
@@ -1832,6 +1832,15 @@ export default function DashboardApp() {
 
   // Copies are made to be changed, so the copy becomes the active preset —
   // edits made next can be saved straight into it with "Update".
+  // One group of the query, saved as its own search for "is in saved search".
+  // The current search and its baseline are left alone: nothing in the view changes.
+  const saveGroupAsSearch = async (group: QueryGroup, name: string) => {
+    const current = storeRef.current;
+    const preset = groupAsSavedSearch(group, name, current.savedSearches, archiveScope);
+    await updateStore({ ...current, savedSearches: { ...current.savedSearches, [preset.id]: preset } });
+    return preset.name;
+  };
+
   const copyPreset = async (id: string) => {
     const result = copySavedSearch(store.savedSearches, id);
     if (!result) return;
@@ -2878,6 +2887,7 @@ export default function DashboardApp() {
                 onDeletePreset={deletePreset}
                 usedByTiles={(id) => tilesUsingSearch(ratioTiles, id).map((t) => t.name)}
                 onReorderPreset={reorderPreset}
+                onSaveGroupAsSearch={saveGroupAsSearch}
               />
             </div>
           )}
