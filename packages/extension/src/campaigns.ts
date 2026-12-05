@@ -26,6 +26,7 @@
 
 import { getDeviceId } from './devices';
 import { pickVariation } from './variations';
+import { choosePlan, effectivePlan, slotOf, sanitizePlan, type PlanEntry, type SendPlan, type PlacementRequest } from './sendPlan';
 import type { Store } from './storage';
 import type { ArchiveScope, QueryGroup } from './search';
 // Value import into settingsMerge.ts, which imports CLEARED_FAILURES_COLLECTION
@@ -495,6 +496,8 @@ export interface NewCampaignInput {
   // Not stored on the campaign — it only shapes who is in it. Quick actions set
   // it, so pressing "Add to campaign" twice doesn't message someone twice.
   skipAlreadyQueued?: boolean;
+  /** Where in the send plan it goes (sendPlan.ts). Not stored on the campaign. */
+  placement?: PlacementRequest;
 }
 
 /** The `recipients` not already pending in a live campaign with this exact template. */
@@ -1090,11 +1093,18 @@ export const QUEUE_KEY = 'facebook_crm_send_queue';
 //                  makes progress from the moment it's queued.
 //   'sequential' — oldest campaign first, drain it, then the next one. The
 //                  pre-queue behaviour, minus the babysitting.
+// Since the send plan (sendPlan.ts) this only describes the queue when no plan
+// has been stored, and is kept in step with the plan's first stage so a machine
+// on an older build still sends in a sensible order.
 export type QueueMode = 'interleave' | 'sequential';
 
 export interface QueueState {
   paused: boolean;              // global stop, independent of campaign status
   mode: QueueMode;
+  /** Stages, shares and order (sendPlan.ts). CONTROL. Absent = one stage per `mode`. */
+  plan?: SendPlan;
+  /** Smooth weighted round-robin state, campaignId → credit. PACING. */
+  credits?: Record<string, number>;
   nextSendAt?: number;          // when the next message (any campaign) goes out
   pausedForBatchUntil?: number; // set while in a long inter-batch pause
   sentSinceBatchPause: number;  // global count toward the next pause
@@ -1145,14 +1155,14 @@ export async function loadQueue(): Promise<QueueState> {
 }
 
 function queueControl(q: QueueState): string {
-  return JSON.stringify({ paused: q.paused, mode: q.mode });
+  return JSON.stringify({ paused: q.paused, mode: q.mode, plan: q.plan ?? null });
 }
 
 function queuePacing(q: QueueState): string {
   return JSON.stringify({
     nextSendAt: q.nextSendAt, pausedForBatchUntil: q.pausedForBatchUntil,
     sentSinceBatchPause: q.sentSinceBatchPause, currentBatchTarget: q.currentBatchTarget,
-    lastCampaignId: q.lastCampaignId, inFlight: q.inFlight,
+    lastCampaignId: q.lastCampaignId, inFlight: q.inFlight, credits: q.credits ?? null,
   });
 }
 
@@ -1215,24 +1225,76 @@ export function runnableCampaigns(all: Campaign[], now = Date.now()): Campaign[]
 export interface QueuePick {
   campaign: Campaign;
   index: number;
+  /** The round-robin credits to store when this send is claimed. */
+  credits: Record<string, number>;
 }
 
-// Who gets the next send. Pure — it reads the queue's cursor and returns the
-// pick, and the caller is responsible for writing `lastCampaignId` back.
-export function pickNext(all: Campaign[], q: QueueState, now = Date.now()): QueuePick | null {
-  const queue = runnableCampaigns(all, now);
-  if (queue.length === 0) return null;
+function pendingCount(c: Campaign): number {
+  return c.recipients.slice(Math.max(0, c.cursor)).filter((r) => r.status === 'pending' || r.status === 'sending').length;
+}
 
-  if (q.mode === 'sequential') {
-    return { campaign: queue[0], index: nextRecipientIndex(queue[0]) };
+/**
+ * Campaigns as the plan sees them. A running campaign with work is runnable; a
+ * paused one with work can hold later stages. `left` overrides the pending
+ * count (the estimate drains its own copy), and `at` is the moment judged for
+ * stop times.
+ */
+export function planEntries(all: Campaign[], plan: SendPlan, at: number, left?: Map<string, number>): PlanEntry[] {
+  const out: PlanEntry[] = [];
+  for (const c of all) {
+    if (c.status !== 'running' && c.status !== 'paused') continue;
+    if (pastStopAt(c, at)) continue;
+    const n = left ? (left.get(c.id) || 0) : (nextRecipientIndex(c) === -1 ? 0 : 1);
+    if (n <= 0) continue;
+    const slot = slotOf(plan, c.id);
+    out.push({
+      id: c.id, stageIndex: slot.stageIndex, share: slot.share, rank: slot.rank,
+      startedAt: c.startedAt || c.createdAt,
+      runnable: c.status === 'running', holds: c.status === 'paused',
+    });
   }
+  return out;
+}
 
-  // Round-robin: advance past whoever went last. A `lastCampaignId` that's no
-  // longer runnable (finished, paused, cancelled) yields -1, which wraps to the
-  // front of the queue — exactly what we want.
-  const at = q.lastCampaignId ? queue.findIndex((c) => c.id === q.lastCampaignId) : -1;
-  const campaign = queue[(at + 1) % queue.length];
-  return { campaign, index: nextRecipientIndex(campaign) };
+/** The plan this queue is following. */
+export function queuePlan(q: QueueState): SendPlan {
+  return effectivePlan(q.plan, q.mode);
+}
+
+// Who gets the next send. Pure — it reads the queue's plan and cursor and
+// returns the pick; the caller writes `lastCampaignId` and `credits` back when
+// it claims the send. Null when nothing can send, including when a stage is
+// holding later ones for a paused campaign (see planHold).
+export function pickNext(all: Campaign[], q: QueueState, now = Date.now()): QueuePick | null {
+  const plan = queuePlan(q);
+  const choice = choosePlan(plan.stages, planEntries(all, plan, now), q.credits || {}, q.lastCampaignId);
+  if (!choice || choice.kind !== 'send') return null;
+  const campaign = all.find((c) => c.id === choice.id)!;
+  return { campaign, index: nextRecipientIndex(campaign), credits: choice.credits };
+}
+
+/**
+ * Still has a place in the plan's running order: scheduled, running or paused
+ * with someone left to message. Finished campaigns keep their placement (so a
+ * finished stage can say what it sent) but no longer count toward it.
+ */
+export function isPlanLive(c: Campaign): boolean {
+  if (c.status === 'scheduled') return true;
+  return (c.status === 'running' || c.status === 'paused') && nextRecipientIndex(c) !== -1;
+}
+
+/** Index of the first stage with a live campaign in it (stages.length when none). */
+export function firstLiveStageIndex(plan: SendPlan, all: Campaign[]): number {
+  let first = plan.stages.length;
+  for (const c of all) if (isPlanLive(c)) first = Math.min(first, slotOf(plan, c.id).stageIndex);
+  return first;
+}
+
+/** When a stage is holding the queue for a paused campaign: which, and where. */
+export function planHold(all: Campaign[], q: QueueState, now = Date.now()): { stageId: string; campaignId: string } | null {
+  const plan = queuePlan(q);
+  const choice = choosePlan(plan.stages, planEntries(all, plan, now), q.credits || {}, q.lastCampaignId);
+  return choice && choice.kind === 'wait' ? { stageId: plan.stages[choice.stageIndex].id, campaignId: choice.waitingOn } : null;
 }
 
 // How many messages the queue still has to send, across every live campaign.
@@ -1269,7 +1331,15 @@ export interface CompletionEstimate {
    * right now — they are "this long once resumed", not a wall-clock promise.
    */
   assumesResume: boolean;
+  /** Per campaign: when its first remaining send should go out. */
+  firstAt: Record<string, number>;
+  /** The next sends in order (at most UPCOMING_MAX) — the "Next up" strip. */
+  upcoming: Array<{ campaignId: string; at: number }>;
+  /** The estimate stopped here: a stage is holding for a paused campaign. */
+  held?: { stageId: string; campaignId: string };
 }
+
+export const UPCOMING_MAX = 30;
 
 export interface EstimateOptions {
   /** A not-yet-created campaign to include (the composer's "if you start this now"). */
@@ -1295,8 +1365,9 @@ export interface EstimateOptions {
 export function estimateCompletion(all: Campaign[], q: QueueState, now = Date.now(), opts: EstimateOptions = {}): CompletionEstimate {
   const { extra, paceFor = (c: Campaign) => c.config } = opts;
   const list = extra ? [...all, extra] : all;
-  const out: CompletionEstimate = { byCampaign: {}, assumesResume: q.paused, cutOff: {} };
-  const pendingIn = (c: Campaign) => c.recipients.slice(Math.max(0, c.cursor)).filter((r) => r.status === 'pending' || r.status === 'sending').length;
+  const out: CompletionEstimate = { byCampaign: {}, assumesResume: q.paused, cutOff: {}, firstAt: {}, upcoming: [] };
+  const pendingIn = pendingCount;
+  const plan = queuePlan(q);
   // Already past its stop time (the sweep just hasn't ended it yet): nothing
   // more of it goes out.
   for (const c of list) {
@@ -1310,6 +1381,10 @@ export function estimateCompletion(all: Campaign[], q: QueueState, now = Date.no
 
   const remaining = new Map<string, number>();
   for (const c of queue) remaining.set(c.id, pendingIn(c));
+  // Paused campaigns never send here, but they can hold later stages.
+  const counts = new Map(remaining);
+  for (const c of list) if (c.status === 'paused') counts.set(c.id, pendingIn(c));
+  let credits = { ...(q.credits || {}) };
 
   const mean = (a: number, b: number) => (a + b) / 2;
   let t = now;
@@ -1317,6 +1392,7 @@ export function estimateCompletion(all: Campaign[], q: QueueState, now = Date.no
   let sent = q.sentSinceBatchPause || 0;
   let target = q.currentBatchTarget || paceFor(queue[0]).batchSize || DEFAULTS.batchSize;
   let last = q.lastCampaignId;
+  // (The in-flight send's turn, and its credits, were claimed before it began.)
   // A send already in flight is the next one out, whatever the cursor says.
   let forced = !q.paused && q.inFlight && remaining.has(q.inFlight.campaignId) ? q.inFlight.campaignId : undefined;
   if (forced && q.inFlight) t = Math.max(now, q.inFlight.startedAt + EST_SEND_MS) - EST_SEND_MS;
@@ -1336,24 +1412,24 @@ export function estimateCompletion(all: Campaign[], q: QueueState, now = Date.no
       }
     }
     if (left <= 0) break;
-    const live = queue.filter((c) => (remaining.get(c.id) || 0) > 0);
     let pick: Campaign;
-    if (forced) {
-      pick = live.find((c) => c.id === forced) || live[0];
+    if (forced && (remaining.get(forced) || 0) > 0) {
+      pick = queue.find((c) => c.id === forced)!;
       forced = undefined;
-    } else if (q.mode === 'sequential') {
-      pick = live[0];
     } else {
-      const at = last ? live.findIndex((c) => c.id === last) : -1;
-      // `last` may already be drained: fall forward to whoever was after it in
-      // the full start order, as the real round-robin does.
-      if (at === -1 && last) {
-        const fullAt = queue.findIndex((c) => c.id === last);
-        pick = queue.slice(fullAt + 1).find((c) => (remaining.get(c.id) || 0) > 0) || live[0];
-      } else {
-        pick = live[(at + 1) % live.length];
+      forced = undefined;
+      for (const [id, n] of remaining) counts.set(id, n);
+      const choice = choosePlan(plan.stages, planEntries(list, plan, t, counts), credits, last);
+      if (!choice) break;
+      if (choice.kind === 'wait') {
+        out.held = { stageId: plan.stages[choice.stageIndex].id, campaignId: choice.waitingOn };
+        break;
       }
+      credits = choice.credits;
+      pick = queue.find((c) => c.id === choice.id)!;
     }
+    if (out.firstAt[pick.id] == null) out.firstAt[pick.id] = t;
+    if (out.upcoming.length < UPCOMING_MAX) out.upcoming.push({ campaignId: pick.id, at: t });
 
     t += EST_SEND_MS;
     lastDone = t;
@@ -1533,12 +1609,14 @@ export function mergeQueueStates(a: QueueState, b: QueueState, senderDeviceId: s
   return {
     paused: control.paused,
     mode: control.mode,
+    ...(control.plan ? { plan: sanitizePlan(control.plan) || undefined } : {}),
     controlUpdatedAt: control.controlUpdatedAt,
     nextSendAt: pacing.nextSendAt,
     pausedForBatchUntil: pacing.pausedForBatchUntil,
     sentSinceBatchPause: pacing.sentSinceBatchPause,
     currentBatchTarget: pacing.currentBatchTarget,
     lastCampaignId: pacing.lastCampaignId,
+    ...(pacing.credits ? { credits: pacing.credits } : {}),
     inFlight: pacing.inFlight,
     pacingUpdatedAt: pacing.pacingUpdatedAt,
     ownerDeviceId: pacing.ownerDeviceId,

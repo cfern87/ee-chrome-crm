@@ -18,7 +18,10 @@ import {
   QueueState, QueueMode, activeCampaigns, queueDepth,
   pendingRecipientIndex, runnableCampaigns, estimateCompletion, createCampaign,
   campaignMatchesQuery, matchingRecipients, failedRecipients, failureReport,
-  notSentCount, campaignWorkspace, historyItemKey, MAX_RUNS_PER_ACTION, type CampaignAudience, } from '../campaigns';
+  notSentCount, campaignWorkspace, historyItemKey, MAX_RUNS_PER_ACTION, type CampaignAudience,
+  pickNext, planHold, queuePlan, isPlanLive, firstLiveStageIndex, } from '../campaigns';
+import { materialize, placeNew, slotOf, updateStage, clampShare, MAX_SHARE, type PlacementRequest } from '../sendPlan';
+import { SendPlanPanel } from './SendPlanPanel';
 import {
   addToOrigins, sourceFromOrigins, sourceText, partCounts, audiencePart, readCampaignSource, composerView,
   type SelectionOrigin,
@@ -329,6 +332,11 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
   const [filterTag, setFilterTag] = useState<string | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [starting, setStarting] = useState(false);
+  // Where in the send plan this campaign goes (sendPlan.ts). After everything
+  // at 1× is where any campaign went before there was a plan.
+  const [placeWhere, setPlaceWhere] = useState<PlacementRequest['where']>('after');
+  const [placeStage, setPlaceStage] = useState('');
+  const [placeShare, setPlaceShare] = useState(1);
   const [error, setError] = useState<string | null>(null);
   // Bumped to re-roll the {a|b} preview. The preview is one sample of many
   // possible messages, so it needs to be re-rollable to be worth anything.
@@ -361,7 +369,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
 
   // Everything currently in the queue — several campaigns can be live at once.
   const active = activeCampaigns(campaigns);
-  const nextUp = runnableCampaigns(campaigns)[0] || null;
+  const nextUp = pickNext(campaigns, queue)?.campaign || null;
 
   // Contacts already waiting on a message from another live campaign. Queuing
   // overlapping groups is legitimate (a follow-up to a subset, say) but it's
@@ -386,6 +394,24 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
   // Repeating is saved as an action, which runs on a saved search: picked
   // contacts aren't offered, and a custom search has to be saved first.
   const isRepeat = draft.startMode === 'repeat';
+  // The plan's stages that still have work, for "Join stage".
+  const planNow = queuePlan(queue);
+  const liveStages = Array.from(new Set(campaigns.filter(isPlanLive).map((c) => slotOf(planNow, c.id).stageIndex)))
+    .sort((a, b) => a - b).map((i) => planNow.stages[i]).filter(Boolean);
+  const placeTarget = placeWhere === 'stage'
+    ? liveStages.find((x) => x.id === placeStage) || liveStages[liveStages.length - 1]
+    : placeWhere === 'after' ? planNow.stages[planNow.stages.length - 1] : undefined;
+  const placement: PlacementRequest | undefined = placeWhere === 'after' && placeShare === 1 ? undefined : {
+    where: placeWhere,
+    ...(placeWhere === 'stage' && placeTarget ? { stageId: placeTarget.id } : {}),
+    share: clampShare(placeShare),
+  };
+  /** The queue as it would be with the draft placed — for its finish estimate. */
+  const withDraftPlaced = (draftId: string): QueueState => {
+    if (!placement) return queue;
+    const base = materialize(queue.plan, queue.mode, campaigns.map((c) => ({ id: c.id, startedAt: c.startedAt || c.createdAt, live: isPlanLive(c) })));
+    return { ...queue, plan: placeNew(base, draftId, placement, firstLiveStageIndex(base, campaigns)) };
+  };
   const repeat = draft.repeat ?? defaultRepeat();
   const [savedRepeat, setSavedRepeat] = useState<{ id: string; name: string; team: boolean } | null>(null);
   const scheduledStart = isLater ? parseLocalDateTime(draft.startAt) : undefined;
@@ -449,7 +475,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
       ? estimateCompletion([], { ...queue, paused: false, nextSendAt: scheduledStart, inFlight: undefined, pausedForBatchUntil: undefined }, scheduledStart, {
         extra: draftCampaign, paceFor: () => draftCfg,
       })
-      : estimateCompletion(campaigns, queue, Date.now(), {
+      : estimateCompletion(campaigns, withDraftPlaced(draftCampaign.id), Date.now(), {
         extra: draftCampaign,
         paceFor: (c) => (c.id === draftCampaign.id ? draftCfg : effectivePace(c, settingsCfg)),
       });
@@ -458,7 +484,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
       cut: est.cutOff[draftCampaign.id] || 0,
       total: readyCount,
     };
-  }, [readyCount, isRepeat, scheduledStart, minDelay, maxDelay, batchSize, pauseMin, pauseMax, pace, campaigns, queue, draft.stopAt]);
+  }, [readyCount, isRepeat, scheduledStart, minDelay, maxDelay, batchSize, pauseMin, pauseMax, pace, campaigns, queue, draft.stopAt, placeWhere, placeStage, placeShare]); // eslint-disable-line react-hooks/exhaustive-deps
   // The same Settings-pace estimate for the inline queue above the composer.
   const liveEstimate = useMemo(() => {
     const cfg = paceToConfig(pace);
@@ -640,6 +666,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
         // follows the Settings pace live, including later changes to it.
         ...(describePace(draft.pace) !== describePace(pace) ? { paceOverride: true } : {}),
         ...(stopAt ? { stopAt } : {}),
+        ...(placement && !isRepeat ? { placement } : {}),
         ...(isLater && scheduledStart && draftAudience ? { startAt: scheduledStart, audience: draftAudience } : {}),
         config: {
           minDelayMs: Math.round(minDelay * 60000),
@@ -656,6 +683,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
       // next group. This is the only thing that clears it besides closing the
       // tab; navigating between sub-views deliberately does not.
       onDraftChange(null);
+      setPlaceWhere('after'); setPlaceShare(1);
       onChanged();
       // Deliberately stay on the composer rather than jumping to History: the
       // whole point of the queue is that you can line up the next group
@@ -968,6 +996,44 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
             </div>
           </div>
           )}
+          {!isRepeat && active.length > 0 && (
+            <fieldset style={{ border: `1px solid ${color.border.subtle}`, borderRadius: 8, padding: '8px 12px', margin: '0 0 12px' }}>
+              <legend style={{ fontSize: 12, fontWeight: 600, color: color.text.secondary, padding: '0 4px' }}>Where in the queue</legend>
+              <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13, padding: '2px 0', cursor: 'pointer' }}>
+                <input type="radio" name="place-where" checked={placeWhere === 'after'} onChange={() => setPlaceWhere('after')} />
+                After everything
+                <span style={{ fontSize: 12, color: color.text.muted }}>{liveStages.length > 1 && placeTarget ? `— joins “${placeTarget.name}”, the last stage` : '— joins the queue'}</span>
+              </label>
+              {liveStages.length > 1 && (
+                <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13, padding: '2px 0', cursor: 'pointer' }}>
+                  <input type="radio" name="place-where" checked={placeWhere === 'stage'} onChange={() => setPlaceWhere('stage')} />
+                  Join stage
+                  <select
+                    aria-label="Stage to join"
+                    value={placeTarget && placeWhere === 'stage' ? placeTarget.id : placeStage || liveStages[0].id}
+                    onChange={(e) => { setPlaceStage(e.target.value); setPlaceWhere('stage'); }}
+                    style={{ fontSize: 12, border: `1px solid ${color.border.control}`, borderRadius: 4, padding: '2px 4px' }}
+                  >
+                    {liveStages.map((x, i) => <option key={x.id} value={x.id}>{i + 1}: {x.name}</option>)}
+                  </select>
+                </label>
+              )}
+              <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13, padding: '2px 0', cursor: 'pointer' }}>
+                <input type="radio" name="place-where" checked={placeWhere === 'next'} onChange={() => setPlaceWhere('next')} />
+                Send next
+                <span style={{ fontSize: 12, color: color.text.muted }}>— a new stage at the top; everything else waits until it’s done</span>
+              </label>
+              {(placeWhere === 'next' || placeTarget?.mix === 'share') && (
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12, color: color.text.secondary, marginTop: 4 }}>
+                  Share
+                  <button type="button" aria-label="Less share" disabled={placeShare <= 1} onClick={() => setPlaceShare(placeShare - 1)} style={{ border: `1px solid ${color.border.control}`, background: color.surface.raised, borderRadius: 4, padding: '0 7px', cursor: 'pointer' }}>−</button>
+                  <b style={{ minWidth: 24, textAlign: 'center' }}>{placeShare}×</b>
+                  <button type="button" aria-label="More share" disabled={placeShare >= MAX_SHARE} onClick={() => setPlaceShare(placeShare + 1)} style={{ border: `1px solid ${color.border.control}`, background: color.surface.raised, borderRadius: 4, padding: '0 7px', cursor: 'pointer' }}>+</button>
+                  <span style={{ color: color.text.muted }}>messages for each one a 1× campaign sends</span>
+                </div>
+              )}
+            </fieldset>
+          )}
           <button
             onClick={start}
             disabled={starting}
@@ -1014,7 +1080,9 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
               Would finish {composerEta.text}
               {isLater
                 ? ' · if nothing else is queued by then'
-                : active.length > 0 && ` · ${queue.mode === 'sequential' ? 'after the campaigns already queued' : 'interleaved with the campaigns already queued'}`}
+                : active.length > 0 && (placeWhere === 'next'
+                  ? ' · sent before everything already queued'
+                  : ` · ${placeTarget?.mix === 'ordered' ? 'after the campaigns already queued' : 'sharing the queue with the campaigns already queued'}`)}
             </div>
           )}
         </div>
@@ -1531,7 +1599,7 @@ export function ActiveCampaignsView({
   onCompose: () => void;
 }) {
   const active = activeCampaigns(campaigns);
-  const nextUp = runnableCampaigns(campaigns)[0] || null;
+  const nextUp = pickNext(campaigns, queue)?.campaign || null;
   const paceCfg = pace ? paceToConfig(pace) : undefined;
   const estimate = estimateCompletion(campaigns, queue, Date.now(), { paceFor: (c) => effectivePace(c, paceCfg) });
 
@@ -1790,6 +1858,9 @@ export function awaitingSchedule(queue: QueueState, campaigns: Campaign[]): bool
   if (queue.pausedForBatchUntil && queue.pausedForBatchUntil > Date.now()) return false;
   if (queue.inFlight) return false;
   if (queue.nextSendAt) return false;
+  // Nothing can send (all paused, or a stage holding for a paused one): idle
+  // on purpose, not stalled.
+  if (!pickNext(campaigns, queue)) return false;
   return queueDepth(campaigns).pending > 0;
 }
 
@@ -1924,6 +1995,7 @@ export function QueueCard({ campaigns, queue, machines, onChanged, onViewHistory
         ?.recipients.find((r) => r.threadId === queue.inFlight!.threadId)
     : undefined;
   const stalled = awaitingSchedule(queue, campaigns);
+  const held = queue.inFlight || queue.nextSendAt ? null : planHold(campaigns, queue);
   const paceCfg = pace ? paceToConfig(pace) : undefined;
   const est = estimateCompletion(campaigns, queue, Date.now(), { paceFor: (c) => effectivePace(c, paceCfg) });
   const queueEta = etaText(est.queueDoneAt, est.assumesResume);
@@ -1933,16 +2005,28 @@ export function QueueCard({ campaigns, queue, machines, onChanged, onViewHistory
     onChanged();
   };
 
+  // The two classic buttons are the mix of the one stage still sending; with
+  // several stages each stage has its own (see SendPlanPanel).
+  const plan = queuePlan(queue);
+  const liveStageIdx = Array.from(new Set(campaigns.filter(isPlanLive).map((c) => slotOf(plan, c.id).stageIndex)));
+  const multiStage = liveStageIdx.length > 1;
+  const soleStage = plan.stages[liveStageIdx[0] ?? plan.stages.length - 1];
+  const currentMode: QueueMode = soleStage?.mix === 'ordered' ? 'sequential' : 'interleave';
+  const setMode = async (mode: QueueMode) => {
+    if (!queue.plan) return control('SET_QUEUE_MODE', { mode });
+    const base = materialize(queue.plan, queue.mode, campaigns.map((c) => ({ id: c.id, startedAt: c.startedAt || c.createdAt, live: isPlanLive(c) })));
+    return control('SET_SEND_PLAN', { plan: updateStage(base, soleStage.id, { mix: mode === 'sequential' ? 'ordered' : 'share' }) });
+  };
   const modeBtn = (mode: QueueMode, label: string, hint: string): React.ReactElement => (
     <button
       key={mode}
       title={hint}
-      onClick={() => control('SET_QUEUE_MODE', { mode })}
+      onClick={() => setMode(mode)}
       style={{
         padding: '4px 10px', borderRadius: 6, fontSize: 11, fontWeight: 700, cursor: 'pointer',
-        border: '1px solid ' + (queue.mode === mode ? color.accent.hover : '#dfe3e8'),
-        background: queue.mode === mode ? color.accent.hover : color.surface.raised,
-        color: queue.mode === mode ? color.surface.raised : color.text.secondary,
+        border: '1px solid ' + (currentMode === mode ? color.accent.hover : '#dfe3e8'),
+        background: currentMode === mode ? color.accent.hover : color.surface.raised,
+        color: currentMode === mode ? color.surface.raised : color.text.secondary,
       }}
     >
       {label}
@@ -1964,8 +2048,8 @@ export function QueueCard({ campaigns, queue, machines, onChanged, onViewHistory
           )}
         </div>
         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-          {modeBtn('interleave', 'Interleave', 'Round-robin: every campaign makes progress, one message each per turn.')}
-          {modeBtn('sequential', 'One at a time', 'Finish the oldest campaign first, then move to the next.')}
+          {!multiStage && modeBtn('interleave', 'Interleave', 'Every campaign makes progress, taking turns (in proportion to its share, if you set one).')}
+          {!multiStage && modeBtn('sequential', 'One at a time', 'Finish one campaign, then the next — in the order set below.')}
           {queue.paused
             ? <button onClick={() => control('RESUME_QUEUE')} style={{ background: color.success.base, color: color.surface.raised, border: 'none', padding: '6px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>Resume sending</button>
             : <button onClick={() => control('PAUSE_QUEUE')} style={{ background: color.surface.raised, color: color.warning.base, border: `1px solid ${color.warning.base}`, padding: '6px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>Pause all</button>}
@@ -1973,6 +2057,8 @@ export function QueueCard({ campaigns, queue, machines, onChanged, onViewHistory
       </div>
 
       <SyncHoldBanner machines={machines} />
+
+      <SendPlanPanel campaigns={campaigns} queue={queue} estimate={est} onChanged={onChanged} />
 
       <div style={{ marginTop: 10, fontSize: 12, color: color.text.secondary, display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
         <span>
@@ -1986,7 +2072,9 @@ export function QueueCard({ campaigns, queue, machines, onChanged, onViewHistory
                   ? <>Next message in <Countdown to={queue.nextSendAt} /></>
                   : stalled
                     ? <span style={{ color: color.warning.base, fontWeight: 600 }}>⚠ Not scheduled yet</span>
-                    : 'Idle.'}
+                    : held
+                      ? <span style={{ color: color.warning.base, fontWeight: 600 }}>❚❚ Waiting — “{campaigns.find((c) => c.id === held.campaignId)?.name}” is paused, and later stages wait for it.</span>
+                      : 'Idle.'}
         </span>
         <button onClick={onViewHistory} style={{ marginLeft: 'auto', background: 'none', border: 'none', color: color.accent.base, fontSize: 12, fontWeight: 600, cursor: 'pointer', textDecoration: 'underline', padding: 0 }}>
           History &amp; logs →
@@ -2075,13 +2163,24 @@ export function ActiveCampaignCard({ campaign, queue, isNext, onChanged, doneAt,
           {campaign.status === 'paused'
             ? 'No finish estimate while this campaign is paused.'
             : doneAt
-              ? <>{cut > 0 ? 'Last send' : 'Finishes'} {etaText(doneAt, assumesResume)}{queue.mode === 'interleave' && ' · sharing the queue round-robin'}{queue.mode === 'sequential' && !isNext && ' · after the campaigns ahead of it'}</>
+              ? <>{cut > 0 ? 'Last send' : 'Finishes'} {etaText(doneAt, assumesResume)}{queueNote(campaign, queue, isNext)}</>
               : null}
         </div>
       )}
       <StopAtControl campaign={campaign} onChanged={onChanged} cut={campaign.status === 'paused' ? 0 : cut} />
     </div>
   );
+}
+
+/** Where a campaign stands in the send plan, for its finish line. */
+function queueNote(campaign: Campaign, queue: QueueState, isNext: boolean): string {
+  const plan = queuePlan(queue);
+  const slot = slotOf(plan, campaign.id);
+  const stage = plan.stages[slot.stageIndex];
+  if (!stage) return '';
+  const where = plan.stages.length > 1 ? ` · stage “${stage.name}”` : '';
+  if (stage.mix === 'ordered') return `${where}${isNext ? '' : ' · after the campaigns ahead of it'}`;
+  return `${where} · sharing the queue${slot.share > 1 ? ` (${slot.share}× share)` : ''}`;
 }
 
 /**

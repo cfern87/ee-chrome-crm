@@ -81,6 +81,8 @@ import {
   campaignSendAs,
   QueueState,
   QueueMode,
+  isPlanLive,
+  firstLiveStageIndex,
   loadQueue,
   saveQueue,
   pickNext,
@@ -103,6 +105,7 @@ import {
   lastHistoryWriteError,
 } from './campaigns';
 import { readPace, paceToConfig, effectivePace } from './pace';
+import { sanitizePlan, derivedMode, updateStage, materialize, placeNew, clampShare, type PlacementRequest } from './sendPlan';
 import { audiencePart, narrowView, queryLines, readCampaignSource, savedSearchPart } from './campaignSource';
 import { resolveAudience } from './campaignAudience';
 import { resolveMessage } from './templates';
@@ -3000,6 +3003,7 @@ async function processTick(): Promise<void> {
     // than after) means a worker killed mid-send still advances the round-robin
     // on restart, so one campaign can't monopolize the queue by crashing.
     q.lastCampaignId = camp.id;
+    q.credits = pick.credits;
     q.inFlight = { campaignId: camp.id, threadId: r.threadId, startedAt: now };
     await saveQueue(q);
 
@@ -3263,6 +3267,7 @@ async function startCampaign(
     // start time, in startDueScheduled. The watchdog keeps the minute.
     const camp = createCampaign({ ...input, source: readCampaignSource(input.source), recipients: [], ...(await workspaceStamp(input.workspace)) });
     await upsertCampaign(camp);
+    await placeNewCampaign(camp.id, input.placement);
     pushQueueSoon();
     return { success: true, campaignId: camp.id, queued: 0 };
   }
@@ -3289,6 +3294,7 @@ async function startCampaign(
   const camp = createCampaign({ ...input, ...(await workspaceStamp(input.workspace)) });
   camp.startedAt = Date.now();
   await upsertCampaign(camp);
+  await placeNewCampaign(camp.id, input.placement);
   // The exact message each recipient will get (variations already rolled),
   // into their history. A log write failing must not undo a queued campaign.
   try {
@@ -3496,8 +3502,38 @@ async function setQueueMode(mode: QueueMode): Promise<{ success: boolean; error?
   }
   const q = await loadQueue();
   q.mode = mode;
+  // With a single stage the two buttons are that stage's mix.
+  if (q.plan && q.plan.stages.length === 1) q.plan = updateStage(q.plan, q.plan.stages[0].id, { mix: mode === 'sequential' ? 'ordered' : 'share' });
   await saveQueue(q);
   return { success: true };
+}
+
+// The send plan as the dashboard edited it (stages, shares, order). Replaced
+// whole: the dashboard materializes it from what the user was looking at.
+async function setSendPlan(raw: unknown): Promise<{ success: boolean; error?: string }> {
+  const plan = sanitizePlan(raw);
+  if (!plan || plan.stages.length === 0) return { success: false, error: 'That send plan could not be read.' };
+  const q = await loadQueue();
+  q.plan = plan;
+  q.mode = derivedMode(plan);
+  await saveQueue(q);
+  // A change can release a held stage or put a different campaign next.
+  await kickQueue();
+  return { success: true };
+}
+
+// Where the composer asked a new campaign to go. 'after' with share 1 is where
+// an unplaced campaign goes anyway, so it writes nothing.
+async function placeNewCampaign(id: string, req: PlacementRequest | undefined): Promise<void> {
+  if (!req || (req.where === 'after' && clampShare(req.share ?? 1) === 1)) return;
+  const all = await loadCampaigns();
+  const q = await loadQueue();
+  const others = all.filter((c) => c.id !== id);
+  const base = materialize(q.plan, q.mode, others.map((c) => ({ id: c.id, startedAt: c.startedAt || c.createdAt, live: isPlanLive(c) })));
+  const firstLive = firstLiveStageIndex(base, others);
+  q.plan = placeNew(base, id, req, firstLive);
+  q.mode = derivedMode(q.plan);
+  await saveQueue(q);
 }
 
 // Drop a single recipient from a campaign's queue (e.g. sent in error, or the
@@ -3819,7 +3855,7 @@ async function repointCampaigns(from: string, to: string): Promise<void> {
 // new control action can't quietly end up local-only.
 const QUEUE_MUTATING = new Set([
   'START_CAMPAIGN', 'PAUSE_CAMPAIGN', 'RESUME_CAMPAIGN', 'CANCEL_CAMPAIGN',
-  'PAUSE_QUEUE', 'RESUME_QUEUE', 'SET_QUEUE_MODE',
+  'PAUSE_QUEUE', 'RESUME_QUEUE', 'SET_QUEUE_MODE', 'SET_SEND_PLAN',
   'REMOVE_CAMPAIGN_RECIPIENT', 'REQUEUE_CAMPAIGN_RECIPIENT', 'SET_CAMPAIGN_STOP_AT', 'RESCHEDULE_CAMPAIGN',
 ]);
 
@@ -4148,6 +4184,10 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         }
         case 'SET_QUEUE_MODE': {
           sendResponse(await setQueueMode(request.payload.mode as QueueMode));
+          break;
+        }
+        case 'SET_SEND_PLAN': {
+          sendResponse(await setSendPlan(request.payload?.plan));
           break;
         }
         case 'PAUSE_CAMPAIGN': {

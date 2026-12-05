@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Send plan — mockup</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  /* Tokens mirror packages/extension/src/ui/tokens.ts */
+  :root {
+    --page:#f3f4f6; --raised:#ffffff; --sunken:#f8f9fa; --selected:#e8f0fe;
+    --t1:#111827; --t2:#4b5563; --tm:#636a75;
+    --b-subtle:#e5e7eb; --b-control:#7e8693;
+    --accent:#065fd4; --accent-h:#054eb0; --accent-s:#e8f0fe;
+    --warn:#b45309; --warn-s:#fff7ed; --err:#b91c1c; --err-s:#fef2f2; --ok:#15803d;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font:13px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--t1); background:var(--page); }
+  .wrap { display:grid; grid-template-columns:minmax(0,1fr) 320px; gap:20px; max-width:1180px; margin:0 auto; padding:20px; }
+  @media (max-width:900px){ .wrap{ grid-template-columns:1fr; } }
+  h1 { font-size:18px; margin:0 0 4px; }
+  .sub { color:var(--t2); margin:0 0 14px; }
+  .scen { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:16px; }
+  .scen button { border:1px solid var(--b-control); background:var(--raised); color:var(--t2); padding:6px 10px; border-radius:999px; font-size:12px; font-weight:600; cursor:pointer; }
+  .scen button.on { background:var(--accent-h); border-color:var(--accent-h); color:#fff; }
+  .card { background:var(--raised); border-radius:10px; padding:16px; box-shadow:0 1px 3px rgba(0,0,0,.08); border:1px solid var(--accent-s); }
+  .card + .card { margin-top:16px; }
+  .row-between { display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap; }
+  .title { font-weight:700; font-size:14px; }
+  .muted { color:var(--tm); font-size:12px; }
+  .sec { color:var(--t2); font-size:12px; }
+  .btn { border:1px solid var(--b-control); background:var(--raised); color:var(--t2); padding:5px 10px; border-radius:6px; font-size:12px; font-weight:600; cursor:pointer; }
+  .btn:hover { border-color:var(--t2); }
+  .btn.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .btn.warn { color:var(--warn); border-color:var(--warn); }
+  .link { background:none; border:none; padding:0; color:var(--accent); font-weight:600; font-size:12px; cursor:pointer; text-decoration:underline; }
+  .seg { display:inline-flex; border:1px solid var(--b-control); border-radius:6px; overflow:hidden; }
+  .seg button { border:none; background:var(--raised); color:var(--t2); padding:4px 10px; font-size:11px; font-weight:700; cursor:pointer; }
+  .seg button + button { border-left:1px solid var(--b-control); }
+  .seg button.on { background:var(--accent-h); color:#fff; }
+
+  /* Next-up strip */
+  .next { margin-top:12px; padding:10px; background:var(--sunken); border-radius:8px; }
+  .chips { display:flex; flex-wrap:wrap; gap:3px; margin-top:6px; align-items:center; }
+  .chip { width:22px; height:22px; border-radius:5px; color:#fff; font-size:10px; font-weight:800; display:grid; place-items:center; position:relative; }
+  .chip.first { outline:2px solid var(--t1); outline-offset:1px; }
+  .stagebreak { width:2px; height:26px; background:var(--t2); margin:0 4px; border-radius:2px; position:relative; }
+  .stagebreak span { position:absolute; top:-15px; left:-4px; font-size:9px; color:var(--t2); white-space:nowrap; font-weight:700; }
+  .waitchip { font-size:11px; color:var(--warn); font-weight:700; margin-left:6px; }
+
+  /* Stages */
+  .stage { border:1px solid var(--b-subtle); border-radius:8px; margin-top:12px; background:var(--raised); }
+  .stage.active { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent) inset; }
+  .stage.drop { background:var(--accent-s); }
+  .shead { display:flex; gap:8px; align-items:center; padding:8px 10px; border-bottom:1px solid var(--b-subtle); flex-wrap:wrap; }
+  .snum { width:20px; height:20px; border-radius:50%; background:var(--t2); color:#fff; font-size:11px; font-weight:800; display:grid; place-items:center; flex:none; }
+  .stage.active .snum { background:var(--accent); }
+  .sname { font-weight:700; font-size:13px; border:1px solid transparent; border-radius:4px; padding:2px 4px; min-width:60px; width:170px; font-family:inherit; color:var(--t1); background:transparent; }
+  .sname:hover, .sname:focus { border-color:var(--b-control); outline:none; }
+  .badge { font-size:10px; font-weight:800; text-transform:uppercase; letter-spacing:.04em; padding:2px 6px; border-radius:4px; background:var(--accent-s); color:var(--accent-h); }
+  .badge.wait { background:#f3f4f6; color:var(--t2); }
+  .shead .grow { flex:1; }
+  .hold { display:flex; gap:4px; align-items:center; font-size:11px; color:var(--t2); cursor:pointer; }
+  .then { text-align:center; color:var(--tm); font-size:11px; font-weight:700; margin:6px 0 -6px; letter-spacing:.06em; }
+  .then::before { content:"↓ "; }
+  .rows { padding:4px 0; min-height:36px; }
+  .crow { display:grid; grid-template-columns:16px 10px minmax(0,1fr) auto auto auto; gap:8px; align-items:center; padding:7px 10px; border-top:1px solid transparent; }
+  .crow + .crow { border-top-color:var(--b-subtle); }
+  .crow.dragging { opacity:.4; }
+  .crow.dropbefore { box-shadow:0 -2px 0 var(--accent) inset, 0 2px 0 var(--accent); }
+  .handle { cursor:grab; color:var(--tm); font-size:13px; user-select:none; letter-spacing:-2px; }
+  .dot { width:10px; height:10px; border-radius:3px; }
+  .cname { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .cmeta { font-size:11px; color:var(--tm); }
+  .cmeta .bad { color:var(--err); font-weight:700; }
+  .paused .cname { color:var(--tm); }
+  .share { display:flex; align-items:center; gap:4px; }
+  .share button { width:20px; height:20px; border-radius:4px; border:1px solid var(--b-control); background:var(--raised); cursor:pointer; font-weight:800; color:var(--t2); line-height:1; padding:0; }
+  .share b { min-width:22px; text-align:center; font-size:12px; }
+  .pct { font-size:11px; color:var(--tm); min-width:30px; }
+  .bar { height:4px; background:var(--b-subtle); border-radius:2px; overflow:hidden; margin-top:3px; }
+  .bar i { display:block; height:100%; }
+  .rank { display:flex; gap:2px; align-items:center; }
+  .rank b { font-size:11px; color:var(--t2); min-width:16px; text-align:center; }
+  .rank button { border:1px solid var(--b-subtle); background:var(--raised); border-radius:4px; cursor:pointer; font-size:10px; width:20px; height:20px; padding:0; color:var(--t2); }
+  .rowactions { display:flex; gap:4px; align-items:center; }
+  .rowactions select { font-size:11px; border:1px solid var(--b-control); border-radius:4px; padding:2px; color:var(--t2); max-width:96px; background:var(--raised); }
+  .iconbtn { border:1px solid var(--b-control); background:var(--raised); border-radius:4px; font-size:11px; padding:2px 6px; cursor:pointer; color:var(--t2); }
+  .alert { margin:0 10px 8px; padding:6px 8px; border-radius:6px; font-size:12px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .alert.err { background:var(--err-s); color:var(--err); }
+  .alert.warn { background:var(--warn-s); color:var(--warn); }
+  .alert .grow { flex:1; }
+  .newstage { margin-top:12px; border:2px dashed var(--b-control); border-radius:8px; padding:10px; text-align:center; color:var(--t2); font-size:12px; font-weight:600; }
+  .newstage.drop { border-color:var(--accent); background:var(--accent-s); color:var(--accent-h); }
+  .fstage { margin-top:8px; padding:5px 10px; border:1px solid var(--b-subtle); border-radius:6px; background:var(--sunken); color:var(--tm); font-size:12px; display:flex; gap:8px; align-items:center; }
+  .fstage.drop { background:var(--accent-s); border-color:var(--accent); }
+  .fstage .ok { color:var(--ok); font-weight:800; }
+  .empty { padding:10px; color:var(--tm); font-size:12px; font-style:italic; }
+
+  /* Composer */
+  .comp label.opt { display:flex; gap:6px; align-items:center; padding:4px 0; font-size:12px; cursor:pointer; }
+  .comp .field { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:6px; }
+  .comp input[type=text], .comp input[type=number], .comp select { font:inherit; font-size:12px; border:1px solid var(--b-control); border-radius:4px; padding:3px 6px; }
+
+  /* Side notes */
+  aside .card { border-color:var(--b-subtle); }
+  aside h3 { margin:0 0 6px; font-size:13px; }
+  aside p, aside li { color:var(--t2); font-size:12px; margin:4px 0; }
+  aside ul { padding-left:16px; margin:4px 0; }
+  .role { font-size:10px; font-weight:800; letter-spacing:.05em; text-transform:uppercase; color:var(--accent-h); }
+  .tag { display:inline-block; font-size:10px; font-weight:700; color:var(--t2); background:var(--sunken); border:1px solid var(--b-subtle); padding:1px 5px; border-radius:4px; }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+<main>
+  <h1>Send plan <span class="tag">mockup · not built</span></h1>
+  <p class="sub">Replaces the Send queue card's single Interleave / One-at-a-time switch. Everything below is live: the scheduler that drives "Next up" and the ETAs is the one proposed in <code>docs/CAMPAIGN_SEND_PLAN.md</code>. Pace assumed: one send every 3 min, starting 9:00 AM.</p>
+
+  <div class="scen" role="group" aria-label="Scenarios" id="scen"></div>
+
+  <section class="card" id="plan" aria-label="Send plan"></section>
+  <section class="card comp" id="composer" aria-label="Composer placement"></section>
+</main>
+
+<aside>
+  <div class="card">
+    <h3>How it works</h3>
+    <ul>
+      <li><b>Stages</b> run top to bottom. Only the earliest stage with something to send is sending; the rest wait.</li>
+      <li><b>Mix by share</b>: campaigns in the stage take turns in proportion to their share (2× gets two sends for every one at 1×), spread out evenly.</li>
+      <li><b>In order</b>: drain the first campaign, then the next. Reorder with the arrows or by dragging.</li>
+      <li>Pace never changes: shares and stages only decide <i>who</i> the next message is for.</li>
+    </ul>
+  </div>
+  <div class="card" id="scenNote"></div>
+  <div class="card">
+    <div class="role">Decisions to review</div>
+    <ul>
+      <li>"Hold later stages while something here is paused" — on by default for stages you create.</li>
+      <li>A campaign that lands in an earlier stage (scheduled start, Send next) <b>preempts</b> later ones.</li>
+      <li>New campaigns go to the <b>last stage</b>, share 1×, unless placed in the composer.</li>
+      <li>One stage = today's card. Stages appear only after "+ Add a stage".</li>
+      <li>No nested groups in v1.</li>
+    </ul>
+  </div>
+</aside>
+</div>
+
+<script>
+const COLORS = ['#065fd4','#c2410c','#0f766e','#7c3aed','#be185d','#a16207','#0e7490'];
+const START = 9*60, GAP = 3;
+let uid = 0; const nid = p => p + (++uid);
+
+const SCENARIOS = {
+  ratio: {
+    label: 'Ex. 1 · Two for one',
+    note: ['Example 1', 'One stage, mixed by share. VIP is 2×, so the strip runs VIP · General · VIP, VIP · General · VIP… Try the steppers — the strip and both ETAs move.'],
+    build() {
+      const s = stage('Queue', 'share', false);
+      return { stages:[s], campaigns:[ camp('Black Friday — VIP', 40, s, 2), camp('Black Friday — general list', 120, s, 1) ] };
+    }
+  },
+  group: {
+    label: 'Ex. 2 · Group, then another',
+    note: ['Example 2', 'Stage 1 interleaves the two announcements. Stage 2 (the follow-up) doesn’t send a single message until both are done. Pause one announcement: stage 2 keeps waiting because "Hold later stages" is on — untick it, or use "Let later stages go".'],
+    build() {
+      const a = stage('Announcement', 'share', true), b = stage('Follow-up', 'share', true);
+      return { stages:[a,b], campaigns:[ camp('Launch — customers', 60, a, 1), camp('Launch — prospects', 60, a, 1), camp('Launch follow-up nudge', 80, b, 1) ] };
+    }
+  },
+  order: {
+    label: 'Ex. 3 · Pick the order',
+    note: ['Example 3', 'One stage, In order. Today "One at a time" means oldest-first; here the arrows (or drag) set the order. Flip the stage to "Mix by share" and it becomes today’s Interleave.'],
+    build() {
+      const s = stage('Queue', 'ordered', false);
+      return { stages:[s], campaigns:[ camp('Newsletter — December', 50, s), camp('Webinar reminder', 30, s), camp('Customer survey', 40, s) ] };
+    }
+  },
+  full: {
+    label: 'Everything together',
+    note: ['All three + a deadline', 'The webinar reminder has a 6:00 PM stop time but sits behind 160 launch messages — it gets a red warning with "Move up". Then use the composer below to add an urgent campaign with "Send next": it jumps in as a new top stage and preempts everything.'],
+    build() {
+      const old = stage('November promo', 'share', true), eb = stage('Early bird', 'share', true);
+      old.finishedAt = 'Nov 24'; old.daysAgo = 10; eb.finishedAt = '8:52 AM'; eb.daysAgo = 0;
+      const a = stage('Launch week', 'share', true), b = stage('Then, in order', 'ordered', true);
+      const w = camp('Webinar reminder', 25, b); w.stopAt = 18*60;
+      const d1 = camp('November promo', 0, old); d1.sent = 210;
+      const d2 = camp('Early bird — VIP', 0, eb); d2.sent = 30;
+      return { stages:[old,eb,a,b], campaigns:[ d1, d2, camp('Black Friday — VIP', 40, a, 2), camp('Black Friday — general list', 120, a, 1), w, camp('Re-engage cold leads', 60, b) ] };
+    }
+  },
+  simple: {
+    label: 'Most users (one stage)',
+    note: ['Progressive disclosure', 'With one stage the card looks like today: the familiar Interleave / One at a time buttons are simply that stage’s mix. Shares stay hidden until "Adjust shares". "+ Add a stage" is the only way into stages.'],
+    build() {
+      const s = stage('Queue', 'share', false);
+      return { stages:[s], campaigns:[ camp('Open house invite', 45, s), camp('Past clients check-in', 30, s) ] };
+    }
+  },
+};
+
+let S, showShares = false, showOld = false, curScen = 'full';
+const isFinished = st => { const m = S.campaigns.filter(c => c.stage === st.id); return m.length > 0 && m.every(c => c.left === 0); };
+const liveStages = () => S.stages.filter(s => !isFinished(s));
+const num = st => liveStages().indexOf(st) + 1;
+function stage(name, mix, hold) { return { id:nid('s'), name, mix, hold }; }
+function camp(name, left, st, share=1) {
+  return { id:nid('c'), name, left, sent:0, share, stage:st.id, rank:0, paused:false, stopAt:null, color:null };
+}
+function load(key) {
+  curScen = key; uid = 0; showShares = false; showOld = false;
+  S = SCENARIOS[key].build();
+  S.campaigns.forEach((c,i) => { c.color = COLORS[i % COLORS.length]; });
+  reindexAll();
+  composer = { name:'Doors close tonight', count:15, where:'after', stage:S.stages[0].id, share:1 };
+  render();
+}
+function reindexAll() { for (const s of S.stages) inStage(s.id).forEach((c,i) => c.rank = i); }
+function inStage(id) { return S.campaigns.filter(c => c.stage === id).sort((a,b) => a.rank - b.rank); }
+const byId = id => S.campaigns.find(c => c.id === id);
+
+/* ---------- The proposed scheduler (pure) ---------- */
+function pick(stages, camps, left, credit, t) {
+  for (let i = 0; i < stages.length; i++) {
+    const st = stages[i];
+    const members = camps.filter(c => c.stage === st.id).sort((a,b) => a.rank - b.rank);
+    const runnable = members.filter(c => !c.paused && left[c.id] > 0);
+    const held = st.hold && members.some(c => c.paused && left[c.id] > 0);
+    if (!runnable.length) {
+      if (held) return { wait: st, by: members.find(c => c.paused && left[c.id] > 0) };
+      continue;
+    }
+    if (st.mix === 'ordered') return { c: runnable[0], stageIdx: i };
+    const total = runnable.reduce((a,c) => a + c.share, 0);
+    for (const c of runnable) credit[c.id] = (credit[c.id] || 0) + c.share;
+    let best = runnable[0];
+    for (const c of runnable) if (credit[c.id] > credit[best.id]) best = c;
+    credit[best.id] -= total;
+    return { c: best, stageIdx: i };
+  }
+  return null;
+}
+function simulate() {
+  const left = {}, credit = {}, cut = {}, first = {}, done = {};
+  for (const c of S.campaigns) left[c.id] = c.left;
+  const seq = []; const stageSpan = {};
+  let t = START, wait = null;
+  for (let guard = 0; guard < 5000; guard++) {
+    for (const c of S.campaigns) if (c.stopAt != null && left[c.id] > 0 && t >= c.stopAt) { cut[c.id] = left[c.id]; left[c.id] = 0; }
+    const p = pick(S.stages, S.campaigns, left, credit, t);
+    if (!p) break;
+    if (p.wait) { wait = p; break; }
+    const c = p.c;
+    seq.push({ id:c.id, stageIdx:p.stageIdx, t });
+    if (first[c.id] == null) first[c.id] = t;
+    const sid = S.stages[p.stageIdx].id;
+    stageSpan[sid] = stageSpan[sid] || { from:t, to:t }; stageSpan[sid].to = t;
+    left[c.id]--; if (left[c.id] === 0) done[c.id] = t;
+    t += GAP;
+  }
+  return { seq, cut, first, done, wait, stageSpan, end: seq.length ? seq[seq.length-1].t : null };
+}
+function fmt(m) {
+  if (m == null) return '—';
+  const d = Math.floor(m / 1440); m = m % 1440;
+  let h = Math.floor(m/60), mm = m % 60; const ap = h >= 12 ? 'PM' : 'AM'; h = h % 12 || 12;
+  return (d ? (d === 1 ? 'tomorrow ' : `+${d}d `) : '') + `${h}:${String(mm).padStart(2,'0')} ${ap}`;
+}
+const esc = s => String(s).replace(/[&<>"]/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
+const initials = n => n.replace(/[—-]/g,' ').split(/\s+/).filter(Boolean).slice(0,2).map(w => w[0].toUpperCase()).join('');
+
+/* ---------- Render ---------- */
+function render() {
+  renderScen();
+  const sim = simulate();
+  const multi = liveStages().length > 1;
+  const sharesVisible = multi || showShares || S.campaigns.some(c => c.share !== 1);
+  const pending = S.campaigns.reduce((a,c) => a + c.left, 0);
+  const activeIdx = sim.seq.length ? sim.seq[0].stageIdx : -1;
+  const plan = document.getElementById('plan');
+
+  let h = `<div class="row-between"><div>
+      <div class="title">${multi ? 'Send plan' : 'Send queue'}</div>
+      <div class="sec">${pending} messages waiting across ${S.campaigns.filter(c=>c.left>0).length} campaigns</div>
+      <div class="muted">${sim.wait ? `Holding at stage ${num(sim.wait.wait)} after ${sim.seq.length} sends` : `All done ≈ ${fmt(sim.end)}`}</div>
+    </div><div style="display:flex;gap:6px;align-items:center">`;
+  if (!multi) {
+    const st = liveStages()[0] || S.stages[0];
+    h += `<div class="seg" role="group" aria-label="Queue order">
+      <button class="${st.mix==='share'?'on':''}" data-act="mix" data-s="${st.id}" data-v="share" title="Round-robin: every campaign makes progress${sharesVisible?', in proportion to its share':''}.">Interleave</button>
+      <button class="${st.mix==='ordered'?'on':''}" data-act="mix" data-s="${st.id}" data-v="ordered" title="Finish the first campaign, then the next. Reorder below.">One at a time</button></div>`;
+  }
+  h += `<button class="btn warn">Pause all</button></div></div>`;
+
+  // Next-up strip
+  h += `<div class="next"><div class="row-between"><span class="sec"><b>Next up</b> — the next 30 messages, in the order they'll go</span><span class="muted">first one ${fmt(sim.seq[0] && sim.seq[0].t)}</span></div><div class="chips">`;
+  let lastStage = null;
+  sim.seq.slice(0,30).forEach((s,i) => {
+    if (multi && lastStage !== null && s.stageIdx !== lastStage) h += `<div class="stagebreak"><span>Stage ${num(S.stages[s.stageIdx])}</span></div>`;
+    lastStage = s.stageIdx;
+    const c = byId(s.id);
+    h += `<div class="chip ${i===0?'first':''}" style="background:${c.color}" title="#${i+1} · ${esc(c.name)} · ${fmt(s.t)}">${initials(c.name)}</div>`;
+  });
+  if (sim.wait && sim.seq.length < 30) h += `<span class="waitchip">❚❚ waits — “${esc(sim.wait.by.name)}” is paused</span>`;
+  if (!sim.seq.length && !sim.wait) h += `<span class="muted">Nothing to send.</span>`;
+  h += `</div></div>`;
+
+  // Stages
+  const hiddenOld = S.stages.filter(st => isFinished(st) && st.daysAgo >= 7).length;
+  if (hiddenOld) h += `<div style="margin-top:8px"><button class="link" data-act="old">${showOld ? 'Hide' : 'Show'} finished stages (${hiddenOld})</button> <span class="muted">— finished more than 7 days ago</span></div>`;
+  let shown = 0;
+  S.stages.forEach((st, si0) => {
+    const members = inStage(st.id);
+    if (isFinished(st)) {
+      if (st.daysAgo >= 7 && !showOld) return;
+      const sent = members.reduce((a,c) => a + c.sent, 0);
+      h += `<div class="fstage" data-drop="${st.id}" title="Drop a campaign here to reuse this stage"><span class="ok">✓</span><b>${esc(st.name)}</b><span>done ${esc(st.finishedAt || '')} · ${sent} sent</span><span style="flex:1"></span><span>${st.mix === 'share' ? 'Mix by share' : 'In order'}</span><button class="iconbtn" data-act="delstage" data-s="${st.id}" aria-label="Remove stage">✕</button></div>`;
+      return;
+    }
+    const si = num(st) - 1;
+    if (multi && shown++ > 0) h += `<div class="then">then</div>`;
+    const span = sim.stageSpan[st.id];
+    const pausedHere = members.find(c => c.paused && c.left > 0);
+    const holding = sim.wait && sim.wait.wait === st;
+    if (multi) {
+      h += `<div class="stage ${si0===activeIdx?'active':''}" data-drop="${st.id}">
+        <div class="shead"><span class="snum">${si+1}</span>
+          <input class="sname" value="${esc(st.name)}" data-act="rename" data-s="${st.id}" aria-label="Stage name">
+          ${si0===activeIdx ? '<span class="badge">sending now</span>' : (span ? `<span class="badge wait">starts ≈ ${fmt(span.from)}</span>` : '')}
+          <span class="grow"></span>
+          <div class="seg" role="group" aria-label="Mix for ${esc(st.name)}">
+            <button class="${st.mix==='share'?'on':''}" data-act="mix" data-s="${st.id}" data-v="share">Mix by share</button>
+            <button class="${st.mix==='ordered'?'on':''}" data-act="mix" data-s="${st.id}" data-v="ordered">In order</button></div>
+          ${si < liveStages().length-1 ? `<label class="hold" title="If a campaign in this stage is paused, later stages wait instead of starting early."><input type="checkbox" data-act="hold" data-s="${st.id}" ${st.hold?'checked':''}> Hold later stages while paused</label>` : ''}
+          <button class="iconbtn" data-act="delstage" data-s="${st.id}" title="Remove stage (its campaigns move to the next stage)" aria-label="Remove stage">✕</button>
+        </div>`;
+    } else {
+      h += `<div class="stage" data-drop="${st.id}" style="border:none;margin-top:8px">`;
+    }
+    if (holding && si < liveStages().length-1) h += `<div class="alert warn" style="margin-top:8px">❚❚ <span class="grow">Holding stage ${si+2} — <b>${esc(pausedHere.name)}</b> is paused with ${pausedHere.left} left.</span><button class="link" data-act="hold" data-s="${st.id}" data-off="1">Let later stages go</button></div>`;
+    h += `<div class="rows">`;
+    if (!members.length) h += `<div class="empty">Drag a campaign here.</div>`;
+    const totalShare = members.filter(c => !c.paused && c.left>0).reduce((a,c)=>a+c.share,0) || 1;
+    members.forEach((c, ri) => {
+      const cutN = sim.cut[c.id];
+      let meta = `${c.left} left`;
+      if (c.paused) meta += ' · <b>paused</b>';
+      else if (cutN) meta += ` · <span class="bad">${cutN} of ${c.left} won't send before ${fmt(c.stopAt)}</span>`;
+      else if (sim.done[c.id] != null) meta += sim.first[c.id] > START ? ` · starts ≈ ${fmt(sim.first[c.id])}, done ≈ ${fmt(sim.done[c.id])}` : ` · done ≈ ${fmt(sim.done[c.id])}`;
+      else if (sim.wait) meta += ' · waiting';
+      if (c.stopAt != null && !cutN) meta += ` · stops at ${fmt(c.stopAt)}`;
+      const pct = Math.round(100 * c.share / totalShare);
+      let ctl = '';
+      if (st.mix === 'share' && sharesVisible) {
+        ctl = `<div><div class="share"><button data-act="share" data-c="${c.id}" data-d="-1" aria-label="Less share">−</button><b>${c.share}×</b><button data-act="share" data-c="${c.id}" data-d="1" aria-label="More share">+</button><span class="pct">${c.paused?'—':pct+'%'}</span></div>
+          <div class="bar"><i style="width:${c.paused?0:pct}%;background:${c.color}"></i></div></div>`;
+      } else if (st.mix === 'ordered') {
+        ctl = `<div class="rank"><b>#${ri+1}</b><button data-act="up" data-c="${c.id}" ${ri===0?'disabled':''} aria-label="Move up">▲</button><button data-act="down" data-c="${c.id}" ${ri===members.length-1?'disabled':''} aria-label="Move down">▼</button></div>`;
+      } else ctl = '<span></span>';
+      let move = '<span></span>';
+      if (multi) {
+        move = `<select data-act="move" data-c="${c.id}" aria-label="Move ${esc(c.name)} to"><option value="">Move to…</option>`;
+        S.stages.forEach((o, oi) => { if (o.id !== st.id) move += `<option value="${o.id}">Stage ${oi+1}: ${esc(o.name)}</option>`; });
+        move += `<option value="__top">New stage at top (send next)</option><option value="__end">New stage at end</option></select>`;
+      }
+      h += `<div class="crow ${c.paused?'paused':''}" draggable="true" data-row="${c.id}">
+        <span class="handle" title="Drag to reorder or move to another stage">⋮⋮</span>
+        <span class="dot" style="background:${c.color}"></span>
+        <div style="min-width:0"><div class="cname">${esc(c.name)}</div><div class="cmeta">${meta}</div></div>
+        ${ctl}
+        <div class="rowactions">${!c.paused && c.left > 0 && !(si === 0 && members.length === 1) ? `<button class="iconbtn" data-act="sendnext" data-c="${c.id}" title="Move into a new stage at the top — everything else waits until it's done">Send next</button>` : ''}${move}<button class="iconbtn" data-act="pause" data-c="${c.id}">${c.paused?'Resume':'Pause'}</button></div><span></span>
+      </div>`;
+      if (cutN && !c.paused) h += `<div class="alert err">⚠ <span class="grow">Stop time ${fmt(c.stopAt)} comes before its turn — ${cutN} people won't get it.</span><button class="btn" data-act="moveup" data-c="${c.id}">${si === 0 ? 'Send next' : 'Move up a stage'}</button></div>`;
+    });
+    h += `</div></div>`;
+  });
+  h += `<div class="newstage" data-drop="__end">${multi ? '＋ Drop here for a new stage at the end, or ' : ''}<button class="link" data-act="addstage">+ Add a stage</button>${!multi && !sharesVisible && S.stages[0].mix==='share' ? ' · <button class="link" data-act="shares">Adjust shares</button>' : ''}</div>`;
+  plan.innerHTML = h;
+  renderComposer();
+  bindDnD();
+}
+
+function renderScen() {
+  const el = document.getElementById('scen');
+  el.innerHTML = Object.entries(SCENARIOS).map(([k,v]) => `<button class="${k===curScen?'on':''}" data-scen="${k}">${v.label}</button>`).join('');
+  const [t, n] = SCENARIOS[curScen].note;
+  document.getElementById('scenNote').innerHTML = `<div class="role">${esc(t)}</div><p>${esc(n)}</p>`;
+}
+
+let composer;
+function renderComposer() {
+  const el = document.getElementById('composer');
+  const multi = S.stages.length > 1;
+  const st = S.stages.find(s => s.id === composer.stage) || S.stages[0];
+  const showShare = (composer.where === 'join' && st.mix === 'share') || composer.where === 'after' && S.stages[S.stages.length-1].mix === 'share' && (multi || showShares);
+  el.innerHTML = `<div class="title">Composer — new: “Where in the queue”</div>
+    <div class="sec" style="margin-top:2px">The one new control when starting a campaign. Defaults to <b>After everything</b> (today's behaviour).</div>
+    <div class="field"><input type="text" value="${esc(composer.name)}" data-cf="name" aria-label="Campaign name" style="width:200px"> <input type="number" min="1" value="${composer.count}" data-cf="count" aria-label="Recipients" style="width:60px"> <span class="muted">recipients</span></div>
+    <div style="margin-top:6px">
+      <label class="opt"><input type="radio" name="where" value="after" ${composer.where==='after'?'checked':''}> After everything <span class="muted">— joins ${multi ? `stage ${S.stages.length} “${esc(S.stages[S.stages.length-1].name)}”` : 'the queue'}</span></label>
+      ${multi ? `<label class="opt"><input type="radio" name="where" value="join" ${composer.where==='join'?'checked':''}> Join stage <select data-cf="stage">${S.stages.map((s,i)=>`<option value="${s.id}" ${s.id===composer.stage?'selected':''}>${i+1}: ${esc(s.name)}</option>`).join('')}</select></label>` : ''}
+      <label class="opt"><input type="radio" name="where" value="next" ${composer.where==='next'?'checked':''}> Send next <span class="muted">— new stage at the top; everything else waits until it's done</span></label>
+    </div>
+    ${showShare ? `<div class="field"><span class="sec">Share</span><div class="share"><button data-cf="share" data-d="-1">−</button><b>${composer.share}×</b><button data-cf="share" data-d="1">+</button></div></div>` : ''}
+    <div class="field"><button class="btn primary" data-cf="start">Start campaign</button><span class="muted">adds it to the plan above</span></div>`;
+}
+
+/* ---------- Mutations ---------- */
+function moveTo(c, target, beforeId) {
+  if (target === '__top' || target === '__end') {
+    const ns = stage(target === '__top' ? 'Send next' : 'New stage', 'share', true);
+    if (target === '__top') { const at = S.stages.findIndex(s => !isFinished(s)); S.stages.splice(at === -1 ? S.stages.length : at, 0, ns); } else S.stages.push(ns);
+    target = ns.id;
+  }
+  const from = c.stage;
+  c.stage = target;
+  const list = inStage(target).filter(x => x !== c);
+  const at = beforeId ? list.findIndex(x => x.id === beforeId) : -1;
+  if (at === -1) list.push(c); else list.splice(at, 0, c);
+  list.forEach((x,i) => x.rank = i);
+  pruneEmpty(from);
+}
+function pruneEmpty(sid) {
+  if (S.stages.length > 1 && !inStage(sid).length) S.stages = S.stages.filter(s => s.id !== sid);
+  reindexAll();
+}
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-act],[data-scen],[data-cf]');
+  if (!b) return;
+  if (b.dataset.scen) return load(b.dataset.scen);
+  if (b.dataset.cf) return composerAct(b);
+  const a = b.dataset.act, c = b.dataset.c && byId(b.dataset.c), s = b.dataset.s && S.stages.find(x => x.id === b.dataset.s);
+  if (a === 'mix') s.mix = b.dataset.v;
+  else if (a === 'share') c.share = Math.max(1, Math.min(10, c.share + +b.dataset.d));
+  else if (a === 'pause') c.paused = !c.paused;
+  else if (a === 'hold' && b.dataset.off) s.hold = false;
+  else if (a === 'hold') return; // checkbox handled on change
+  else if (a === 'up' || a === 'down') {
+    const list = inStage(c.stage), i = list.indexOf(c), j = a === 'up' ? i-1 : i+1;
+    [list[i], list[j]] = [list[j], list[i]]; list.forEach((x,k) => x.rank = k);
+  }
+  else if (a === 'moveup') {
+    const live = liveStages(), si = live.findIndex(x => x.id === c.stage);
+    moveTo(c, si === 0 ? '__top' : live[si-1].id);
+  }
+  else if (a === 'addstage') {
+    S.stages.push(stage('Stage ' + (S.stages.length+1), 'share', true));
+  }
+  else if (a === 'shares') showShares = true;
+  else if (a === 'old') showOld = !showOld;
+  else if (a === 'sendnext') moveTo(c, '__top');
+  else if (a === 'delstage') {
+    const si = S.stages.indexOf(s);
+    const dest = S.stages[si+1] || S.stages[si-1];
+    if (!dest) return;
+    if (isFinished(s)) { S.campaigns = S.campaigns.filter(x => x.stage !== s.id); S.stages = S.stages.filter(x => x !== s); render(); return; }
+    inStage(s.id).forEach(x => moveTo(x, dest.id));
+    S.stages = S.stages.filter(x => x !== s); reindexAll();
+  }
+  else if (a === 'rename' || a === 'move') return;
+  render();
+});
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.dataset.act === 'hold') { S.stages.find(x => x.id === t.dataset.s).hold = t.checked; render(); }
+  else if (t.dataset.act === 'move' && t.value) { moveTo(byId(t.dataset.c), t.value); render(); }
+  else if (t.dataset.act === 'rename') { S.stages.find(x => x.id === t.dataset.s).name = t.value || 'Stage'; render(); }
+  else if (t.name === 'where') { composer.where = t.value; renderComposer(); }
+  else if (t.dataset.cf === 'stage') { composer.stage = t.value; composer.where = 'join'; renderComposer(); }
+  else if (t.dataset.cf === 'name') composer.name = t.value;
+  else if (t.dataset.cf === 'count') composer.count = Math.max(1, +t.value || 1);
+});
+function composerAct(b) {
+  const k = b.dataset.cf;
+  if (k === 'share') { composer.share = Math.max(1, Math.min(10, composer.share + +b.dataset.d)); renderComposer(); return; }
+  if (k !== 'start') return;
+  const last = S.stages[S.stages.length-1];
+  const c = camp(composer.name || 'New campaign', composer.count, last, composer.share);
+  c.color = COLORS[S.campaigns.length % COLORS.length];
+  c.rank = 999;
+  S.campaigns.push(c);
+  if (composer.where === 'next') { c.stage = '__tmp'; moveTo(c, '__top'); }
+  else if (composer.where === 'join') { c.stage = '__tmp'; moveTo(c, composer.stage); }
+  else reindexAll();
+  composer = { name:'Another campaign', count:20, where:'after', stage:S.stages[0].id, share:1 };
+  render();
+}
+
+/* ---------- Drag and drop ---------- */
+let dragId = null;
+function bindDnD() {
+  document.querySelectorAll('.crow').forEach(r => {
+    r.addEventListener('dragstart', e => { dragId = r.dataset.row; r.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', dragId); });
+    r.addEventListener('dragend', () => { dragId = null; r.classList.remove('dragging'); });
+    r.addEventListener('dragover', e => { if (!dragId) return; e.preventDefault(); r.classList.add('dropbefore'); });
+    r.addEventListener('dragleave', () => r.classList.remove('dropbefore'));
+    r.addEventListener('drop', e => {
+      e.preventDefault(); e.stopPropagation();
+      const target = byId(r.dataset.row), c = byId(dragId);
+      if (c && target && c !== target) moveTo(c, target.stage, target.id);
+      render();
+    });
+  });
+  document.querySelectorAll('[data-drop]').forEach(z => {
+    z.addEventListener('dragover', e => { if (!dragId) return; e.preventDefault(); z.classList.add('drop'); });
+    z.addEventListener('dragleave', e => { if (!z.contains(e.relatedTarget)) z.classList.remove('drop'); });
+    z.addEventListener('drop', e => { e.preventDefault(); const c = byId(dragId); if (c) moveTo(c, z.dataset.drop); render(); });
+  });
+}
+
+load('full');
+</script>
+</body>
+</html>
