@@ -1585,7 +1585,7 @@ export function SendingFrom({ machines, onChanged }: { machines: MachineView | n
 const ETA_HINT = 'Estimate at your Sending pace in Settings (or a campaign’s own pace, if you changed it when starting that campaign): assumes every send succeeds and uses the middle of each pacing range, in the queue’s current order (Interleave or One at a time). Real sends are randomized, so expect some drift.';
 
 export function ActiveCampaignsView({
-  campaigns, queue, machines, onChanged, onViewHistory, onCompose, pace, store,
+  campaigns, queue, machines, onChanged, onViewHistory, onCompose, pace, store, onOpenFailure,
 }: {
   campaigns: Campaign[];
   queue: QueueState;
@@ -1597,6 +1597,8 @@ export function ActiveCampaignsView({
   onChanged: () => void;
   onViewHistory: () => void;
   onCompose: () => void;
+  /** Open Past sends on a failed recipient's line and its send log. */
+  onOpenFailure?: (f: { campaignId: string; threadId: string }) => void;
 }) {
   const active = activeCampaigns(campaigns);
   const nextUp = pickNext(campaigns, queue)?.campaign || null;
@@ -1619,7 +1621,7 @@ export function ActiveCampaignsView({
     <div style={{ display: 'flex', flexDirection: 'column', gap: space.md, maxWidth: 720 }}>
       <QueueCard campaigns={campaigns} queue={queue} machines={machines} onChanged={onChanged} onViewHistory={onViewHistory} pace={pace} />
       {active.map((c) => (
-        <ActiveCampaignCard key={c.id} campaign={c} queue={queue} isNext={nextUp?.id === c.id} onChanged={onChanged} doneAt={estimate.byCampaign[c.id]} assumesResume={estimate.assumesResume} cut={estimate.cutOff[c.id]} openWorkspace={store ? store.workspace || 'personal' : undefined} />
+        <ActiveCampaignCard key={c.id} campaign={c} queue={queue} isNext={nextUp?.id === c.id} onChanged={onChanged} doneAt={estimate.byCampaign[c.id]} assumesResume={estimate.assumesResume} cut={estimate.cutOff[c.id]} openWorkspace={store ? store.workspace || 'personal' : undefined} onOpenFailure={onOpenFailure} />
       ))}
     </div>
   );
@@ -2102,8 +2104,13 @@ export function QueueCard({ campaigns, queue, machines, onChanged, onViewHistory
   );
 }
 
-export function ActiveCampaignCard({ campaign, queue, isNext, onChanged, doneAt, assumesResume = false, cut = 0, openWorkspace }: { campaign: Campaign; queue: QueueState; isNext: boolean; onChanged: () => void; doneAt?: number; assumesResume?: boolean; cut?: number; openWorkspace?: string }) {
+export function ActiveCampaignCard({ campaign, queue, isNext, onChanged, doneAt, assumesResume = false, cut = 0, openWorkspace, onOpenFailure }: { campaign: Campaign; queue: QueueState; isNext: boolean; onChanged: () => void; doneAt?: number; assumesResume?: boolean; cut?: number; openWorkspace?: string; onOpenFailure?: (f: { campaignId: string; threadId: string }) => void }) {
   const sum = summarize(campaign);
+  // The send log lives on each recipient line in Past sends. Landing on the
+  // first failure opens the campaign's card there with every failed line (and
+  // "Copy errors + logs") in reach; without this the only way was to switch
+  // tabs and hunt for the campaign by hand.
+  const firstFailed = failedRecipients(campaign)[0];
   const pausing = !!(queue.pausedForBatchUntil && queue.pausedForBatchUntil > Date.now());
 
   const control = async (type: string) => {
@@ -2154,7 +2161,17 @@ export function ActiveCampaignCard({ campaign, queue, isNext, onChanged, doneAt,
       </div>
       <div style={{ marginTop: 8, fontSize: 12, color: color.text.secondary, display: 'flex', gap: 14, flexWrap: 'wrap' }}>
         <span>✅ {sum.sent} sent</span>
-        <span>❌ {sum.errors} errors</span>
+        {firstFailed && onOpenFailure ? (
+          <button
+            onClick={() => onOpenFailure({ campaignId: campaign.id, threadId: firstFailed.threadId })}
+            title="Open this campaign in Past sends at its first failed send, with the error and full send log"
+            style={{ background: 'none', border: 'none', padding: 0, fontSize: 12, color: color.danger.base, textDecoration: 'underline', cursor: 'pointer' }}
+          >
+            ❌ {sum.errors} error{sum.errors !== 1 ? 's' : ''} — view log →
+          </button>
+        ) : (
+          <span>❌ {sum.errors} errors</span>
+        )}
         <span>⏳ {sum.pending} pending</span>
         <span style={{ marginLeft: 'auto' }}>{timing()}</span>
       </div>

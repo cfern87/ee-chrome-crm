@@ -3193,6 +3193,7 @@ export default function DashboardApp() {
                 onChanged={refreshCampaigns}
                 onViewHistory={() => setCampaignView('past')}
                 onCompose={() => setCampaignView('compose')}
+                onOpenFailure={openFailure}
               />
             )}
 
