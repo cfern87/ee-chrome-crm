@@ -27,6 +27,7 @@ import {
   type AutomationChange, type AutomationRunInfo, type HistoryEvent,
 } from '../history';
 import { readActions } from '../automations';
+import { lastActivityAt } from '../search';
 
 export const TAG_FILTER_VISIBLE = 12;
 
@@ -567,7 +568,7 @@ export function ConvDetail({ conv, store, fieldDefs, deleteConfirm, deleteConfir
             </div>
           )}
           <div style={{ fontSize: 12, color: color.text.muted, marginTop: 4 }}>
-            Last activity: {conv.updatedAt ? formatRelativeTime(conv.updatedAt) : 'unknown'}
+            {(() => { const at = lastActivityAt(conv, store.history?.[conv.id]); return `Last activity: ${at ? formatRelativeTime(at) : 'unknown'}`; })()}
             {` · 📨 Last contacted: ${conv.lastContactedAt ? formatRelativeTime(conv.lastContactedAt) : 'never'}`}
             {conv.lastOpenedAt ? ` · Last opened: ${formatRelativeTime(conv.lastOpenedAt)}` : ''}
           </div>

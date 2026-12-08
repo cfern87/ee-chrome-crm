@@ -195,7 +195,15 @@ export const BUILTIN_FIELDS: FieldDef[] = [
   { key: 'lastTagAt', label: 'Last tagged', kind: 'date', category: 'Tags', hint: 'Most recent tag application. Only recorded for tags added since tag dates were introduced.' },
   { key: 'firstTagAt', label: 'First tagged', kind: 'date', category: 'Tags' },
 
-  { key: 'updatedAt', label: 'Last activity', kind: 'date', category: 'Dates' },
+  // Key kept as 'updatedAt' so saved searches and tiles keep working; the
+  // value is lastActivityAt(), NOT the updatedAt write stamp (see there).
+  {
+    key: 'updatedAt',
+    label: 'Last activity',
+    kind: 'date',
+    category: 'Dates',
+    hint: 'Most recent thing that happened to the contact: added, messaged, tagged or untagged, a field or name changed, archived, a task added or done, an automation run. Opening their chat or checking read state does not count.',
+  },
   { key: 'createdAt', label: 'Date added', kind: 'date', category: 'Dates' },
   { key: 'lastContactedAt', label: 'Last contacted', kind: 'date', category: 'Dates' },
   { key: 'lastOpenedAt', label: 'Last opened', kind: 'date', category: 'Dates' },
@@ -686,9 +694,50 @@ function textOf(conv: Conversation, key: string): string {
   }
 }
 
-function dateOf(conv: Conversation, key: string): number | undefined {
+/**
+ * "Last activity": the newest event that MEANS something about the contact.
+ *
+ * This used to be `updatedAt`, which is the cross-machine merge stamp (see
+ * mergeStores) and has to move on every write — including the bookkeeping a
+ * Messenger tab does just by opening a thread (lastOpenedAt, read-state
+ * checks, binding the thread id, repairing a damaged name). So "Open all in
+ * Messenger" over a search made every opened contact's "Last activity" jump
+ * to now, and a dashboard tile on it grew by the number of tabs opened.
+ *
+ * Built instead from the stamps and the history log that only real activity
+ * writes. `updatedAt` remains only as the fallback for a contact with none of
+ * them at all (none should exist: every contact has createdAt).
+ */
+export function lastActivityAt(conv: Conversation, encodedHistory?: string): number | undefined {
+  let at = 0;
+  const take = (v: number | undefined) => { if (v && v > at) at = v; };
+  take(conv.createdAt);
+  take(conv.lastMessageTime);
+  take(conv.lastContactedAt);
+  take(lastTaggedAt(conv));
+  take(lastTaskCreatedAt(conv));
+  take(lastCompletedAt(conv));
+  take(lastHistoryAt(encodedHistory));
+  return at || conv.updatedAt || undefined;
+}
+
+const lastEventCache = new Map<string, number>();
+
+/** Time of the newest event in an encoded history log. Memoized like lastRemovals. */
+function lastHistoryAt(encoded: string | undefined): number | undefined {
+  if (!encoded) return undefined;
+  const hit = lastEventCache.get(encoded);
+  if (hit !== undefined) return hit || undefined;
+  let at = 0;
+  for (const e of parseHistory(encoded)) if (e.at > at) at = e.at;
+  if (lastEventCache.size >= 5000) lastEventCache.clear();
+  lastEventCache.set(encoded, at);
+  return at || undefined;
+}
+
+function dateOf(conv: Conversation, key: string, ctx: QueryContext): number | undefined {
   switch (key) {
-    case 'updatedAt': return conv.updatedAt || undefined;
+    case 'updatedAt': return lastActivityAt(conv, ctx.history?.[conv.id]);
     case 'createdAt': return conv.createdAt || undefined;
     case 'lastContactedAt': return conv.lastContactedAt || undefined;
     case 'lastOpenedAt': return conv.lastOpenedAt || undefined;
@@ -1121,7 +1170,7 @@ function evaluateCondition(conv: Conversation, cond: Condition, fields: FieldDef
     }
 
     case 'date': {
-      const ts = isCustom ? startOfDay(customValue(conv, cond.field)) ?? undefined : dateOf(conv, cond.field);
+      const ts = isCustom ? startOfDay(customValue(conv, cond.field)) ?? undefined : dateOf(conv, cond.field, ctx);
       return matchesDate(ts, cond, ctx.now);
     }
 
@@ -1565,8 +1614,8 @@ export function sortContacts(
       // resolves records by (see mergeStores), and a change that didn't move it
       // could be reverted by another machine's older copy. So the stamp stays
       // and the SORT changes to the field that already means what this option
-      // says. Still available as an explicit choice: "Last activity" in
-      // advanced search maps to `updatedAt` (BUILTIN_FIELDS above).
+      // says. ("Last activity" in advanced search no longer reads `updatedAt`
+      // either — see lastActivityAt.)
       case 'recent':
       default:
         return dir * ((a.lastMessageTime || 0) - (b.lastMessageTime || 0));

@@ -5,7 +5,7 @@ import { getEntitlement, FREE_CONTACT_LIMIT, isSignedIn, SESSION_KEY, type Entit
 
 import {
   QueryGroup, SavedSearch, ArchiveScope, QueryContext, SortBy, SORT_LABELS, sortContacts,
-  emptyQuery, isQueryEmpty, filterByQuery, normalizeQuery, newSavedSearch, copySavedSearch, groupAsSavedSearch, sortSavedSearches, applyPresetOrder, describeQuery,
+  emptyQuery, isQueryEmpty, filterByQuery, lastActivityAt, normalizeQuery, newSavedSearch, copySavedSearch, groupAsSavedSearch, sortSavedSearches, applyPresetOrder, describeQuery,
 } from '../search';
 import AdvancedSearch, { PinnedSearchChips, SavedSearchPicker } from './SearchBuilder';
 import { SavedSearchLibrary } from './SavedSearchLibrary';
@@ -987,7 +987,7 @@ export default function DashboardApp() {
     // Date filter
     let matchesDate = true;
     if (dateFilter !== 'all') {
-      const daysAgo = (now - (c.updatedAt || 0)) / DAY;
+      const daysAgo = (now - (lastActivityAt(c, store.history?.[c.id]) || 0)) / DAY;
       if (dateFilter === 'today') matchesDate = daysAgo < 1;
       else if (dateFilter === 'week') matchesDate = daysAgo < 7;
       else if (dateFilter === 'month') matchesDate = daysAgo < 30;
@@ -2342,7 +2342,7 @@ export default function DashboardApp() {
   const totalTagged = conversations.filter((c) => c.tags.length > 0).length;
   const totalTags = tags.length;
   const recentConvs = conversations.filter(
-    (c) => Date.now() - c.updatedAt < 7 * 24 * 60 * 60 * 1000
+    (c) => Date.now() - (lastActivityAt(c, store.history?.[c.id]) || 0) < 7 * 24 * 60 * 60 * 1000
   ).length;
   const taskCounts = countOpenTasks(store);
 

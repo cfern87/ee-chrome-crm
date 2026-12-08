@@ -22,7 +22,7 @@ import { TileShortnameField } from './TileShortnameField';
 import type { Conversation, Tag } from '../storage';
 import {
   QueryGroup, SavedSearch, ArchiveScope, QueryContext,
-  emptyQuery, isQueryEmpty, filterByQuery, normalizeQuery, describeQuery, sortSavedSearches,
+  emptyQuery, isQueryEmpty, filterByQuery, normalizeQuery, describeQuery, sortSavedSearches, lastActivityAt,
 } from '../search';
 import {
   intersectionView, makeMatcher, newRatioTile, ratioTileId, readRatio,
@@ -518,7 +518,7 @@ export function DashboardPanel({
                   ))}
                 </span>
                 <span style={{ fontSize: 11, color: color.text.muted, flexShrink: 0, minWidth: 72, textAlign: 'right' }}>
-                  {formatRelativeTime(c.updatedAt || c.createdAt)}
+                  {formatRelativeTime(lastActivityAt(c, ctx.history?.[c.id]) || c.createdAt)}
                 </span>
               </div>
             ))
