@@ -3221,6 +3221,7 @@ function nameRowHtml(participantName: string, showPick = false): string {
         <div class="fb-crm-name">${escapeHtml(participantName)}</div>
         <button class="fb-crm-name-edit" title="Edit name">✎</button>
         ${showPick ? '<button class="fb-crm-name-edit fb-crm-pick-icon" title="Select a different conversation" aria-label="Select a different conversation">🎯</button>' : ''}
+        <button type="button" class="fb-crm-name-edit fb-crm-diag-btn" title="Copy name diagnostics (paste them into a bug report)" aria-label="Copy name diagnostics">🩺</button>
       </div>`;
   }
   return `
@@ -3542,21 +3543,15 @@ function refreshNameChangeIndicator(): void {
 }
 
 function wireClose() {
-  // The name-trace diagnostic, on every panel view (all of them have this
-  // header), so it's there whatever state the panel is in when the bug shows.
-  const closeBtn = panelEl?.querySelector<HTMLElement>('.fb-crm-close');
-  if (closeBtn && !panelEl?.querySelector('.fb-crm-diag-btn')) {
-    const diag = document.createElement('button');
-    diag.className = 'fb-crm-close fb-crm-diag-btn';
-    diag.type = 'button';
-    diag.textContent = '🩺';
-    diag.title = 'Copy name diagnostics (paste them into a bug report)';
-    diag.setAttribute('aria-label', 'Copy name diagnostics');
+  // The name-trace diagnostic (🩺) sits in the name row, beside ✎ and 🎯
+  // (nameRowHtml); wired here because every render passes through wireClose.
+  const diag = panelEl?.querySelector<HTMLElement>('.fb-crm-diag-btn');
+  if (diag && !diag.dataset.wired) {
+    diag.dataset.wired = '1';
     diag.addEventListener('click', () => copyNameTraceFrom(diag));
-    closeBtn.before(diag);
   }
   refreshNameChangeIndicator();
-  panelEl?.querySelector('.fb-crm-close:not(.fb-crm-diag-btn)')?.addEventListener('click', () => {
+  panelEl?.querySelector('.fb-crm-close')?.addEventListener('click', () => {
     deleteArmed = false; // never leave a delete armed behind a closed panel
     presetArmed = null; presetNotice = null;
     editingName = null;  // ...nor a half-typed rename
@@ -3859,7 +3854,7 @@ function wirePanelActions(threadId: string) {
   }));
 
   // Name edit button — opens the inline editor below.
-  panelEl.querySelector('.fb-crm-name-edit:not(.fb-crm-pick-icon)')?.addEventListener('click', async () => {
+  panelEl.querySelector('.fb-crm-name-edit:not(.fb-crm-pick-icon):not(.fb-crm-diag-btn)')?.addEventListener('click', async () => {
     const nameEl = panelEl?.querySelector<HTMLElement>('.fb-crm-name');
     if (!nameEl) return;
     editingName = nameEl.textContent || '';

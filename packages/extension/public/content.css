@@ -1326,13 +1326,13 @@ select.fb-crm-field-input { cursor: pointer; }
 }
 #fb-crm-pick-cancel:hover { background: rgba(255,255,255,0.4); }
 
-/* Name-trace diagnostic (🩺), beside the close button in the panel header. */
-.fb-crm-diag-btn { margin-left: auto; margin-right: 6px; font-size: 12px; position: relative; }
+/* Name-trace diagnostic (🩺), in the name row beside ✎ and 🎯. */
+.fb-crm-diag-btn { font-size: 12px; position: relative; }
 
 /* Red dot on 🩺 when a contact's name changed by itself since the last copy. */
 .fb-crm-diag-btn.fb-crm-diag-alert::after {
   content: ""; position: absolute; top: -1px; right: -1px; width: 8px; height: 8px;
-  border-radius: 50%; background: #ff3b30; box-shadow: 0 0 0 2px #0a6fe6;
+  border-radius: 50%; background: #ff3b30; box-shadow: 0 0 0 2px #fff;
 }
 
 /* "Name changed" banner at the top of the panel body. */
@@ -1373,8 +1373,6 @@ select.fb-crm-field-input { cursor: pointer; }
 .fb-crm-quick-btn:hover { background: #e7f0fd; }
 .fb-crm-quick-btn[aria-expanded="true"] { background: #cfe0fa; }
 .fb-crm-quick-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
-/* The stethoscope normally pushes itself to the right; beside this button it just follows. */
-.fb-crm-quick-btn + .fb-crm-diag-btn { margin-left: 0; }
 /* The title gives way first: the header is one fixed-height line. */
 .fb-crm-header > span:first-child {
   min-width: 0;
