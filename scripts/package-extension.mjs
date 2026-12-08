@@ -96,8 +96,7 @@ function fail(message) {
 //    anything is packaged or uploaded. docs/SECURITY_REVIEW_2026-12-03.md.
 //    --skip-security-tests exists for an emergency only.
 if (!args.has('--skip-security-tests')) {
-  console.log('  Running security tests ...
-');
+  console.log('  Running security tests ...\n');
   try {
     execFileSync(process.execPath, [join(root, 'node_modules', 'vitest', 'vitest.mjs'), 'run', '-t', 'security:'], { cwd: extDir, stdio: 'inherit' });
   } catch {
