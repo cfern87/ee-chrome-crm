@@ -173,7 +173,7 @@ export function placeTip(card: { top: number; bottom: number; left: number }, ti
   return { left, top, width, maxHeight };
 }
 
-export function CollapsedGroup({ group, fields, ctx, depth, accentFor, onExpand, title, action = 'click to edit', dataAttrs, label }: {
+export function CollapsedGroup({ group, fields, ctx, depth, accentFor, onExpand, title, action = 'click to edit', dataAttrs, label, footer }: {
   group: QueryGroup;
   fields: FieldDef[];
   ctx: QueryContext;
@@ -187,6 +187,8 @@ export function CollapsedGroup({ group, fields, ctx, depth, accentFor, onExpand,
   /** Marks the card for tests and styling; `data-collapsed-group` when not given. */
   dataAttrs?: Record<string, string>;
   label?: string;
+  /** Drawn inside the card's box, under the clickable part (e.g. "save as search…"). */
+  footer?: React.ReactNode;
 }) {
   const accent = accentFor(depth);
   const tipId = useId();
@@ -226,8 +228,11 @@ export function CollapsedGroup({ group, fields, ctx, depth, accentFor, onExpand,
   const unfinished = countUnfinished(group, fields);
   const outline = open ? outlineQuery(group, ctx) : null;
 
-  return (
-    <>
+  const box: React.CSSProperties = {
+    border: `1px solid ${accent}33`, borderLeft: `3px solid ${accent}`, borderRadius: 6,
+    background: depth % 2 === 0 ? '#fafbfc' : color.surface.raised,
+  };
+  const cardButton = (
       <button type="button"
         ref={card}
         {...(dataAttrs || { 'data-collapsed-group': group.id })}
@@ -241,8 +246,7 @@ export function CollapsedGroup({ group, fields, ctx, depth, accentFor, onExpand,
         onBlur={() => later(false, HOVER_CLOSE_MS)}
         style={{
           display: 'flex', gap: 8, alignItems: 'flex-start', width: '100%', textAlign: 'left', cursor: 'pointer',
-          border: `1px solid ${accent}33`, borderLeft: `3px solid ${accent}`, borderRadius: 6,
-          background: depth % 2 === 0 ? '#fafbfc' : color.surface.raised, padding: 8,
+          ...(footer ? { border: 'none', background: 'transparent', padding: 0 } : { ...box, padding: 8 }),
           fontFamily: 'inherit', color: color.text.primary,
         }}
       >
@@ -259,6 +263,17 @@ export function CollapsedGroup({ group, fields, ctx, depth, accentFor, onExpand,
           </span>
         </span>
       </button>
+  );
+
+  return (
+    <>
+      {/* With a footer the box is drawn round both, so the footer reads as part of this group. */}
+      {footer ? (
+        <div data-collapsed-box={group.id} style={{ ...box, padding: 8 }}>
+          {cardButton}
+          {footer}
+        </div>
+      ) : cardButton}
 
       {outline && outline.type === 'group' && createPortal(
         <div

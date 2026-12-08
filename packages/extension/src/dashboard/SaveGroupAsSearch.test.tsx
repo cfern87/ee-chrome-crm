@@ -159,4 +159,15 @@ describe('save as search control', () => {
     expect(host.querySelector(`[data-save-group="${q.children[0].id}"]`)).not.toBeNull();
     expect(links()).toHaveLength(2);
   });
+
+  it("sits inside the collapsed group's box, not beside it", () => {
+    const q = sample();
+    mount(q);
+    click(button('▾ Collapse'));
+    const id = q.children[0].id;
+    const box = host.querySelector(`[data-collapsed-box="${id}"]`)!;
+    expect(box).not.toBeNull();
+    expect(box.contains(host.querySelector(`[data-collapsed-group="${id}"]`))).toBe(true);
+    expect(box.contains(host.querySelector(`[data-save-group="${id}"]`))).toBe(true);
+  });
 });

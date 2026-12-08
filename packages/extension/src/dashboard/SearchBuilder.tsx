@@ -720,18 +720,18 @@ function GroupEditor({ group, fields, ctx, depth, onChange, onRemove }: GroupEdi
   const saveLink = !readOnly && depth > 0 ? <SaveGroupAsSearch group={group} /> : null;
 
   if (collapsed) {
+    // The link goes inside the card's box: outside it, a nested group's link sat
+    // right beside its parent's and read as belonging to the wrong group.
     return (
-      <div>
-        <CollapsedGroup
-          group={group}
-          fields={fields}
-          ctx={ctx}
-          depth={depth}
-          accentFor={depthColor}
-          onExpand={() => { refocus.current = true; collapse.setCollapsed(group.id, false); }}
-        />
-        {saveLink}
-      </div>
+      <CollapsedGroup
+        group={group}
+        fields={fields}
+        ctx={ctx}
+        depth={depth}
+        accentFor={depthColor}
+        onExpand={() => { refocus.current = true; collapse.setCollapsed(group.id, false); }}
+        footer={saveLink ?? undefined}
+      />
     );
   }
 
