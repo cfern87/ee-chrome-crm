@@ -21,6 +21,19 @@ import { sendBg } from './shared';
 
 /** Campaign colours for the Next-up strip. Distinct hues, all 4.5:1+ under white text. */
 const CHIP_COLORS = ['#065fd4', '#b54708', '#0f766e', '#7c3aed', '#be185d', '#4d7c0f', '#0e7490', '#92400e'];
+/**
+ * Each live campaign's colour, as the Next-up strip, the plan's key and the
+ * campaign detail cards below the queue all show it. One function so the three
+ * can't drift apart: colours go by start time, so reordering the plan never
+ * repaints a campaign.
+ */
+export function campaignColors(campaigns: Campaign[]): Map<string, string> {
+  const m = new Map<string, string>();
+  campaigns.filter(isPlanLive)
+    .sort((a, b) => (a.startedAt || a.createdAt) - (b.startedAt || b.createdAt))
+    .forEach((c, i) => m.set(c.id, CHIP_COLORS[i % CHIP_COLORS.length]));
+  return m;
+}
 /** A finished stage is a thin line for this long, then tucked behind a link. */
 const FINISHED_VISIBLE_MS = 7 * 86_400_000;
 
@@ -60,12 +73,7 @@ export function SendPlanPanel({ campaigns, queue, estimate, onChanged }: {
 
   const plan = queuePlan(queue);
   const live = campaigns.filter(isPlanLive);
-  const colorOf = useMemo(() => {
-    const m = new Map<string, string>();
-    [...live].sort((a, b) => (a.startedAt || a.createdAt) - (b.startedAt || b.createdAt))
-      .forEach((c, i) => m.set(c.id, CHIP_COLORS[i % CHIP_COLORS.length]));
-    return m;
-  }, [live.map((c) => c.id).join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
+  const colorOf = useMemo(() => campaignColors(live), [live.map((c) => c.id).join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const views: StageView[] = plan.stages.map((stage, index) => {
     const mine = live.filter((c) => slotOf(plan, c.id).stageIndex === index);

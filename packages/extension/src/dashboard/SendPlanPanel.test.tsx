@@ -5,7 +5,8 @@ import React from 'react';
 import { describe, it, expect, afterEach, beforeAll } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
-import { SendPlanPanel } from './SendPlanPanel';
+import { SendPlanPanel, campaignColors } from './SendPlanPanel';
+import { ActiveCampaignCard } from './Campaigns';
 import { createCampaign, defaultQueueState, estimateCompletion, type Campaign, type QueueState } from '../campaigns';
 import type { SendPlan } from '../sendPlan';
 
@@ -65,6 +66,24 @@ const TWO_STAGES: SendPlan = {
 };
 
 describe('SendPlanPanel', () => {
+  it('each campaign detail card carries the same colour as its chip in the plan', () => {
+    const cs = [camp('a', 'Alpha', 3, 1), camp('b', 'Beta', 3, 2)];
+    const el = mount(cs, q());
+    const chipColor = (name: string) => (el.querySelector(`[title*=" · ${name} · "]`) as HTMLElement).style.background;
+    const colors = campaignColors(cs);
+    expect(colors.get('a')).not.toBe(colors.get('b'));
+    const card = document.createElement('div');
+    document.body.appendChild(card);
+    const r = createRoot(card);
+    act(() => { r.render(<ActiveCampaignCard campaign={cs[1]} queue={q()} isNext={false} onChanged={() => {}} accent={colors.get('b')} />); });
+    const box = card.firstElementChild as HTMLElement;
+    expect(box.dataset.accent).toBe(colors.get('b'));
+    // jsdom normalises colours to rgb(); compare through the same normaliser.
+    expect(box.style.borderLeft).toContain(chipColor('Beta'));
+    act(() => { r.unmount(); });
+    card.remove();
+  });
+
   it('one stage, plain campaigns: the familiar queue plus the doors in', () => {
     const el = mount([camp('a', 'Alpha', 3, 1), camp('b', 'Beta', 3, 2)], q());
     expect(el.textContent).toContain('Next up');

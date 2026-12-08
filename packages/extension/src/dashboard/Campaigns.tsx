@@ -21,7 +21,7 @@ import {
   notSentCount, campaignWorkspace, historyItemKey, MAX_RUNS_PER_ACTION, type CampaignAudience,
   pickNext, planHold, queuePlan, isPlanLive, firstLiveStageIndex, } from '../campaigns';
 import { materialize, placeNew, slotOf, updateStage, clampShare, MAX_SHARE, type PlacementRequest } from '../sendPlan';
-import { SendPlanPanel } from './SendPlanPanel';
+import { SendPlanPanel, campaignColors } from './SendPlanPanel';
 import {
   addToOrigins, sourceFromOrigins, sourceText, partCounts, audiencePart, readCampaignSource, composerView,
   type SelectionOrigin,
@@ -370,6 +370,8 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
   // Everything currently in the queue — several campaigns can be live at once.
   const active = activeCampaigns(campaigns);
   const nextUp = pickNext(campaigns, queue)?.campaign || null;
+  // Same colours as the send plan's key, so each detail card matches its chip.
+  const accentOf = campaignColors(campaigns);
 
   // Contacts already waiting on a message from another live campaign. Queuing
   // overlapping groups is legitimate (a follow-up to a subset, say) but it's
@@ -719,6 +721,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
                 doneAt={liveEstimate.byCampaign[c.id]}
                 assumesResume={liveEstimate.assumesResume}
                 cut={liveEstimate.cutOff[c.id]}
+                accent={accentOf.get(c.id)}
               />
             ))}
           </div>
@@ -1602,6 +1605,7 @@ export function ActiveCampaignsView({
 }) {
   const active = activeCampaigns(campaigns);
   const nextUp = pickNext(campaigns, queue)?.campaign || null;
+  const accentOf = campaignColors(campaigns);
   const paceCfg = pace ? paceToConfig(pace) : undefined;
   const estimate = estimateCompletion(campaigns, queue, Date.now(), { paceFor: (c) => effectivePace(c, paceCfg) });
 
@@ -1621,7 +1625,7 @@ export function ActiveCampaignsView({
     <div style={{ display: 'flex', flexDirection: 'column', gap: space.md, maxWidth: 720 }}>
       <QueueCard campaigns={campaigns} queue={queue} machines={machines} onChanged={onChanged} onViewHistory={onViewHistory} pace={pace} />
       {active.map((c) => (
-        <ActiveCampaignCard key={c.id} campaign={c} queue={queue} isNext={nextUp?.id === c.id} onChanged={onChanged} doneAt={estimate.byCampaign[c.id]} assumesResume={estimate.assumesResume} cut={estimate.cutOff[c.id]} openWorkspace={store ? store.workspace || 'personal' : undefined} onOpenFailure={onOpenFailure} />
+        <ActiveCampaignCard key={c.id} campaign={c} queue={queue} isNext={nextUp?.id === c.id} onChanged={onChanged} doneAt={estimate.byCampaign[c.id]} assumesResume={estimate.assumesResume} cut={estimate.cutOff[c.id]} openWorkspace={store ? store.workspace || 'personal' : undefined} onOpenFailure={onOpenFailure} accent={accentOf.get(c.id)} />
       ))}
     </div>
   );
@@ -2104,7 +2108,7 @@ export function QueueCard({ campaigns, queue, machines, onChanged, onViewHistory
   );
 }
 
-export function ActiveCampaignCard({ campaign, queue, isNext, onChanged, doneAt, assumesResume = false, cut = 0, openWorkspace, onOpenFailure }: { campaign: Campaign; queue: QueueState; isNext: boolean; onChanged: () => void; doneAt?: number; assumesResume?: boolean; cut?: number; openWorkspace?: string; onOpenFailure?: (f: { campaignId: string; threadId: string }) => void }) {
+export function ActiveCampaignCard({ campaign, queue, isNext, onChanged, doneAt, assumesResume = false, cut = 0, openWorkspace, onOpenFailure, accent }: { campaign: Campaign; queue: QueueState; isNext: boolean; onChanged: () => void; doneAt?: number; assumesResume?: boolean; cut?: number; openWorkspace?: string; onOpenFailure?: (f: { campaignId: string; threadId: string }) => void; /** The campaign's colour in the send plan above, so the two read as one. */ accent?: string }) {
   const sum = summarize(campaign);
   // The send log lives on each recipient line in Past sends. Landing on the
   // first failure opens the campaign's card there with every failed line (and
@@ -2136,10 +2140,13 @@ export function ActiveCampaignCard({ campaign, queue, isNext, onChanged, doneAt,
   };
 
   return (
-    <div style={{ background: color.surface.raised, borderRadius: 10, padding: 16, boxShadow: '0 1px 3px rgba(0,0,0,0.08)', border: '1px solid #d7eadf' }}>
+    <div data-accent={accent} style={{ background: color.surface.raised, borderRadius: 10, padding: 16, boxShadow: '0 1px 3px rgba(0,0,0,0.08)', border: '1px solid #d7eadf', ...(accent ? { borderLeft: `5px solid ${accent}`, paddingLeft: 13 } : {}) }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
         <div style={{ minWidth: 0 }}>
-          <div style={{ fontWeight: 700, fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{campaign.name}</div>
+          <div style={{ fontWeight: 700, fontSize: 14, display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+            {accent && <span aria-hidden style={{ flex: 'none', width: 10, height: 10, borderRadius: 3, background: accent }} />}
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{campaign.name}</span>
+          </div>
           <MessagePreview campaign={campaign} />
           <div style={{ marginTop: 4, display: 'flex', gap: 6 }}><StatusBadge status={campaign.status} />{campaign.dryRun && <DryRunChip />}{campaign.skipIfUnread && <UnreadGateChip />}<SendAsChip campaign={campaign} /><WorkspaceChip campaign={campaign} openWorkspace={openWorkspace} /></div>
         </div>
