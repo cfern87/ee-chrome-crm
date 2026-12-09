@@ -6,6 +6,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react-dom/test-utils';
 import { HistoryPanel, historyEntries } from './dashboard/Campaigns';
+import { historyItemKey, resendableFailures, familyOutcome } from './campaigns';
 import { createCampaign, type Campaign } from './campaigns';
 import { writeAutomations, newAction } from './automations';
 import { EMPTY_STORE, type Store } from './storage';
@@ -71,5 +72,55 @@ describe('Past sends: an action’s runs as one entry', () => {
   it('opens the action when a notice points at one of its runs', () => {
     const el = render([run('r1', 100), run('r2', 200)], 'r1');
     expect(button(el, 'Hide runs')).toBeTruthy();
+  });
+});
+
+describe('Past sends: a resend is another run of its campaign', () => {
+  const failedTo = (c: Campaign, ids: string[], at: number): Campaign => ({
+    ...c,
+    recipients: c.recipients.map((r) => (ids.includes(r.threadId) ? { ...r, status: 'error' as const, sentAt: undefined, failedAt: at } : r)),
+  });
+  const camp = (id: string, at: number, people: string[], over: Partial<Campaign> = {}): Campaign => {
+    const c = createCampaign({ template: 'Offer', name: 'Offer', recipients: people.map((p) => ({ threadId: p, participantName: p.toUpperCase() })) });
+    return { ...c, id, createdAt: at, startedAt: at, status: 'completed', completedAt: at, recipients: c.recipients.map((r) => ({ ...r, status: 'sent', sentAt: at })), ...over };
+  };
+  const original = failedTo(camp('o', 100, ['a', 'b', 'c', 'd']), ['b', 'c', 'd'], 100);
+  const resend1 = failedTo(camp('r1', 200, ['b', 'c'], { resendOf: 'o', name: 'Offer (resend)' }), ['c'], 200);
+
+  it('records the original on the resend', () => {
+    const c = createCampaign({ template: 'Offer', recipients: [{ threadId: 'b', participantName: 'B' }], resendOf: 'o' });
+    expect(c.resendOf).toBe('o');
+    expect(historyItemKey(c)).toBe('c:o');
+  });
+
+  it('groups the original and its resends into one entry', () => {
+    const entries = historyEntries([original, resend1, done('x', 150)]);
+    expect(entries.map((e) => e.runs.map((c) => c.id))).toEqual([['r1', 'o'], ['x']]);
+  });
+
+  it('counts each contact once, by their latest run', () => {
+    expect(familyOutcome([resend1, original])).toEqual({ contacts: 4, sent: 2, failing: 2, pending: 0 });
+    const el = render([original, resend1]);
+    expect(el.textContent).toContain('2 runs (1 resend)');
+    expect(el.textContent).toContain('2 of 4 reached');
+    expect(el.textContent).toContain('2 still failing');
+  });
+
+  it('only offers to resend failures no later run has taken', () => {
+    const all = [original, resend1];
+    // b and c went into the resend; only d is left on the original.
+    expect(resendableFailures(original, all).map((r) => r.threadId)).toEqual(['d']);
+    // The resend's own failure is still its to resend.
+    expect(resendableFailures(resend1, all).map((r) => r.threadId)).toEqual(['c']);
+    const resend2 = camp('r2', 300, ['d', 'c'], { resendOf: 'o' });
+    expect(resendableFailures(original, [...all, resend2])).toEqual([]);
+    expect(resendableFailures(resend1, [...all, resend2])).toEqual([]);
+  });
+
+  it('hides the resend button once every failure has been resent', () => {
+    const resendAll = camp('r1', 200, ['b', 'c', 'd'], { resendOf: 'o' });
+    const el = render([original, resendAll], 'o');
+    expect(el.textContent).toContain('All 3 failed sends already resent');
+    expect([...el.querySelectorAll('button')].some((b) => /^Resend to/.test(b.textContent || ''))).toBe(false);
   });
 });

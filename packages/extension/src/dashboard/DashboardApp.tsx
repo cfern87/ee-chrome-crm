@@ -21,7 +21,7 @@ import {
   noticeAckIn, clearedFailureKeysIn, readLegacyNoticeState, clearLegacyNoticeState,
   writeFailedNoticeAck, writeClearedFailures, type LegacyNoticeState,
   QueueState, QueueMode, defaultQueueState, activeCampaigns, queueDepth,
-  pendingRecipientIndex, runnableCampaigns, failedRecipients,
+  pendingRecipientIndex, runnableCampaigns, resendableFailures, resendRoot,
 } from '../campaigns';
 import { contactsOrigin, actionSource, resendRoute, readCampaignSource, viewChanged } from '../campaignSource';
 import type { CampaignSourcePart, CampaignSourceView } from '../campaigns';
@@ -1572,12 +1572,15 @@ export default function DashboardApp() {
    * The composer already is the review step: the same message, those people
    * ticked, and a picker narrowed to them so unticking somebody is one click.
    *
-   * It starts a NEW campaign. The original's history is left exactly as it
-   * was, which is what makes "failed, then retried" distinguishable from
-   * "failed twice".
+   * It starts a new RUN of the original campaign (Campaign.resendOf): its own
+   * record, so "failed, then retried" stays distinguishable from "failed
+   * twice", but shown in Past sends under the original. Only failures not
+   * already resent by a later run are offered — that run owns them now.
    */
   const resendFailed = useCallback((c: Campaign) => {
-    const failed = failedRecipients(c);
+    const failed = resendableFailures(c, campaigns);
+    const rootId = resendRoot(c);
+    const rootName = campaigns.find((o) => o.id === rootId)?.name || c.name.replace(/ \(resend\)$/, '');
     // Only people still in the CRM can be shown in the picker at all. The rest
     // are counted in the note rather than silently dropped.
     const known = failed.filter((r) => store.conversations[r.threadId]);
@@ -1589,9 +1592,10 @@ export default function DashboardApp() {
       origin: resendRoute({ name: c.name, sentOn: formatDateTime(c.startedAt || c.createdAt), source: readCampaignSource(c.source) }),
       note: `${known.length} failed send${known.length !== 1 ? 's' : ''} from “${c.name}”`
         + (missing > 0 ? ` · ${missing} no longer in your CRM, so they can't be re-sent from here` : ''),
+      resendOf: { id: rootId, name: rootName },
     });
     go('campaigns', 'compose');
-  }, [store, go]);
+  }, [store, go, campaigns]);
 
   const addTagToConv = async (conv: Conversation, tagId: string) => {
     if (conv.tags.includes(tagId)) return;

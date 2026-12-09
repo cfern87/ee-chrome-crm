@@ -18,7 +18,7 @@ import {
   QueueState, QueueMode, activeCampaigns, queueDepth,
   pendingRecipientIndex, runnableCampaigns, estimateCompletion, createCampaign,
   campaignMatchesQuery, matchingRecipients, failedRecipients, failureReport,
-  notSentCount, campaignWorkspace, historyItemKey, MAX_RUNS_PER_ACTION, type CampaignAudience,
+  notSentCount, campaignWorkspace, historyItemKey, MAX_RUNS_PER_ACTION, resendableFailures, familyOutcome, type CampaignAudience,
   pickNext, planHold, queuePlan, isPlanLive, firstLiveStageIndex, } from '../campaigns';
 import { materialize, placeNew, slotOf, updateStage, clampShare, MAX_SHARE, type PlacementRequest } from '../sendPlan';
 import { SendPlanPanel, campaignColors } from './SendPlanPanel';
@@ -207,6 +207,8 @@ export interface ComposeSeed {
   note?: string;
   /** How these contacts were chosen, for the campaign's record. */
   origin?: Omit<SelectionOrigin, 'ids'>;
+  /** A resend: the original campaign it becomes another run of (Campaign.resendOf). */
+  resendOf?: { id: string; name: string };
 }
 
 /**
@@ -264,6 +266,8 @@ export interface ComposerDraft {
   restrictTo: string[] | null;
   /** Where a narrowed picker came from, shown above it. */
   note: string | null;
+  /** Sending this adds a run to that campaign rather than starting a new one (ComposeSeed.resendOf). */
+  resendOf?: { id: string; name: string };
 }
 
 /** The “Custom search…” entry in the composer's saved search list. */
@@ -361,6 +365,7 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
       ...(seed.template !== undefined ? { template: seed.template, templateId: undefined } : {}),
       restrictTo: seed.restrict ? seed.threadIds : null,
       note: seed.note || null,
+      resendOf: seed.resendOf,
     });
     onConsumeSeed();
     // `draft` is read, not depended on: re-running this when the draft changes
@@ -638,6 +643,8 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
     }
 
     setStarting(true);
+    // A resend is a run of its original only when it goes now, to people picked here.
+    const resend = draft.resendOf && audienceKind === 'contacts' && isNow ? draft.resendOf : undefined;
     // A scheduled search audience is recorded by the background when it starts.
     const source = searched
       ? { parts: [{ ...audiencePart(searched.audience, store), count: searched.recipients.length, matched: searched.matched }] }
@@ -658,8 +665,9 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
         ...(linkedTemplate ? { templateId: linkedTemplate.id } : {}),
         // A linked campaign is named for its template: the first line of the
         // message may be different by the time it goes.
-        ...(draft.name?.trim() ? { name: draft.name.trim() } : linkedTemplate ? { name: linkedTemplate.name } : {}),
+        ...(draft.name?.trim() ? { name: draft.name.trim() } : linkedTemplate ? { name: linkedTemplate.name } : resend ? { name: `${resend.name} (resend)` } : {}),
         recipients,
+        ...(resend ? { resendOf: resend.id } : {}),
         ...(source ? { source } : {}),
         dryRun,
         skipIfUnread,
@@ -1159,6 +1167,9 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
           {restrictTo && (
             <div style={{ background: '#eef4ff', borderRadius: 7, padding: '8px 12px', marginBottom: 10, fontSize: 12, color: color.accent.hover, lineHeight: 1.5 }}>
               <div style={{ fontWeight: 600 }}>{seedNote || 'Showing a chosen group'}</div>
+              {draft.resendOf && (
+                <div style={{ marginTop: 2 }}>Sent now, this shows in Past sends as another run of “{draft.resendOf.name}”.</div>
+              )}
               <div style={{ marginTop: 2 }}>
                 Untick anyone you'd rather not message, then start.{' '}
                 <button
@@ -2338,6 +2349,7 @@ export function HistoryPanel({ campaigns, onChanged, store, onViewProfile, onEdi
             onViewProfile={onViewProfile}
             onEditProfileUrl={onEditProfileUrl}
             onResendFailed={() => onResendFailed(c)}
+            resendable={resendableFailures(c, campaignsAll).length}
             onShowInContacts={onShowInContacts}
             query={query}
             focus={focus?.campaignId === c.id ? focus : null}
@@ -2345,7 +2357,9 @@ export function HistoryPanel({ campaigns, onChanged, store, onViewProfile, onEdi
         );
         return entry.runs.length === 1
           ? card(entry.runs[0])
-          : <ActionRunsCard key={entry.key} runs={entry.runs} store={store} open={!!query || entry.runs.some((c) => c.id === focus?.campaignId)} renderRun={card} />;
+          : entry.runs[0].automationId
+            ? <ActionRunsCard key={entry.key} runs={entry.runs} store={store} open={!!query || entry.runs.some((c) => c.id === focus?.campaignId)} renderRun={card} />
+            : <ResendRunsCard key={entry.key} runs={entry.runs} open={!!query || entry.runs.some((c) => c.id === focus?.campaignId)} renderRun={card} />;
       })}
 
       {pageCount > 1 && (
@@ -2406,6 +2420,48 @@ function ActionRunsCard({ runs, store, open: openFor, renderRun }: { runs: Campa
         <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
           {runs.map(renderRun)}
           <Text size="micro" tone="muted">History keeps an action’s newest {MAX_RUNS_PER_ACTION} finished runs.</Text>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+/**
+ * A campaign and its resends as one Past sends entry. Totals are per contact,
+ * by their latest run — someone who failed and was then reached by a resend
+ * counts as reached, not as one of each — so a campaign that keeps failing
+ * shows how many people it has actually got to.
+ */
+function ResendRunsCard({ runs, open: openFor, renderRun }: { runs: Campaign[]; open: boolean; renderRun: (c: Campaign) => React.ReactNode }) {
+  const [open, setOpen] = useState(openFor);
+  useEffect(() => { if (openFor) setOpen(true); }, [openFor]);
+  const latest = runs[0];
+  const root = runs.find((c) => !c.resendOf);
+  const name = root?.name || latest.name.replace(/ \(resend\)$/, '');
+  const out = familyOutcome(runs);
+  const attempts = runs.reduce((n, c) => n + c.recipients.length, 0);
+  return (
+    <Card>
+      <div style={{ display: 'flex', gap: 12, alignItems: 'baseline', flexWrap: 'wrap' }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontWeight: 700, fontSize: 14 }}>{name}</div>
+          <div style={{ marginTop: 4, fontSize: 12, color: color.text.muted }}>
+            Campaign · {runs.length} run{runs.length !== 1 ? 's' : ''} ({runs.length - (root ? 1 : 0)} resend{runs.length - (root ? 1 : 0) !== 1 ? 's' : ''}) · last ran {formatDateTime(latest.startedAt || latest.createdAt)}
+          </div>
+          <div style={{ marginTop: 4, fontSize: 13, color: color.text.secondary }}>
+            {out.sent} of {out.contacts} reached
+            {out.failing > 0 && <span style={{ color: color.danger.base }}> · {out.failing} still failing</span>}
+            {out.pending > 0 && ` · ${out.pending} not sent yet`}
+            <span style={{ color: color.text.muted }}> · {attempts} attempts in all</span>
+          </div>
+        </div>
+        <Button size="sm" variant="secondary" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? 'Hide runs' : 'Show runs'}
+        </Button>
+      </div>
+      {open && (
+        <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {runs.map(renderRun)}
         </div>
       )}
     </Card>
@@ -2506,7 +2562,7 @@ export function FailedSendsNotice({ failures, onDismiss, onClear, onReview, onOp
   );
 }
 
-export function CampaignHistoryCard({ campaign, onChanged, store, onViewProfile, onEditProfileUrl, onResendFailed, onShowInContacts, query = '', focus }: { campaign: Campaign; onChanged: () => void; store: Store; onViewProfile: (threadId: string) => void; onEditProfileUrl: (threadId: string, raw: string) => Promise<string | null>; onResendFailed?: () => void; onShowInContacts?: ShowInContacts; query?: string; focus?: HistoryFocus | null }) {
+export function CampaignHistoryCard({ campaign, onChanged, store, onViewProfile, onEditProfileUrl, onResendFailed, resendable, onShowInContacts, query = '', focus }: { campaign: Campaign; onChanged: () => void; store: Store; onViewProfile: (threadId: string) => void; onEditProfileUrl: (threadId: string, raw: string) => Promise<string | null>; onResendFailed?: () => void; /** Failed sends not already resent in a later run; defaults to all of them. */ resendable?: number; onShowInContacts?: ShowInContacts; query?: string; focus?: HistoryFocus | null }) {
   const own = sameWorkspace(campaign, store);
   const [expanded, setExpanded] = useState(false);
   // A card arrived at from a notification opens itself — the recipient rows
@@ -2568,6 +2624,8 @@ export function CampaignHistoryCard({ campaign, onChanged, store, onViewProfile,
   const canRemove = campaign.status === 'running' || campaign.status === 'paused';
   const isLive = canRemove;
   const failed = failedRecipients(campaign);
+  const toResend = resendable ?? failed.length;
+  const alreadyResent = failed.length - toResend;
 
   return (
     <div style={{ background: color.surface.raised, borderRadius: 10, boxShadow: '0 1px 3px rgba(0,0,0,0.08)', overflow: 'hidden' }}>
@@ -2633,15 +2691,20 @@ export function CampaignHistoryCard({ campaign, onChanged, store, onViewProfile,
 
           {/* Controls for a finished one */}
           <div style={{ display: 'flex', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>
-            {failed.length > 0 && onResendFailed && (
+            {toResend > 0 && onResendFailed && (
               <Button
                 size="sm"
                 variant="secondary"
                 onClick={onResendFailed}
                 title="Open the composer with this message and the people it failed for, so you can check the list before sending again"
               >
-                Resend to {failed.length} failed →
+                Resend to {toResend} failed →
               </Button>
+            )}
+            {alreadyResent > 0 && (
+              <Text size="micro" tone="muted" style={{ alignSelf: 'center' }}>
+                {toResend > 0 ? `${alreadyResent} other failed send${alreadyResent !== 1 ? 's' : ''} already resent` : `All ${alreadyResent} failed send${alreadyResent !== 1 ? 's' : ''} already resent`} — see the later run
+              </Text>
             )}
             {failed.length > 0 && (
               <CopyButton

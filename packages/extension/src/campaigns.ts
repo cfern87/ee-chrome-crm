@@ -273,6 +273,12 @@ export interface Campaign {
   // campaign is made, or for a scheduled tag / saved-search audience when it
   // starts. Absent on campaigns made before this existed.
   source?: CampaignSource;
+  // A resend of another campaign's failed sends: the id of the ORIGINAL (the
+  // first campaign of the family, never a resend itself). Past sends shows it
+  // as another run of that campaign rather than a campaign of its own, and a
+  // contact a run has been resent to can't be resent again from that run (see
+  // resendableFailures). Set at creation and never changed.
+  resendOf?: string;
 }
 
 /** One route recipients were chosen by. */
@@ -505,6 +511,8 @@ export interface NewCampaignInput {
   templateId?: string;
   /** How the recipients were chosen (Campaign.source). */
   source?: CampaignSource;
+  /** The original campaign this resends failures of (Campaign.resendOf). */
+  resendOf?: string;
   // Drop anyone already waiting in a live campaign with this SAME template.
   // Not stored on the campaign — it only shapes who is in it. Quick actions set
   // it, so pressing "Add to campaign" twice doesn't message someone twice.
@@ -545,6 +553,7 @@ export function createCampaign(input: NewCampaignInput): Campaign {
     ...(scheduled ? { startAt: input.startAt, audience: input.audience } : {}),
     ...(scheduled && input.templateId ? { templateId: input.templateId } : {}),
     ...(input.source?.parts?.length ? { source: input.source } : {}),
+    ...(typeof input.resendOf === 'string' && input.resendOf ? { resendOf: input.resendOf } : {}),
     createdAt: now,
     status: scheduled ? 'scheduled' : 'running',
     // Scheduled: nobody yet — the audience is resolved at the start time.
@@ -700,8 +709,55 @@ export const MAX_RUNS_PER_ACTION = 10;
  * One entry in Past sends: an action's runs together (by workspace, since a
  * copied workspace keeps the same action ids), or a campaign of its own.
  */
-export function historyItemKey(c: Pick<Campaign, 'id' | 'automationId' | 'workspace'>): string {
-  return c.automationId ? `a:${campaignWorkspace(c)}:${c.automationId}` : `c:${c.id}`;
+export function historyItemKey(c: Pick<Campaign, 'id' | 'automationId' | 'workspace' | 'resendOf'>): string {
+  return c.automationId ? `a:${campaignWorkspace(c)}:${c.automationId}` : `c:${resendRoot(c)}`;
+}
+
+/** The campaign a resend belongs to: the original's id, or its own for an original. */
+export function resendRoot(c: Pick<Campaign, 'id' | 'resendOf'>): string {
+  return c.resendOf || c.id;
+}
+
+/**
+ * `c`'s failed sends that can still be resent: those not already in a later
+ * run of the same campaign (a resend of it, or of one of its resends). Once a
+ * contact has been resent to, that resend owns their outcome — resending from
+ * the earlier run again would message them twice.
+ */
+export function resendableFailures(c: Campaign, all: Campaign[]): CampaignRecipient[] {
+  if (c.automationId) return failedRecipients(c);
+  const root = resendRoot(c);
+  const later = new Set<string>();
+  for (const o of all) {
+    if (o.id === c.id || resendRoot(o) !== root || o.createdAt < c.createdAt) continue;
+    if (o.createdAt === c.createdAt && o.id < c.id) continue;
+    for (const r of o.recipients) later.add(r.threadId);
+  }
+  return failedRecipients(c).filter((r) => !later.has(r.threadId));
+}
+
+/**
+ * A campaign and its resends, judged per contact by their latest run: reached
+ * if any run sent to them, still failing if their latest run failed, waiting
+ * if it hasn't finished with them. Runs newest first.
+ */
+export function familyOutcome(runs: Campaign[]): { contacts: number; sent: number; failing: number; pending: number } {
+  const latest = new Map<string, RecipientStatus>();
+  const reached = new Set<string>();
+  const oldestFirst = [...runs].sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+  for (const c of oldestFirst) {
+    for (const r of c.recipients) {
+      latest.set(r.threadId, r.status);
+      if (r.status === 'sent') reached.add(r.threadId);
+    }
+  }
+  let failing = 0, pending = 0;
+  for (const [id, status] of latest) {
+    if (reached.has(id)) continue;
+    if (status === 'error') failing++;
+    else pending++;
+  }
+  return { contacts: latest.size, sent: reached.size, failing, pending };
 }
 
 /**
@@ -1571,7 +1627,8 @@ function mergeCampaign(a: Campaign, b: Campaign): Campaign {
   const ws = base.workspace ? {} : other.workspace ? { workspace: other.workspace, ...(other.workspaceName ? { workspaceName: other.workspaceName } : {}) } : {};
   // Written once; a newer copy without it (an older build) must not erase it.
   const source = !base.source && other.source ? { source: other.source } : {};
-  return { ...base, recipients: kept, removedRecipients, ...ws, ...source };
+  const resend = !base.resendOf && other.resendOf ? { resendOf: other.resendOf } : {};
+  return { ...base, recipients: kept, removedRecipients, ...ws, ...source, ...resend };
 }
 
 /**
