@@ -105,6 +105,7 @@ import {
   lastHistoryWriteError,
 } from './campaigns';
 import { readPace, paceToConfig, effectivePace } from './pace';
+import { applyAutoPause, clearAutoPause, dueToResume, resumeIsRisky, RESUME_RISK_WARNING, FAILURE_STREAK_LIMIT } from './failureStreak';
 import { sanitizePlan, derivedMode, updateStage, materialize, placeNew, clampShare, type PlacementRequest } from './sendPlan';
 import { audiencePart, narrowView, queryLines, readCampaignSource, savedSearchPart } from './campaignSource';
 import { resolveAudience } from './campaignAudience';
@@ -2713,6 +2714,30 @@ async function unmarkSending(campaignId: string, threadId: string): Promise<void
 // refuses to pick one, so this is not what stops the sends — it is what makes
 // the campaign SAY it stopped (History, the queue count) instead of sitting
 // "running" with nothing it is allowed to do.
+/**
+ * Turn back on any paused campaign whose user-chosen resume time has come
+ * (Campaign.resumeAt). Sender only, like scheduled starts. One past its stop
+ * time is left for sweepExpired to end. Returns whether anything changed.
+ */
+function resumeDue(all: Campaign[], now = Date.now()): boolean {
+  let changed = false;
+  for (const c of all) {
+    if (!dueToResume(c, now)) continue;
+    if (pastStopAt(c, now)) { c.resumeAt = undefined; changed = true; continue; }
+    clearAutoPause(c, now);
+    c.status = 'running';
+    changed = true;
+    console.log(`[CRM] Campaign "${c.name}" resumed at its chosen time`);
+  }
+  return changed;
+}
+
+/** Log a campaign that just paused itself for its failure streak. The note
+ *  the user sees is on the campaign (autoPauseNote). */
+function reportAutoPause(c: Campaign): void {
+  console.warn(`[CRM] campaign "${c.name}" paused automatically after ${FAILURE_STREAK_LIMIT}+ failed sends in a row`);
+}
+
 function sweepExpired(all: Campaign[], now = Date.now()): boolean {
   let changed = false;
   for (const c of all) {
@@ -2858,6 +2883,7 @@ async function processTick(): Promise<void> {
 
     const all = await loadCampaigns();
     await startDueScheduled(all);
+    resumeDue(all);
     sweepExpired(all);
     sweepFinished(all);
 
@@ -2935,6 +2961,7 @@ async function processTick(): Promise<void> {
             : 'Interrupted mid-send — delivery unconfirmed';
           fr.errorKind = verdict === 'failed' ? 'not-delivered' : 'unconfirmed';
           fr.failedAt = Date.now();
+          if (applyAutoPause(fc)) reportAutoPause(fc);
         }
         fc.cursor = fc.recipients.indexOf(fr) + 1;
       }
@@ -3091,6 +3118,10 @@ async function processTick(): Promise<void> {
           // Tells a receiver "held back on purpose" apart from "went wrong".
           skipped: rr.errorKind === 'unread',
         }, undefined, undefined, campaignWorkspace(after));
+        // Too many failures in a row: stop this campaign before it adds to
+        // whatever is going wrong (failureStreak.ts). The rest of the queue
+        // carries on.
+        if (applyAutoPause(after)) reportAutoPause(after);
       }
       // The cursor tracks position, and the recipient list can have shifted
       // under us, so re-derive it from where this recipient actually sits now.
@@ -3328,12 +3359,18 @@ async function pauseCampaign(id: string): Promise<{ success: boolean }> {
   return { success: true };
 }
 
-async function resumeCampaign(id: string): Promise<{ success: boolean; error?: string }> {
+async function resumeCampaign(id: string, acknowledgeRisk = false): Promise<{ success: boolean; error?: string; needsRiskAck?: boolean }> {
   const c = await getCampaign(id);
   if (!c) return { success: false, error: 'Campaign not found.' };
   if (pastStopAt(c)) {
     return { success: false, error: 'This campaign is past its stop time. Move the stop time later (or clear it) to resume.' };
   }
+  // Within 24h of pausing itself for failures: only with the warning seen.
+  if (resumeIsRisky(c) && !acknowledgeRisk) {
+    return { success: false, needsRiskAck: true, error: RESUME_RISK_WARNING };
+  }
+  if (c.pausedReason === 'failure-streak') clearAutoPause(c);
+  c.resumeAt = undefined;
   if (c.pausedReason === 'workspace-lost') {
     // The user saw why and chose to go on: the rest send without history.
     c.workspaceLossAccepted = true;
@@ -3349,6 +3386,29 @@ async function resumeCampaign(id: string): Promise<{ success: boolean; error?: s
   c.status = 'running';
   await upsertCampaign(c);
   await kickQueue();
+  return { success: true };
+}
+
+/**
+ * Set or clear the time a paused campaign turns itself back on
+ * (Campaign.resumeAt). The user's choice only — an automatic pause never sets
+ * one. A time inside the 24h risk window needs the warning acknowledged.
+ */
+async function setCampaignResumeAt(id: string, resumeAt: number | null, acknowledgeRisk = false): Promise<{ success: boolean; error?: string; needsRiskAck?: boolean }> {
+  const c = await getCampaign(id);
+  if (!c) return { success: false, error: 'That campaign no longer exists.' };
+  if (c.status !== 'paused') return { success: false, error: 'Only a paused campaign can be set to resume later.' };
+  if (resumeAt !== null) {
+    if (!Number.isFinite(resumeAt) || resumeAt <= Date.now()) return { success: false, error: 'Pick a time in the future — or use Resume.' };
+    if (c.stopAt && resumeAt >= c.stopAt) return { success: false, error: 'That is after its stop time. Move the stop time first.' };
+    if (resumeIsRisky(c, resumeAt) && !acknowledgeRisk) {
+      return { success: false, needsRiskAck: true, error: RESUME_RISK_WARNING };
+    }
+    c.resumeAt = resumeAt;
+  } else {
+    c.resumeAt = undefined;
+  }
+  await upsertCampaign(c);
   return { success: true };
 }
 
@@ -3630,12 +3690,13 @@ async function watchdog(): Promise<void> {
   if (!processing && (await canSendFromThisMachine())) {
     const list = await loadCampaigns();
     const started = await startDueScheduled(list);
+    const resumed = resumeDue(list);
     const expired = sweepExpired(list);
-    if (started || expired) {
+    if (started || resumed || expired) {
       mirrorQueueClock(list, await loadQueue());
       await saveCampaigns(list);
       pushQueueSoon();
-      if (started) void kickQueue();
+      if (started || resumed) void kickQueue();
     }
   }
 
@@ -3857,6 +3918,7 @@ const QUEUE_MUTATING = new Set([
   'START_CAMPAIGN', 'PAUSE_CAMPAIGN', 'RESUME_CAMPAIGN', 'CANCEL_CAMPAIGN',
   'PAUSE_QUEUE', 'RESUME_QUEUE', 'SET_QUEUE_MODE', 'SET_SEND_PLAN',
   'REMOVE_CAMPAIGN_RECIPIENT', 'REQUEUE_CAMPAIGN_RECIPIENT', 'SET_CAMPAIGN_STOP_AT', 'RESCHEDULE_CAMPAIGN',
+  'SET_CAMPAIGN_RESUME_AT',
 ]);
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
@@ -4195,7 +4257,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
           break;
         }
         case 'RESUME_CAMPAIGN': {
-          sendResponse(await resumeCampaign(request.payload.campaignId));
+          sendResponse(await resumeCampaign(request.payload.campaignId, request.payload?.acknowledgeRisk === true));
           break;
         }
         case 'CANCEL_CAMPAIGN': {
@@ -4208,6 +4270,11 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         }
         case 'REQUEUE_CAMPAIGN_RECIPIENT': {
           sendResponse(await requeueCampaignRecipient(request.payload.campaignId, request.payload.threadId));
+          break;
+        }
+        case 'SET_CAMPAIGN_RESUME_AT': {
+          const raw = request.payload?.resumeAt;
+          sendResponse(await setCampaignResumeAt(request.payload.campaignId, raw === null || raw === undefined ? null : Number(raw), request.payload?.acknowledgeRisk === true));
           break;
         }
         case 'SET_CAMPAIGN_STOP_AT': {

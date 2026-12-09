@@ -18,6 +18,8 @@ import {
 } from '../sendPlan';
 import { color, fontSize, fontWeight, radius, space } from '../ui/primitives';
 import { sendBg } from './shared';
+import { resumeCampaignWithWarning } from './AutoPause';
+import { runningInRiskWindow } from '../failureStreak';
 
 /** Campaign colours for the Next-up strip. Distinct hues, all 4.5:1+ under white text. */
 const CHIP_COLORS = ['#065fd4', '#b54708', '#0f766e', '#7c3aed', '#be185d', '#4d7c0f', '#0e7490', '#92400e'];
@@ -169,7 +171,8 @@ export function SendPlanPanel({ campaigns, queue, estimate, onChanged }: {
     const total = v.live.filter((x) => x.status === 'running').reduce((a, x) => a + slotOf(plan, x.id).share, 0) || 1;
     const pct = Math.round((100 * slot.share) / total);
     const meta: React.ReactNode[] = [c.status === 'scheduled' ? 'scheduled' : `${left} left`];
-    if (c.status === 'paused') meta.push(<b key="p">paused</b>);
+    if (c.status === 'paused') meta.push(<b key="p">{c.pausedReason === 'failure-streak' ? <span style={{ color: color.danger.base }}>paused automatically — repeated failed sends</span> : 'paused'}</b>);
+    else if (runningInRiskWindow(c, now)) meta.push(<b key="r" style={{ color: color.danger.base }}>⚠ resumed within 24h of an automatic pause — account at risk</b>);
     else if (cut) meta.push(<span key="c" style={{ color: color.danger.base, fontWeight: fontWeight.bold }}>{cut} won’t send before {shortTime(c.stopAt, now)}</span>);
     else if (done && first && first > now + 60_000) meta.push(`starts ≈ ${shortTime(first, now)}, done ≈ ${shortTime(done, now)}`);
     else if (done) meta.push(`done ≈ ${shortTime(done, now)}`);
@@ -229,7 +232,7 @@ export function SendPlanPanel({ campaigns, queue, estimate, onChanged }: {
               </select>
             )}
             {c.status === 'running' && <button style={smallBtn} onClick={() => campaignControl('PAUSE_CAMPAIGN', c.id)}>Pause</button>}
-            {c.status === 'paused' && <button style={smallBtn} onClick={() => campaignControl('RESUME_CAMPAIGN', c.id)}>Resume</button>}
+            {c.status === 'paused' && <button style={smallBtn} onClick={async () => { await resumeCampaignWithWarning(c); onChanged(); }}>Resume</button>}
           </div>
         </div>
         {cut > 0 && c.status !== 'paused' && (

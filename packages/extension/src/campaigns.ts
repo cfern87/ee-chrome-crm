@@ -209,7 +209,20 @@ export interface Campaign {
   workspaceName?: string;
   // Paused because this person can no longer write to `workspace` (left,
   // removed, team deleted, owner's plan lapsed) — see the queue's pause check.
-  pausedReason?: 'workspace-lost';
+  // 'failure-streak': paused by itself after FAILURE_STREAK_LIMIT failed sends
+  // in a row (failureStreak.ts).
+  pausedReason?: 'workspace-lost' | 'failure-streak';
+  // When it was last paused for a failure streak. Kept after resuming: turning
+  // it back on within 24h of this carries an account-suspension warning.
+  autoPausedAt?: number;
+  // What the user is told about that pause.
+  autoPauseNote?: string;
+  // Failures at or before this time don't count toward the streak — set on
+  // resume, so the failures that paused it don't pause it again at once.
+  failureStreakFrom?: number;
+  // A paused campaign turns itself back on at this time. Only ever set by the
+  // user, never automatically.
+  resumeAt?: number;
   // The user resumed it anyway: the rest send, without saving their history.
   workspaceLossAccepted?: boolean;
   // Which Facebook identity this campaign may send as. Chosen when the
@@ -669,6 +682,8 @@ function campaignScalars(c: Campaign): string {
     archived: !!c.archived,
     stopAt: c.stopAt ?? null, stoppedAtDeadline: !!c.stoppedAtDeadline,
     startAt: c.startAt ?? null, audienceResolvedAt: c.audienceResolvedAt ?? null, audienceMatched: c.audienceMatched ?? null,
+    pausedReason: c.pausedReason ?? null, autoPausedAt: c.autoPausedAt ?? null, autoPauseNote: c.autoPauseNote ?? null,
+    failureStreakFrom: c.failureStreakFrom ?? null, resumeAt: c.resumeAt ?? null,
   });
 }
 

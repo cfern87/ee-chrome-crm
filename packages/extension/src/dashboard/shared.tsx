@@ -135,6 +135,22 @@ export function formatBytes(n: number): string {
   return `${(n / 1024).toFixed(1)} KB`;
 }
 
+/** A datetime-local value ("2026-12-24T18:00") → epoch ms, local time. */
+export function parseLocalDateTime(v?: string): number | undefined {
+  if (!v) return undefined;
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(v);
+  if (!m) return undefined;
+  const t = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]).getTime();
+  return Number.isFinite(t) ? t : undefined;
+}
+
+/** Epoch ms → a datetime-local value, local time. */
+export function toLocalDateTime(ts: number): string {
+  const d = new Date(ts);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
 export function formatDateTime(ts?: number): string {
   if (!ts) return '—';
   return new Date(ts).toLocaleString();

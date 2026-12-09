@@ -22,6 +22,7 @@ import {
   pickNext, planHold, queuePlan, isPlanLive, firstLiveStageIndex, } from '../campaigns';
 import { materialize, placeNew, slotOf, updateStage, clampShare, MAX_SHARE, type PlacementRequest } from '../sendPlan';
 import { SendPlanPanel, campaignColors } from './SendPlanPanel';
+import { AutoPausePanel, resumeCampaignWithWarning } from './AutoPause';
 import {
   addToOrigins, sourceFromOrigins, sourceText, partCounts, audiencePart, readCampaignSource, composerView,
   type SelectionOrigin,
@@ -39,7 +40,7 @@ import {
   color, fontSize, fontWeight, radius, space,
 } from '../ui/primitives';
 import {
-  MachineView, describeHold, sendBg, previewTags, formatRelativeTime, formatDateTime,
+  MachineView, describeHold, sendBg, previewTags, formatRelativeTime, formatDateTime, parseLocalDateTime, toLocalDateTime,
   minutes, describePace, readPace, paceToConfig, ProfileUrlEditor, CopyButton, type SendingPace,
 } from './shared';
 import { QueryEditor } from './SearchBuilder';
@@ -1313,21 +1314,9 @@ function AudienceRuleEditor({
   );
 }
 
-/** A datetime-local value ("2026-12-24T18:00") → epoch ms, local time. */
-export function parseLocalDateTime(v?: string): number | undefined {
-  if (!v) return undefined;
-  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(v);
-  if (!m) return undefined;
-  const t = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]).getTime();
-  return Number.isFinite(t) ? t : undefined;
-}
-
-/** Epoch ms → a datetime-local value, local time. */
-export function toLocalDateTime(ts: number): string {
-  const d = new Date(ts);
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
-}
+// Moved to shared.tsx so other dashboard pieces can use them; re-exported
+// here for the callers that already import them from Campaigns.
+export { parseLocalDateTime, toLocalDateTime };
 
 /**
  * A campaign's stop time: shown, and set / moved / cleared in place. On a
@@ -2121,6 +2110,13 @@ export function ActiveCampaignCard({ campaign, queue, isNext, onChanged, doneAt,
     await sendBg({ type, payload: { campaignId: campaign.id } });
     onChanged();
   };
+  const [resumeError, setResumeError] = useState<string | null>(null);
+  const resume = async () => {
+    setResumeError(null);
+    const res = await resumeCampaignWithWarning(campaign);
+    if (res.error) setResumeError(res.error);
+    onChanged();
+  };
 
   // The countdown belongs to the queue, so only the campaign that's actually
   // next says "next send" — the others are waiting their turn behind it.
@@ -2155,7 +2151,7 @@ export function ActiveCampaignCard({ campaign, queue, isNext, onChanged, doneAt,
             <button onClick={() => control('PAUSE_CAMPAIGN')} style={{ background: color.surface.raised, color: color.warning.base, border: `1px solid ${color.warning.base}`, padding: '6px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>Pause</button>
           )}
           {campaign.status === 'paused' && (
-            <button onClick={() => control('RESUME_CAMPAIGN')} style={{ background: color.success.base, color: color.surface.raised, border: 'none', padding: '6px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>Resume</button>
+            <button onClick={resume} style={{ background: color.success.base, color: color.surface.raised, border: 'none', padding: '6px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>Resume</button>
           )}
           <button onClick={() => control('CANCEL_CAMPAIGN')} style={{ background: color.danger.subtle, color: color.danger.base, border: `1px solid ${color.danger.base}`, padding: '6px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>Cancel</button>
         </div>
@@ -2191,6 +2187,8 @@ export function ActiveCampaignCard({ campaign, queue, isNext, onChanged, doneAt,
               : null}
         </div>
       )}
+      <AutoPausePanel campaign={campaign} onChanged={onChanged} />
+      {resumeError && <div style={{ marginTop: 6, fontSize: 12, color: color.danger.base }}>{resumeError}</div>}
       <StopAtControl campaign={campaign} onChanged={onChanged} cut={campaign.status === 'paused' ? 0 : cut} />
     </div>
   );
@@ -2616,8 +2614,14 @@ export function CampaignHistoryCard({ campaign, onChanged, store, onViewProfile,
           {isLive && (
             <div style={{ display: 'flex', gap: 8, marginBottom: 14 }}>
               {campaign.status === 'running' && <button onClick={() => control('PAUSE_CAMPAIGN')} style={{ background: color.surface.raised, color: color.warning.base, border: `1px solid ${color.warning.base}`, padding: '6px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>Pause</button>}
-              {campaign.status === 'paused' && <button onClick={() => control('RESUME_CAMPAIGN')} style={{ background: color.success.base, color: color.surface.raised, border: 'none', padding: '6px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>Resume</button>}
+              {campaign.status === 'paused' && <button onClick={async () => { setActionError(null); const res = await resumeCampaignWithWarning(campaign); if (res.error) setActionError(res.error); onChanged(); }} style={{ background: color.success.base, color: color.surface.raised, border: 'none', padding: '6px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>Resume</button>}
               <button onClick={() => control('CANCEL_CAMPAIGN')} style={{ background: color.danger.subtle, color: color.danger.base, border: `1px solid ${color.danger.base}`, padding: '6px 12px', borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>Cancel</button>
+            </div>
+          )}
+
+          {isLive && (
+            <div style={{ marginTop: -6, marginBottom: 14 }}>
+              <AutoPausePanel campaign={campaign} onChanged={onChanged} />
             </div>
           )}
 
