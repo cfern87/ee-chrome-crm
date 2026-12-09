@@ -784,43 +784,71 @@ button.fb-crm-funnel__step:focus-visible { outline: 2px solid #065fd4; outline-o
 .fb-crm-funnel-wrap {
   margin: 0 0 6px;
 }
+/* The readout as a funnel, not a row of tags: square-cornered stage boxes that
+   stretch to fill the row (a pipeline, not scattered chips), joined by a solid
+   chevron connector. Each list item is [chevron][box], so a wrapped row starts
+   with a chevron and reads as a continuation. */
 .fb-crm-funnel__pills {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 3px 2px;
-  margin: 0 0 5px;
+  row-gap: 4px;
+  list-style: none;
+  margin: 0 0 6px;
+  padding: 0;
 }
-.fb-crm-funnel__pill {
-  max-width: 100%;
+.fb-crm-funnel__unit {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+}
+.fb-crm-funnel__stage {
+  flex: 1 1 auto;
+  min-width: 0;
+  box-sizing: border-box;
+  height: 22px;
+  /* Block, not flex: a flex box won't ellipsize its own text. A long name is
+     clipped with "…"; the full name is in the title. */
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  text-align: center;
   border: 1px solid #dadde1;
-  border-radius: 999px;
-  padding: 2px 7px;
+  border-radius: 3px;
+  padding: 0 7px;
   font-size: 10px;
   font-weight: 600;
-  line-height: 1.3;
+  line-height: 20px;
   color: #8a8d91;
-  background: #fff;
+  background: #f7f8fa;
   cursor: default;
 }
-.fb-crm-funnel__pill--passed {
-  border-color: transparent;
-  background: color-mix(in srgb, var(--fb-crm-funnel-accent, #065fd4) 22%, #ffffff);
+.fb-crm-funnel__stage--passed {
+  border-color: color-mix(in srgb, var(--fb-crm-funnel-accent, #065fd4) 35%, #ffffff);
+  background: color-mix(in srgb, var(--fb-crm-funnel-accent, #065fd4) 16%, #ffffff);
   color: #1c1e21;
 }
-.fb-crm-funnel__pill--current {
+.fb-crm-funnel__stage--current {
   border-color: var(--fb-crm-funnel-accent, #065fd4);
   background: var(--fb-crm-funnel-accent, #065fd4);
   color: #fff;
   font-weight: 700;
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--fb-crm-funnel-accent, #065fd4) 45%, transparent);
 }
-.fb-crm-funnel__sep {
-  font-size: 11px;
-  color: #bcc0c4;
-  line-height: 1;
+/* The connector: a filled chevron, grey ahead, accent where travelled. */
+.fb-crm-funnel__chev {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 12px;
+  margin: 0 3px;
+  fill: #ccd0d5;
+}
+.fb-crm-funnel__chev--travelled {
+  fill: var(--fb-crm-funnel-accent, #065fd4);
 }
 .fb-crm-funnel__controls {
   display: flex;
