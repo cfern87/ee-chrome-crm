@@ -135,6 +135,45 @@ describe('collectUnseenFailures with archiving', () => {
   });
 });
 
+describe('collectUnseenFailures once the message gets through later', () => {
+  const failing = campaign({
+    recipients: [
+      recipient('Kai Burns', { status: 'error', error: 'no composer', failedAt: 9_000 }),
+      recipient('Jay Vics', { status: 'error', error: 'no composer', failedAt: 9_000 }),
+    ],
+  });
+
+  it('drops a failure a resend sent, keeping the ones still failing', () => {
+    const resend = campaign({
+      id: 'camp_2', resendOf: 'camp_1', createdAt: 10_000,
+      recipients: [recipient('Kai Burns', { sentAt: 11_000 }), recipient('Jay Vics', { status: 'error', failedAt: 11_000 })],
+    });
+    const left = collectUnseenFailures([failing, resend], 0);
+    expect(left.map((f) => [f.campaignId, f.participantName])).toEqual([['camp_2', 'Jay Vics'], ['camp_1', 'Jay Vics']]);
+  });
+
+  it("drops a failure the action's next run sent", () => {
+    const run1 = { ...failing, automationId: 'auto_1' };
+    const run2 = campaign({ id: 'camp_3', automationId: 'auto_1', createdAt: 10_000, recipients: [recipient('Kai Burns', { sentAt: 11_000 })] });
+    expect(collectUnseenFailures([run1, run2], 0).map((f) => f.participantName)).toEqual(['Jay Vics']);
+  });
+
+  it('still counts a send from an archived resend', () => {
+    const resend = campaign({ id: 'camp_2', resendOf: 'camp_1', archived: true, recipients: [recipient('Kai Burns', { sentAt: 11_000 })] });
+    expect(collectUnseenFailures([failing, resend], 0).map((f) => f.participantName)).toEqual(['Jay Vics']);
+  });
+
+  it('keeps the failure when a different campaign reached the same person', () => {
+    const other = campaign({ id: 'camp_9', recipients: [recipient('Kai Burns', { sentAt: 11_000 })] });
+    expect(collectUnseenFailures([failing, other], 0)).toHaveLength(2);
+  });
+
+  it('keeps a failure that came after the last send', () => {
+    const resend = campaign({ id: 'camp_2', resendOf: 'camp_1', recipients: [recipient('Kai Burns', { sentAt: 8_000 })] });
+    expect(collectUnseenFailures([failing, resend], 0)).toHaveLength(2);
+  });
+});
+
 describe('collectUnseenFailures per workspace', () => {
   const failing = campaign({
     recipients: [recipient('Kai Burns', { status: 'error', error: 'no composer', failedAt: 9_000 })],

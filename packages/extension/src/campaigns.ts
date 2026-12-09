@@ -1912,12 +1912,40 @@ export function campaignWorkspace(c: Pick<Campaign, 'workspace'>): string {
   return c.workspace || 'personal';
 }
 
+// One message to one contact, across the runs that send it: a campaign and its
+// resends share it, and so do an action's runs. A different campaign reaching
+// the same person is a different message and does not count.
+function recoveryKey(c: Campaign, threadId: string): string {
+  return `${historyItemKey(c)}|${threadId}`;
+}
+
 /**
- * Failures not yet dismissed. With `workspace`, only from campaigns started in
+ * When each message last went out, per recoveryKey. Archived runs count: a
+ * send is a send, wherever the run that made it has been filed.
+ */
+function latestRecoveries(campaigns: Campaign[]): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const c of campaigns) {
+    for (const r of c.recipients) {
+      if (r.status !== 'sent') continue;
+      // A sent recipient with no sentAt predates that field; updatedAt is the
+      // closest record of when it changed.
+      const at = r.sentAt ?? r.updatedAt ?? 0;
+      const key = recoveryKey(c, r.threadId);
+      if (at > (out.get(key) ?? 0)) out.set(key, at);
+    }
+  }
+  return out;
+}
+
+/**
+ * Failures not yet dismissed, minus any whose message a later run sent to the
+ * same contact. With `workspace`, only from campaigns started in
  * that workspace: the dismissals being compared against are that workspace's,
  * so another workspace's failures would always look undismissed here.
  */
 export function collectUnseenFailures(campaigns: Campaign[], ackAt: number, cleared: Set<string> = new Set(), workspace?: string): FailedSend[] {
+  const recovered = latestRecoveries(campaigns);
   const out: FailedSend[] = [];
   for (const c of campaigns) {
     if (workspace && campaignWorkspace(c) !== workspace) continue;
@@ -1927,6 +1955,9 @@ export function collectUnseenFailures(campaigns: Campaign[], ackAt: number, clea
     if (c.archived) continue;
     for (const r of c.recipients) {
       if (r.status !== 'error' || !r.failedAt || r.failedAt <= ackAt) continue;
+      // The same message got through on a later run (a resend, or the
+      // action's next run), so this failure no longer needs anybody.
+      if ((recovered.get(recoveryKey(c, r.threadId)) ?? 0) > r.failedAt) continue;
       const fs: FailedSend = {
         campaignId: c.id,
         campaignName: c.name,
