@@ -340,18 +340,46 @@ export function TagsPanel(props: TagsPanelProps) {
                   />
                   One tag from this group only
                 </label>
-                <label
-                  title="In conversation previews, a contact holding several stages shows only the furthest one. If that stage is hidden from previews, no stage of this group is shown."
-                  style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 6, fontSize: 12, color: color.text.secondary, fontWeight: 600, cursor: 'pointer', width: 'fit-content' }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={!!group.funnelFurthestOnly}
-                    onChange={(e) => onSetGroupFunnelFurthestOnly(group.id, e.target.checked)}
-                    style={{ cursor: 'pointer', margin: 0 }}
-                  />
-                  Only show the furthest tag in this group
-                </label>
+                {/* Previews are the only place this acts. If every tag in the group is
+                    hidden from previews there is nothing to collapse, so the box can't
+                    be turned on. An already-on setting can still be cleared. */}
+                {(() => {
+                  const allHidden = groupTags.length > 0 && groupTags.every((t) => !!t.hideInSidebar);
+                  const cannotEnable = allHidden && !group.funnelFurthestOnly;
+                  return (
+                    <>
+                      <label
+                        title={
+                          'Only show the furthest tag in this group. In previews (Messenger\'s sidebar and the contact lists), '
+                          + 'a contact holding several stages in this group shows just the chip of its furthest stage, '
+                          + 'e.g. "Call" instead of "Lead" and "Call". The contact\'s profile still lists every stage, and '
+                          + 'filters, sorting and search still use them all. If the furthest stage is hidden from previews, '
+                          + 'the group shows nothing; an earlier stage is never shown in its place.'
+                          + (cannotEnable ? ' Unavailable: every tag in this group is hidden from previews, so there is nothing to collapse.' : '')
+                        }
+                        style={{
+                          display: 'flex', alignItems: 'center', gap: 5, marginTop: 6, fontSize: 12, fontWeight: 600,
+                          color: cannotEnable ? color.text.muted : color.text.secondary,
+                          cursor: cannotEnable ? 'not-allowed' : 'pointer', width: 'fit-content',
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={!!group.funnelFurthestOnly}
+                          disabled={cannotEnable}
+                          onChange={(e) => onSetGroupFunnelFurthestOnly(group.id, e.target.checked)}
+                          style={{ cursor: cannotEnable ? 'not-allowed' : 'pointer', margin: 0 }}
+                        />
+                        Only show the furthest tag in this group
+                      </label>
+                      {cannotEnable && (
+                        <div style={{ marginTop: 2, paddingLeft: 18, color: color.text.muted }}>
+                          Unavailable while every tag in this group is hidden from previews.
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
                 {group.funnelFurthestOnly && (
                   <div style={{ marginTop: 2, paddingLeft: 18 }}>
                     Previews show just the contact's furthest stage. If that stage is hidden from previews, nothing from this group shows.
