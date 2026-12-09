@@ -5,7 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import { createCampaign, mergeCampaignLists, type Campaign, type CampaignRecipient } from './campaigns';
 import {
-  FAILURE_STREAK_LIMIT, RESUME_RISK_WINDOW_MS, consecutiveFailures, shouldAutoPause, applyAutoPause,
+  DEFAULT_FAILURE_STREAK_LIMIT, FAILURE_STREAK_LIMIT_KEY, readFailureStreakLimit, clampFailureStreakLimit, RESUME_RISK_WINDOW_MS, consecutiveFailures, shouldAutoPause, applyAutoPause,
   clearAutoPause, resumeIsRisky, runningInRiskWindow, dueToResume,
 } from './failureStreak';
 
@@ -58,12 +58,21 @@ describe('consecutiveFailures', () => {
 });
 
 describe('automatic pause', () => {
-  it(`pauses after ${FAILURE_STREAK_LIMIT} failures in a row, not before`, () => {
-    expect(FAILURE_STREAK_LIMIT).toBe(5);
+  it(`pauses after ${DEFAULT_FAILURE_STREAK_LIMIT} failures in a row by default, not before`, () => {
+    expect(DEFAULT_FAILURE_STREAK_LIMIT).toBe(5);
     expect(shouldAutoPause(campaign(['sent', 'error', 'error', 'error', 'error']))).toBe(false);
     expect(shouldAutoPause(campaign(['sent', 'error', 'error', 'error', 'error', 'error']))).toBe(true);
     // Broken by a success: 4 + 1, never 5 in a row.
     expect(shouldAutoPause(campaign(['error', 'error', 'error', 'error', 'sent', 'error']))).toBe(false);
+  });
+
+  it('uses the limit from Settings', () => {
+    const three = campaign(['sent', 'error', 'error', 'error']);
+    expect(shouldAutoPause(three, 3)).toBe(true);
+    expect(shouldAutoPause(three, 4)).toBe(false);
+    const c = campaign(['error', 'error', 'error', 'pending']);
+    expect(applyAutoPause(c, 2_000_000, 3)).toBe(true);
+    expect(c.autoPauseNote).toMatch(/3 failed sends in a row/);
   });
 
   it('pauses with a note, and never sets an auto-resume date', () => {
@@ -135,5 +144,22 @@ describe('auto-resume date', () => {
     expect(dueToResume({ status: 'paused', resumeAt: 100 }, 100)).toBe(true);
     expect(dueToResume({ status: 'running', resumeAt: 100 }, 200)).toBe(false);
     expect(dueToResume({ status: 'paused' }, 200)).toBe(false);
+  });
+});
+
+describe('failure limit setting', () => {
+  it('reads the saved value, defaulting to 5', () => {
+    expect(readFailureStreakLimit({ settings: {} } as any)).toBe(5);
+    expect(readFailureStreakLimit(null)).toBe(5);
+    expect(readFailureStreakLimit({ settings: { [FAILURE_STREAK_LIMIT_KEY]: 8 } } as any)).toBe(8);
+  });
+
+  it('keeps it a whole number from 1 to 100', () => {
+    expect(clampFailureStreakLimit(0)).toBe(1);
+    expect(clampFailureStreakLimit(-3)).toBe(1);
+    expect(clampFailureStreakLimit(500)).toBe(100);
+    expect(clampFailureStreakLimit(3.6)).toBe(4);
+    expect(clampFailureStreakLimit('7')).toBe(5);
+    expect(clampFailureStreakLimit(NaN)).toBe(5);
   });
 });

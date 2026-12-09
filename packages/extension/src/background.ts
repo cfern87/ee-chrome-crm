@@ -105,7 +105,7 @@ import {
   lastHistoryWriteError,
 } from './campaigns';
 import { readPace, paceToConfig, effectivePace } from './pace';
-import { applyAutoPause, clearAutoPause, dueToResume, resumeIsRisky, RESUME_RISK_WARNING, FAILURE_STREAK_LIMIT } from './failureStreak';
+import { applyAutoPause, clearAutoPause, dueToResume, resumeIsRisky, RESUME_RISK_WARNING, DEFAULT_FAILURE_STREAK_LIMIT, readFailureStreakLimit } from './failureStreak';
 import { sanitizePlan, derivedMode, updateStage, materialize, placeNew, clampShare, type PlacementRequest } from './sendPlan';
 import { audiencePart, narrowView, queryLines, readCampaignSource, savedSearchPart } from './campaignSource';
 import { resolveAudience } from './campaignAudience';
@@ -2732,10 +2732,28 @@ function resumeDue(all: Campaign[], now = Date.now()): boolean {
   return changed;
 }
 
-/** Log a campaign that just paused itself for its failure streak. The note
- *  the user sees is on the campaign (autoPauseNote). */
-function reportAutoPause(c: Campaign): void {
-  console.warn(`[CRM] campaign "${c.name}" paused automatically after ${FAILURE_STREAK_LIMIT}+ failed sends in a row`);
+/**
+ * The failures-in-a-row limit from Settings, read live from the campaign's own
+ * workspace (like settingsPaceFor). The default when it can't be read.
+ */
+async function failureStreakLimitFor(c: Campaign): Promise<number> {
+  try {
+    const ws = campaignWorkspace(c);
+    if (isTeamWorkspace(ws) && !(await readTeamCache(ws))) return DEFAULT_FAILURE_STREAK_LIMIT;
+    return readFailureStreakLimit(await loadStoreIn(ws));
+  } catch (e) {
+    console.warn('[CRM] could not read the failure limit — using the default', e);
+    return DEFAULT_FAILURE_STREAK_LIMIT;
+  }
+}
+
+/** Pause `c` if it has failed too often in a row (failureStreak.ts). The note
+ *  the user sees is on the campaign (autoPauseNote). Caller saves. */
+async function autoPauseIfFailing(c: Campaign): Promise<void> {
+  const limit = await failureStreakLimitFor(c);
+  if (applyAutoPause(c, Date.now(), limit)) {
+    console.warn(`[CRM] campaign "${c.name}" paused automatically after ${limit} failed sends in a row`);
+  }
 }
 
 function sweepExpired(all: Campaign[], now = Date.now()): boolean {
@@ -2961,7 +2979,7 @@ async function processTick(): Promise<void> {
             : 'Interrupted mid-send — delivery unconfirmed';
           fr.errorKind = verdict === 'failed' ? 'not-delivered' : 'unconfirmed';
           fr.failedAt = Date.now();
-          if (applyAutoPause(fc)) reportAutoPause(fc);
+          await autoPauseIfFailing(fc);
         }
         fc.cursor = fc.recipients.indexOf(fr) + 1;
       }
@@ -3121,7 +3139,7 @@ async function processTick(): Promise<void> {
         // Too many failures in a row: stop this campaign before it adds to
         // whatever is going wrong (failureStreak.ts). The rest of the queue
         // carries on.
-        if (applyAutoPause(after)) reportAutoPause(after);
+        await autoPauseIfFailing(after);
       }
       // The cursor tracks position, and the recipient list can have shifted
       // under us, so re-derive it from where this recipient actually sits now.

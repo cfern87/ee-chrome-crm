@@ -49,6 +49,10 @@ import { LauncherSettings } from './LauncherSettings';
 import { TeamPanel, TeamSyncNotice, useTeamWorkspaceActive } from './TeamSettings';
 import { foldWorkspaceInto } from '../workspaceTransfer';
 import { normalizeStoreShape } from '../drive';
+import {
+  readFailureStreakLimit, clampFailureStreakLimit, FAILURE_STREAK_LIMIT_KEY, DEFAULT_FAILURE_STREAK_LIMIT,
+  MIN_FAILURE_STREAK_LIMIT, MAX_FAILURE_STREAK_LIMIT,
+} from '../failureStreak';
 
 /** Sections of Settings. */
 export type SettingsView = 'account' | 'sync' | 'data' | 'behavior' | 'about';
@@ -262,6 +266,7 @@ export function SettingsPanel({ store, updateStore, conversations, tags, syncUsa
       </Card>
 
       <SendingPaceSettings store={store} updateStore={updateStore} />
+      <FailureStreakSettings store={store} updateStore={updateStore} />
       </>
       )}
 
@@ -474,6 +479,70 @@ export function SendingPaceSettings({ store, updateStore }: { store: Store; upda
           <Button variant="primary" onClick={save} disabled={!dirty || !!invalid}>Save pace</Button>
           <Button variant="ghost" onClick={reset} disabled={describePace(draft) === describePace(DEFAULT_PACE)}>
             Reset to defaults
+          </Button>
+        </Stack>
+      </Stack>
+    </Card>
+  );
+}
+
+/**
+ * How many failed sends in a row pause a campaign by itself (failureStreak.ts).
+ * Stored in the CRM store like the pace, and read live by the sender before
+ * each decision, so a change here reaches campaigns already running.
+ */
+export function FailureStreakSettings({ store, updateStore }: { store: Store; updateStore: (s: Store) => Promise<SaveResult> }) {
+  const saved = readFailureStreakLimit(store);
+  const [draft, setDraft] = useState<string>(String(saved));
+  const [status, setStatus] = useState<string | null>(null);
+  useEffect(() => { setDraft(String(saved)); }, [saved]);
+
+  const n = Number(draft);
+  const invalid = draft.trim() === '' || !Number.isInteger(n) || n < MIN_FAILURE_STREAK_LIMIT || n > MAX_FAILURE_STREAK_LIMIT
+    ? `Enter a whole number from ${MIN_FAILURE_STREAK_LIMIT} to ${MAX_FAILURE_STREAK_LIMIT}.`
+    : null;
+  const dirty = !invalid && n !== saved;
+
+  const save = async (value: number) => {
+    await updateStore({
+      ...store,
+      settings: { ...(store.settings as Record<string, unknown>), [FAILURE_STREAK_LIMIT_KEY]: clampFailureStreakLimit(value) },
+    });
+    setStatus('Saved. Running campaigns use this from their next send.');
+    window.setTimeout(() => setStatus(null), 3000);
+  };
+
+  return (
+    <Card style={{ marginBottom: space.md }}>
+      <Text as="h3" size="strong" weight="semibold" style={{ margin: 0 }}>Failed-send safeguard</Text>
+      <Text as="p" size="small" tone="muted" leading="relaxed" style={{ margin: `${space.xs}px 0 ${space.lg}px` }}>
+        A campaign pauses itself, with a note, after this many failed sends in a row — a run of failures usually means
+        Facebook is limiting the account, and carrying on can make it worse. Skips for unread messages don't count.
+        Currently {saved} in a row.
+      </Text>
+      <Stack gap="md">
+        <Stack direction="row" gap="sm" align="flex-end" wrap>
+          <FormField label="Pause after (failed sends in a row)">
+            {(p) => (
+              <Input
+                {...p}
+                type="number"
+                min={MIN_FAILURE_STREAK_LIMIT}
+                max={MAX_FAILURE_STREAK_LIMIT}
+                step={1}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                style={{ width: 96 }}
+              />
+            )}
+          </FormField>
+        </Stack>
+        {invalid && <Banner tone="danger" live>{invalid}</Banner>}
+        {status && <Banner tone="success" live>{status}</Banner>}
+        <Stack direction="row" gap="sm" align="center">
+          <Button variant="primary" onClick={() => save(n)} disabled={!dirty}>Save</Button>
+          <Button variant="ghost" onClick={() => { setDraft(String(DEFAULT_FAILURE_STREAK_LIMIT)); setStatus(null); }} disabled={n === DEFAULT_FAILURE_STREAK_LIMIT}>
+            Reset to {DEFAULT_FAILURE_STREAK_LIMIT}
           </Button>
         </Stack>
       </Stack>

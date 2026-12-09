@@ -3,8 +3,9 @@
 // A run of failed sends one after another is the clearest sign something is
 // wrong on Facebook's side — the account is being throttled, chats won't load,
 // the composer is gone. Ploughing on through the list in that state only adds
-// to the pattern Facebook flags, so after FAILURE_STREAK_LIMIT failures in a
-// row the campaign pauses itself with a note saying why.
+// to the pattern Facebook flags, so after a run of failures in a row (a user
+// setting, 5 by default — see readFailureStreakLimit) the campaign pauses
+// itself with a note saying why.
 //
 // Resuming soon afterwards is allowed but warned against (RESUME_RISK_WINDOW_MS):
 // the dashboard shows a prominent account-suspension warning, and the
@@ -18,9 +19,27 @@
 // then counts the same everywhere.
 
 import type { Campaign, CampaignRecipient } from './campaigns';
+import type { Store } from './storage';
 
-/** Failed sends in a row that pause a campaign. */
-export const FAILURE_STREAK_LIMIT = 5;
+/** Failed sends in a row that pause a campaign, unless Settings says otherwise. */
+export const DEFAULT_FAILURE_STREAK_LIMIT = 5;
+export const MIN_FAILURE_STREAK_LIMIT = 1;
+export const MAX_FAILURE_STREAK_LIMIT = 100;
+
+/** Settings key, in the CRM store like the Sending pace, so it follows you
+ *  between computers (Facebook limits the account, not the browser). */
+export const FAILURE_STREAK_LIMIT_KEY = 'failureStreakLimit';
+
+/** The limit as a whole number in range; anything unusable reads as the default. */
+export function clampFailureStreakLimit(v: unknown): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return DEFAULT_FAILURE_STREAK_LIMIT;
+  return Math.min(MAX_FAILURE_STREAK_LIMIT, Math.max(MIN_FAILURE_STREAK_LIMIT, Math.round(v)));
+}
+
+/** The saved limit from a workspace's settings. */
+export function readFailureStreakLimit(store: Pick<Store, 'settings'> | null | undefined): number {
+  return clampFailureStreakLimit((store?.settings as Record<string, unknown> | undefined)?.[FAILURE_STREAK_LIMIT_KEY]);
+}
 
 /** Resuming within this long of an automatic pause carries the warning. */
 export const RESUME_RISK_WINDOW_MS = 24 * 60 * 60_000;
@@ -61,7 +80,7 @@ export function consecutiveFailures(c: StreakFields): number {
 }
 
 /** Whether a running campaign has failed enough in a row to be paused. */
-export function shouldAutoPause(c: StreakFields & Pick<Campaign, 'status'>, limit = FAILURE_STREAK_LIMIT): boolean {
+export function shouldAutoPause(c: StreakFields & Pick<Campaign, 'status'>, limit = DEFAULT_FAILURE_STREAK_LIMIT): boolean {
   return c.status === 'running' && consecutiveFailures(c) >= limit;
 }
 
@@ -74,7 +93,7 @@ export function autoPauseNote(failures: number, at: number): string {
  * Pause `c` for its failure streak, in place. Returns whether it did. The
  * caller saves.
  */
-export function applyAutoPause(c: Campaign, now = Date.now(), limit = FAILURE_STREAK_LIMIT): boolean {
+export function applyAutoPause(c: Campaign, now = Date.now(), limit = DEFAULT_FAILURE_STREAK_LIMIT): boolean {
   if (!shouldAutoPause(c, limit)) return false;
   const failures = consecutiveFailures(c);
   c.status = 'paused';
