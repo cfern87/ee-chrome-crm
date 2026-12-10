@@ -22,11 +22,10 @@ const flow: Tracker = {
     { id: 'opener', kind: 'message', title: 'Opener', templateId: 't1' },
     { id: 'pitch', kind: 'message', title: 'Pitch', templateId: 't2' },
     { id: 'reframe', kind: 'message', title: 'Price reframe', templateId: 't3' },
-    { id: 'booked', kind: 'goal', title: 'Booked' },
   ],
   responses: [
     { id: 'r-yes', from: 'opener', outcome: 'yes', label: 'Yes', to: 'pitch' },
-    { id: 'r-book', from: 'pitch', outcome: 'yes', label: 'Book it', to: 'booked' },
+    { id: 'r-book', from: 'pitch', outcome: 'yes', label: 'Book it', converts: true },
     { id: 'r-price', from: 'pitch', outcome: 'exception', label: 'Too expensive', to: 'reframe' },
   ],
 };
@@ -71,8 +70,8 @@ describe('flow page', () => {
     const atPitch = recordSent(placeIn(conv('a'), 'f1', 'pitch', 1), 'f1', 'pitch', 'v1', 2);
     const s = makeStore([atPitch, conv('b')]);
     act(() => { root.render(<TrackerPanel store={s} mutate={vi.fn(async () => s)} onOpenContact={() => {}} />); });
-    const cards = [...host.querySelectorAll('[aria-label$="step Pitch"], [aria-label^="Message step"], [aria-label^="Goal step"]')];
-    expect(cards.length).toBeGreaterThanOrEqual(4);
+    const cards = [...host.querySelectorAll('[aria-label$="step Pitch"], [aria-label^="Message step"], [aria-label^="Exit step"]')];
+    expect(cards.length).toBeGreaterThanOrEqual(3);
     const pitch = host.querySelector('[aria-label="Message step Pitch"]')!;
     expect(pitch.textContent).toContain('1 here');
     expect(pitch.textContent).toContain('Too expensive');

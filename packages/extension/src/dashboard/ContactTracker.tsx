@@ -8,7 +8,7 @@ import type { Store, Conversation } from '../storage';
 import type { Mutation } from '../mutations';
 import {
   readTrackers, layoutOrder, responsesFrom, downstreamMessages, nodeById, stepTemplate, trackStatus, lastSentHere,
-  newResponseId, newNodeId, describeNewResponse,
+  newResponseId, newNodeId, describeNewResponse, convertedAt,
   OUTCOMES, OUTCOME_LABEL, OUTCOME_SYMBOL,
   type Tracker, type ContactTrack, type Outcome, type TrackerNode, type TrackerResponse, type TrackEvent,
 } from '../tracker';
@@ -147,6 +147,11 @@ function TrackCard({ conv, store, tracker, track, mutate }: {
           <option value="">Move to a step…</option>
           {layoutOrder(tracker).filter((n) => n.id !== track.node).map((n) => <option key={n.id} value={n.id}>{n.title}</option>)}
         </Select>
+        {status !== 'converted' ? (
+          <Button size="sm" variant="ghost" onClick={() => void mutate([{ op: 'trackerConvert', conversationId: conv.id, trackerId: tracker.id }])} title="Count them as converted in this flow">🏁 Mark converted</Button>
+        ) : track.converted && convertedAt(tracker, { ...track, converted: undefined }) === undefined ? (
+          <Button size="sm" variant="ghost" onClick={() => void mutate([{ op: 'trackerUnconvert', conversationId: conv.id, trackerId: tracker.id }])} title="Marked converted by hand — undo it">Undo converted</Button>
+        ) : null}
         {removing ? (
           <>
             <Button size="sm" variant="danger-solid" onClick={() => void mutate([{ op: 'trackerRemove', conversationId: conv.id, trackerId: tracker.id }])}>Remove from flow</Button>
@@ -200,9 +205,10 @@ function ResponseChooser({ conv, store, tracker, node, outcome, onPick, mutate, 
   const [to, setTo] = useState('');
   const [newTitle, setNewTitle] = useState('');
   const [confirming, setConfirming] = useState(false);
+  const [converts, setConverts] = useState(false);
   const c = OUTCOME_COLOR[outcome];
   const steps = layoutOrder(tracker).filter((n) => n.id !== node.id);
-  const draft = { from: node.id, outcome, label: label.trim(), to: to.startsWith('new:') ? undefined : to || undefined };
+  const draft = { from: node.id, outcome, label: label.trim(), to: to.startsWith('new:') ? undefined : to || undefined, converts };
   const sentence = to.startsWith('new:')
     ? describeNewResponse(tracker, draft).replace(/, with no next step yet\?$/, `, answered by a new step “${newTitle.trim() || 'Next message'}”?`)
     : describeNewResponse(tracker, draft);
@@ -213,9 +219,9 @@ function ResponseChooser({ conv, store, tracker, node, outcome, onPick, mutate, 
     if (to.startsWith('new:')) {
       // No template for a new message step until its text is written (tracker.ts).
       const kind = to.slice(4) as TrackerNode['kind'];
-      newNode = { id: newNodeId(now), kind, title: newTitle.trim() || (kind === 'goal' ? 'Converted' : kind === 'exit' ? 'Closed' : 'Next message') };
+      newNode = { id: newNodeId(now), kind, title: newTitle.trim() || (kind === 'exit' ? 'Closed' : 'Next message') };
     }
-    const response: TrackerResponse = { id: newResponseId(now), from: node.id, outcome, label: label.trim(), ...(newNode ? { to: newNode.id } : draft.to ? { to: draft.to } : {}) };
+    const response: TrackerResponse = { id: newResponseId(now), from: node.id, outcome, label: label.trim(), ...(newNode ? { to: newNode.id } : draft.to ? { to: draft.to } : {}), ...(converts ? { converts: true } : {}) };
     void mutate([
       { op: 'trackerAddResponse', trackerId: tracker.id, response, ...(newNode ? { node: newNode } : {}) },
       { op: 'trackerRespond', conversationId: conv.id, trackerId: tracker.id, nodeId: node.id, responseId: response.id, outcome },
@@ -235,7 +241,7 @@ function ResponseChooser({ conv, store, tracker, node, outcome, onPick, mutate, 
               title={r.to ? `Then: ${nodeById(tracker, r.to)?.title}` : 'No next step set yet'}
               style={{ border: `1px solid ${c.fg}`, background: color.surface.raised, color: c.fg, borderRadius: radius.pill, padding: '3px 10px', cursor: 'pointer', font: 'inherit', fontSize: 12, fontWeight: 600 }}
             >
-              {r.label}{r.to ? ` → ${nodeById(tracker, r.to)?.title}` : ''}
+              {r.label}{r.converts ? ' 🏁' : ''}{r.to ? ` → ${nodeById(tracker, r.to)?.title}` : ''}
             </button>
           ))}
           {!adding && <Button size="sm" variant="link" onClick={() => setAdding(true)}>Something else…</Button>}
@@ -257,10 +263,13 @@ function ResponseChooser({ conv, store, tracker, node, outcome, onPick, mutate, 
               <option value="">No next step yet (decide later)</option>
               {steps.map((n) => <option key={n.id} value={n.id}>{n.title}</option>)}
               <option value="new:message">＋ A new message step…</option>
-              <option value="new:goal">＋ A new goal (converted)…</option>
               <option value="new:exit">＋ A new exit (closed)…</option>
             </Select>
           </Stack>
+          <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12, cursor: 'pointer' }}>
+            <input type="checkbox" checked={converts} onChange={(e) => { setConverts(e.target.checked); setConfirming(false); }} />
+            🏁 Counts as converted
+          </label>
           {to.startsWith('new:') && (
             <Input value={newTitle} onChange={(e) => { setNewTitle(e.target.value); setConfirming(false); }} placeholder="Name of the new step" aria-label="New step name" />
           )}

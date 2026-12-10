@@ -36,9 +36,10 @@ import { readableFill, chipOutline, ON_DARK } from './ui/contrast';
 import { escapeHtml, safeColor, cssAttrValue } from './escape';
 import {
   readTrackers, nodeById, responsesFrom, downstreamMessages, layoutOrder, stepTemplate, trackStatus, lastSentHere,
-  newResponseId, newNodeId, describeNewResponse, renderForContact, goalsToConfirm, BETA_PREF,
+  newResponseId, newNodeId, describeNewResponse, renderForContact, conversionsToConfirm, BETA_PREF,
   OUTCOMES, OUTCOME_LABEL, OUTCOME_SYMBOL, STATUS_LABEL,
-  type Outcome, type Tracker, type TrackerNode, type TrackerResponse,
+  convertedAt,
+  type Outcome, type Tracker, type TrackerNode, type TrackerResponse, type ContactTrack,
 } from './tracker';
 import { templateVersions, currentVersionId, versionBody, versionLabel } from './templates';
 import { readTrustState, isHeld, HELD_MESSAGE, TRUST_KEY } from './teamTrust';
@@ -1604,7 +1605,7 @@ let quickTagNotice: { text: string; error: boolean; until: number } | null = nul
 // sentence confirming exactly what will change. Shown only with beta features on.
 
 /** Which flow's response chooser is open, and the "add it to the flow" draft. */
-let trackerUi: { trackerId: string; outcome: Outcome; adding: boolean; confirming: boolean; label: string; to: string; newTitle: string } | null = null;
+let trackerUi: { trackerId: string; outcome: Outcome; adding: boolean; confirming: boolean; label: string; to: string; newTitle: string; converts: boolean } | null = null;
 /** The step / version picked to send next, per flow (otherwise the proposal). */
 const trackerPick = new Map<string, { nodeId: string; versionId?: string }>();
 /** Flow chosen in "Add to flow". */
@@ -1656,7 +1657,7 @@ function trackerSectionHtml(conv: Conversation, store: Store): string {
       </div>
       ${status === 'waiting' && sent ? `<div class="fb-crm-tracker__meta">Sent ${escapeHtml(formatRelative(sent.at))} — waiting on their answer</div>` : ''}`;
     if (!node || node.kind !== 'message') {
-      return `<div class="fb-crm-tracker__card" data-tracker-card="${tid}">${head}${trackerFootHtml(tracker, track.node)}</div>`;
+      return `<div class="fb-crm-tracker__card" data-tracker-card="${tid}">${head}${trackerFootHtml(tracker, track)}</div>`;
     }
 
     // What to send next.
@@ -1703,7 +1704,7 @@ function trackerSectionHtml(conv: Conversation, store: Store): string {
       </div>
       ${ui ? trackerChooserHtml(tracker, node, ui, conv.participantName) : ''}`;
 
-    return `<div class="fb-crm-tracker__card" data-tracker-card="${tid}">${head}${next}${outcomes}${trackerFootHtml(tracker, track.node)}</div>`;
+    return `<div class="fb-crm-tracker__card" data-tracker-card="${tid}">${head}${next}${outcomes}${trackerFootHtml(tracker, track)}</div>`;
   }).join('');
 
   const add = free.length ? `
@@ -1725,36 +1726,47 @@ function trackerSectionHtml(conv: Conversation, store: Store): string {
 }
 
 /**
- * "Reached the goal?" — shown at the top of the panel, like the name-changed
- * notice, only while this contact matches a flow goal's conditions and hasn't
- * been moved there or waved off ("Not yet"). Nothing moves until confirmed.
+ * "Converted?" — shown at the top of the panel, like the name-changed notice,
+ * only while this contact matches a flow's "also converted when…" rule and
+ * isn't marked converted or waved off ("Not yet"). Nothing changes until
+ * confirmed.
  */
 function trackerGoalBannerHtml(conv: Conversation, store: Store): string {
   const ctx = { now: Date.now(), tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs, history: store.history, savedSearches: store.savedSearches };
-  const due = goalsToConfirm(readTrackers(store), [conv], ctx);
+  const due = conversionsToConfirm(readTrackers(store), [conv], ctx);
   if (!due.length) return '';
   return due.map((g) => {
-    const key = escapeHtml(`${g.tracker.id}|${g.goal.id}`);
+    const tid = escapeHtml(g.tracker.id);
     return `
     <div class="fb-crm-goal-alert" role="status">
-      <div class="fb-crm-goal-alert-text">🏁 <b>Goal reached?</b> ${escapeHtml(conv.participantName || 'They')} match${conv.participantName ? 'es' : ''} “${escapeHtml(g.goal.title)}” in ${escapeHtml(g.tracker.name)}.</div>
+      <div class="fb-crm-goal-alert-text">🏁 <b>Converted?</b> ${escapeHtml(conv.participantName || 'They')} match${conv.participantName ? 'es' : ''} what counts as converted in ${escapeHtml(g.tracker.name)}.</div>
       <div class="fb-crm-goal-alert-actions">
-        <button type="button" class="fb-crm-goal-alert-yes" data-goal-confirm="${key}" title="Move them to this goal — counts as converted">Confirm</button>
-        <button type="button" data-goal-notyet="${key}" title="Don’t ask again about this goal for this contact">Not yet</button>
+        <button type="button" class="fb-crm-goal-alert-yes" data-goal-confirm="${tid}" title="Count them as converted in this flow">Confirm</button>
+        <button type="button" data-goal-notyet="${tid}" title="Don’t ask again about this contact in this flow">Not yet</button>
       </div>
     </div>`;
   }).join('');
 }
 
-function trackerFootHtml(tracker: Tracker, nodeId: string): string {
+function trackerFootHtml(tracker: Tracker, track: ContactTrack): string {
+  const nodeId = track.node;
   const tid = escapeHtml(tracker.id);
   const armed = trackerRemoveArmed === tracker.id;
+  // By hand: mark converted, or undo a conversion marked by hand (one recorded
+  // from a converting answer or send stays — undo that by logging differently).
+  const converted = trackStatus(tracker, track) === 'converted';
+  const convertBtn = !converted
+    ? `<button type="button" class="fb-crm-funnel__link" data-tracker-convert="${tid}" title="Count them as converted in this flow">🏁 Mark converted</button>`
+    : track.converted && convertedAt(tracker, { ...track, converted: undefined }) === undefined
+      ? `<button type="button" class="fb-crm-funnel__link" data-tracker-unconvert="${tid}" title="Undo: not converted after all">Undo converted</button>`
+      : '';
   return `
     <div class="fb-crm-tracker__row fb-crm-tracker__foot">
       <select class="fb-crm-tracker__select" data-tracker-move="${tid}" aria-label="Move to a step">
         <option value="">Move to a step…</option>
         ${layoutOrder(tracker).filter((n) => n.id !== nodeId).map((n) => `<option value="${escapeHtml(n.id)}">${escapeHtml(n.title)}</option>`).join('')}
       </select>
+      ${convertBtn}
       ${armed
         ? `<button type="button" class="fb-crm-funnel__confirm-btn" data-tracker-remove-confirm="${tid}">Remove</button><button type="button" class="fb-crm-funnel__link" data-tracker-remove-cancel="1">Keep</button>`
         : `<button type="button" class="fb-crm-funnel__link" data-tracker-remove="${tid}" title="Take them out of this flow">Remove</button>`}
@@ -1779,7 +1791,6 @@ function trackerChooserHtml(tracker: Tracker, node: TrackerNode, ui: TrackerUi, 
     `<option value="">No next step yet</option>`,
     ...steps.map((n) => `<option value="${escapeHtml(n.id)}"${ui.to === n.id ? ' selected' : ''}>${escapeHtml(n.title)}</option>`),
     `<option value="new:message"${ui.to === 'new:message' ? ' selected' : ''}>＋ A new message step…</option>`,
-    `<option value="new:goal"${ui.to === 'new:goal' ? ' selected' : ''}>＋ A new goal…</option>`,
     `<option value="new:exit"${ui.to === 'new:exit' ? ' selected' : ''}>＋ A new exit…</option>`,
   ].join('');
   const label = ui.label.trim();
@@ -1792,6 +1803,7 @@ function trackerChooserHtml(tracker: Tracker, node: TrackerNode, ui: TrackerUi, 
       <input class="fb-crm-tracker__input" id="fb-crm-tracker-label" value="${escapeHtml(ui.label)}" placeholder="${escapeHtml(placeholder)}" aria-label="What they said" />
       <div class="fb-crm-tracker__row"><span class="fb-crm-tracker__label">then →</span><select class="fb-crm-tracker__select" id="fb-crm-tracker-to" aria-label="What you send next">${toOpts}</select></div>
       ${ui.to.startsWith('new:') ? `<input class="fb-crm-tracker__input" id="fb-crm-tracker-newtitle" value="${escapeHtml(ui.newTitle)}" placeholder="Name of the new step" aria-label="New step name" />` : ''}
+      <label class="fb-crm-tracker__hint"><input type="checkbox" id="fb-crm-tracker-converts"${ui.converts ? ' checked' : ''} /> 🏁 Counts as converted</label>
       ${ui.confirming && label ? `
         <div class="fb-crm-tracker__confirm">${escapeHtml(sentence)}</div>
         <div class="fb-crm-tracker__row">
@@ -1806,11 +1818,11 @@ function trackerChooserHtml(tracker: Tracker, node: TrackerNode, ui: TrackerUi, 
 }
 
 function trackerSentence(tracker: Tracker, node: TrackerNode, ui: TrackerUi): string {
-  const draft = { from: node.id, outcome: ui.outcome, label: ui.label.trim(), to: ui.to.startsWith('new:') ? undefined : ui.to || undefined };
+  const draft = { from: node.id, outcome: ui.outcome, label: ui.label.trim(), to: ui.to.startsWith('new:') ? undefined : ui.to || undefined, converts: ui.converts };
   const base = describeNewResponse(tracker, draft);
   if (!ui.to.startsWith('new:')) return base;
   const kind = ui.to.slice(4);
-  const title = ui.newTitle.trim() || (kind === 'goal' ? 'Converted' : kind === 'exit' ? 'Closed' : 'Next message');
+  const title = ui.newTitle.trim() || (kind === 'exit' ? 'Closed' : 'Next message');
   return base.replace(/, with no next step yet\?$/, `, leading to a new ${kind === 'message' ? 'message step' : kind} “${title}”?`);
 }
 
@@ -1823,6 +1835,8 @@ function syncTrackerDraft(): void {
   if (label) trackerUi.label = label.value;
   if (title) trackerUi.newTitle = title.value;
   if (to) trackerUi.to = to.value;
+  const converts = panelEl.querySelector<HTMLInputElement>('#fb-crm-tracker-converts');
+  if (converts) trackerUi.converts = converts.checked;
   const active = document.activeElement as HTMLElement | null;
   trackerFocusId = active && (active === label || active === title) ? active.id : null;
 }
@@ -1841,20 +1855,21 @@ function wirePanelTracker(conv: Conversation, store: Store): void {
     await renderPanel();
   });
 
-  // The "Goal reached?" banner (trackerGoalBannerHtml), above everything.
-  const goalOf = (key: string | undefined) => {
-    const [trackerId, goalId] = (key || '').split('|');
+  // The "Converted?" banner (trackerGoalBannerHtml), above everything, and
+  // "Mark converted" / "Undo converted" in each flow card's foot.
+  const convertIn = (trackerId: string | undefined, notice: string) => {
     const tracker = flowById(trackerId);
-    const goal = tracker ? nodeById(tracker, goalId) : undefined;
-    return tracker && goal ? { tracker, goal } : null;
+    if (tracker) void write([{ op: 'trackerConvert', conversationId: conv.id, trackerId: tracker.id }], notice.replace('{flow}', tracker.name));
   };
-  panelEl.querySelectorAll<HTMLElement>('[data-goal-confirm]').forEach((btn) => btn.addEventListener('click', () => {
-    const g = goalOf(btn.dataset.goalConfirm);
-    if (g) void write([{ op: 'trackerMove', conversationId: conv.id, trackerId: g.tracker.id, nodeId: g.goal.id }], `Confirmed — now at “${g.goal.title}” (converted).`);
+  panelEl.querySelectorAll<HTMLElement>('[data-goal-confirm]').forEach((btn) => btn.addEventListener('click', () => convertIn(btn.dataset.goalConfirm, '🏁 Confirmed — converted in “{flow}”.')));
+  panelEl.querySelectorAll<HTMLElement>('[data-tracker-convert]').forEach((btn) => btn.addEventListener('click', () => convertIn(btn.dataset.trackerConvert, '🏁 Marked converted in “{flow}”.')));
+  panelEl.querySelectorAll<HTMLElement>('[data-tracker-unconvert]').forEach((btn) => btn.addEventListener('click', () => {
+    const tracker = flowById(btn.dataset.trackerUnconvert);
+    if (tracker) void write([{ op: 'trackerUnconvert', conversationId: conv.id, trackerId: tracker.id }], `No longer counted as converted in “${tracker.name}”.`);
   }));
   panelEl.querySelectorAll<HTMLElement>('[data-goal-notyet]').forEach((btn) => btn.addEventListener('click', () => {
-    const g = goalOf(btn.dataset.goalNotyet);
-    if (g) void write([{ op: 'trackerNotYet', conversationId: conv.id, trackerId: g.tracker.id, goalId: g.goal.id }], `Won’t ask about “${g.goal.title}” for them again.`);
+    const tracker = flowById(btn.dataset.goalNotyet);
+    if (tracker) void write([{ op: 'trackerNotYet', conversationId: conv.id, trackerId: tracker.id }], `Won’t ask whether they converted in “${tracker.name}” again.`);
   }));
 
   const root = panelEl.querySelector<HTMLElement>('.fb-crm-tracker');
@@ -1931,7 +1946,7 @@ function wirePanelTracker(conv: Conversation, store: Store): void {
     trackerNotice = null;
     trackerUi = trackerUi && trackerUi.trackerId === trackerId && trackerUi.outcome === outcome
       ? null
-      : { trackerId, outcome, adding: false, confirming: false, label: '', to: '', newTitle: '' };
+      : { trackerId, outcome, adding: false, confirming: false, label: '', to: '', newTitle: '', converts: false };
     redraw();
   }));
 
@@ -1944,7 +1959,7 @@ function wirePanelTracker(conv: Conversation, store: Store): void {
     void write([
       ...extra,
       { op: 'trackerRespond', conversationId: conv.id, trackerId: tracker.id, nodeId: track.node, responseId: r.id, outcome: r.outcome },
-    ], `Logged ${OUTCOME_SYMBOL[r.outcome]} “${r.label}”${to ? ` — now at “${to.title}”` : ''}.`);
+    ], `Logged ${OUTCOME_SYMBOL[r.outcome]} “${r.label}”${r.converts ? ' — 🏁 converted' : ''}${to ? ` — now at “${to.title}”` : ''}.`);
   };
 
   root.querySelectorAll<HTMLElement>('[data-tracker-respond]').forEach((btn) => btn.addEventListener('click', () => {
@@ -1968,6 +1983,7 @@ function wirePanelTracker(conv: Conversation, store: Store): void {
   }
   trackerFocusId = null;
   root.querySelector<HTMLSelectElement>('#fb-crm-tracker-to')?.addEventListener('change', () => { syncTrackerDraft(); if (trackerUi) trackerUi.confirming = false; redraw(); });
+  root.querySelector<HTMLInputElement>('#fb-crm-tracker-converts')?.addEventListener('change', () => { syncTrackerDraft(); if (trackerUi) trackerUi.confirming = false; redraw(); });
   root.querySelector<HTMLInputElement>('#fb-crm-tracker-newtitle')?.addEventListener('input', (e) => { if (trackerUi) { trackerUi.newTitle = (e.target as HTMLInputElement).value; trackerUi.confirming = false; } });
   root.querySelector('[data-tracker-add-review]')?.addEventListener('click', review);
   root.querySelector('[data-tracker-add-change]')?.addEventListener('click', () => { if (trackerUi) { trackerUi.confirming = false; redraw(); } });
@@ -1978,8 +1994,10 @@ function wirePanelTracker(conv: Conversation, store: Store): void {
     const track = ui ? conv.trackers?.[ui.trackerId] : undefined;
     if (!ui || !track || !ui.label.trim()) return;
     trackerUi = null;
-    void write([{ op: 'trackerRespond', conversationId: conv.id, trackerId: ui.trackerId, nodeId: track.node, outcome: ui.outcome, label: ui.label.trim() }],
-      `Logged ${OUTCOME_SYMBOL[ui.outcome]} “${ui.label.trim()}” (not added to the flow).`);
+    void write([
+      { op: 'trackerRespond', conversationId: conv.id, trackerId: ui.trackerId, nodeId: track.node, outcome: ui.outcome, label: ui.label.trim() },
+      ...(ui.converts ? [{ op: 'trackerConvert' as const, conversationId: conv.id, trackerId: ui.trackerId }] : []),
+    ], `Logged ${OUTCOME_SYMBOL[ui.outcome]} “${ui.label.trim()}”${ui.converts ? ' — 🏁 converted' : ''} (not added to the flow).`);
   });
 
   root.querySelector('[data-tracker-add-confirm]')?.addEventListener('click', () => {
@@ -1993,11 +2011,12 @@ function wirePanelTracker(conv: Conversation, store: Store): void {
       // A new message step has no template until its text is written on the
       // dashboard — an empty one made here was usually never used.
       const kind = ui.to.slice(4) as TrackerNode['kind'];
-      node = { id: newNodeId(now), kind, title: ui.newTitle.trim() || (kind === 'goal' ? 'Converted' : kind === 'exit' ? 'Closed' : 'Next message') };
+      node = { id: newNodeId(now), kind, title: ui.newTitle.trim() || (kind === 'exit' ? 'Closed' : 'Next message') };
     }
     const response: TrackerResponse = {
       id: newResponseId(now), from: track.node, outcome: ui.outcome, label: ui.label.trim(),
       ...(node ? { to: node.id } : ui.to && nodeById(tracker, ui.to) ? { to: ui.to } : {}),
+      ...(ui.converts ? { converts: true } : {}),
     };
     respondWith({ ...tracker, nodes: node ? [...tracker.nodes, node] : tracker.nodes }, response, [
       { op: 'trackerAddResponse', trackerId: tracker.id, response, ...(node ? { node } : {}) },

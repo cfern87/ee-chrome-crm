@@ -157,3 +157,35 @@ height is estimated from the text so the arrows still line up. The
 inspector, which a click on the card opens anyway. The page is now full width
 (it sat in the dashboard's centred 1100 px column, leaving an empty band on
 the left).
+
+## v1.5.217 (2026-12-10) — goal cards replaced by conversion marks
+
+The user noticed goal cards "aren't connected to anything in the sequence".
+Correct: a goal only counted when someone *arrived* on its card, through a
+response arrow or by hand, so "+ Goal" made a card that sat unconnected, and
+the conditions added in v1.5.216 were a second route that ignored the
+sequence entirely. In a real conversation a conversion is something that
+*happens* — an answer ("yes, book it") or something you send ("here's your
+booking link") — not a place.
+
+Conversion is still the point of the tracker (*marketer*: every "converted
+after", objection "still converted" and per-version ✓ depends on it), so the
+concept stays and the card goes:
+
+| Converted when… | Where it's set | Recorded |
+|---|---|---|
+| they give a response marked **🏁 Counts as converted** | response in the step inspector; also when adding an answer from the panel / contact card | on `trackerRespond` |
+| you send a message marked **🏁 Sending this means they converted** | message step inspector | on `trackerSent` (panel send, Mark sent, actions) |
+| they match the flow's **Also converted when…** conditions | Conversion panel (canvas, nothing selected) | only after **Confirm** (Messenger banner or Conversion panel) |
+| you say so | **🏁 Mark converted** in the panel / contact card (Undo for hand marks) | `trackerConvert` / `trackerUnconvert` |
+
+* `ContactTrack.converted` stores the time; `convertedAt` also reads the log,
+  so marking a response as converting later counts everyone who already gave
+  it (*marketer*: definitions can change without losing history).
+* Converted contacts stay at their step — the canvas keeps showing where they
+  were when it happened (*ManyChat exec*: the builder is the report).
+* Migration (`normalizeTracker`): goal cards are removed; responses that led
+  to one become converting responses; their conditions become the flow rule
+  (any of them); their ids go to `Tracker.legacyGoals` so people who reached
+  one under v1 still count, shown on the People board as "Converted
+  (finished)". Exit cards stay — "not a fit" really is an end point.

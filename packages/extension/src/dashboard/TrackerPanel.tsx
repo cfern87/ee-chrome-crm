@@ -16,10 +16,10 @@ import type { Mutation } from '../mutations';
 import {
   readTrackers, newTracker, salesStarter, newNodeId, newResponseId, newStepTemplate, flowStats, layoutOrder,
   autoPositions, responsesFrom, nodeById, stepTemplate, contactsIn, trackStatus, lastResponse, lastSentHere,
-  responseShare, deleteNode, versionIndexLabel, percent, goalsToConfirm, CARD_W,
+  responseShare, deleteNode, versionIndexLabel, percent, conversionsToConfirm, convertedAt, CARD_W,
   OUTCOMES, OUTCOME_LABEL, OUTCOME_SYMBOL, STATUS_LABEL,
   type Tracker, type TrackerNode, type TrackerResponse, type Outcome, type FlowStats, type StepStat, type TrackStatus, type NodeKind,
-  type GoalToConfirm,
+  type ConversionToConfirm,
 } from '../tracker';
 import { describeQuery, emptyQuery, isQueryEmpty, filterByQuery, type QueryContext, type QueryGroup } from '../search';
 import { QueryEditor } from './SearchBuilder';
@@ -48,8 +48,10 @@ export const STATUS_COLOR: Record<TrackStatus, { fg: string; bg: string }> = {
   unknown: { fg: color.warning.base, bg: color.warning.subtle },
 };
 
-const KIND_LABEL: Record<NodeKind, string> = { message: 'Message', goal: 'Goal', exit: 'Exit' };
-const KIND_SYMBOL: Record<NodeKind, string> = { message: '💬', goal: '🏁', exit: '⏹' };
+const KIND_LABEL: Record<NodeKind, string> = { message: 'Message', exit: 'Exit' };
+const KIND_SYMBOL: Record<NodeKind, string> = { message: '💬', exit: '⏹' };
+/** The conversion mark: on converting responses, converting messages and the converted count. */
+const CONVERTS = '🏁';
 
 export function Pill({ fg, bg, children, title }: { fg: string; bg: string; children: React.ReactNode; title?: string }) {
   return (
@@ -75,7 +77,7 @@ export function TrackerPanel({ store, mutate, onOpenContact }: {
   const tracker = trackers.find((t) => t.id === selectedFlowId) || trackers[0];
   const [view, setView] = useSyncedPref<View>('tracker.view', 'flow', { follow: false });
   const [peopleAt, setPeopleAt] = useState<string | null>(null);
-  /** A step to select on the canvas (from "N goals to confirm"). */
+  /** Bumped to open the Conversion panel (from "N to confirm"). */
   const [focusNode, setFocusNode] = useState<string | null>(null);
   const convs = useMemo(() => Object.values(store.conversations), [store.conversations]);
   const stats = useMemo(() => (tracker ? flowStats(tracker, convs) : null), [tracker, convs]);
@@ -83,7 +85,7 @@ export function TrackerPanel({ store, mutate, onOpenContact }: {
     now: Date.now(), tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs,
     history: store.history, savedSearches: store.savedSearches,
   }), [store.tags, store.tagGroups, store.fieldDefs, store.history, store.savedSearches]);
-  const toConfirm = useMemo(() => (tracker ? goalsToConfirm([tracker], convs, ctx) : []), [tracker, convs, ctx]);
+  const toConfirm = useMemo(() => (tracker ? conversionsToConfirm([tracker], convs, ctx) : []), [tracker, convs, ctx]);
 
   const save = (t: Tracker, templates?: MessageTemplate[]) => mutate([{ op: 'trackerSave', tracker: t, ...(templates?.length ? { templates } : {}) }]);
 
@@ -134,7 +136,7 @@ export function TrackerPanel({ store, mutate, onOpenContact }: {
         trackers={trackers}
         stats={stats!}
         toConfirm={toConfirm.length}
-        onShowConfirm={() => { setView('flow'); setFocusNode(toConfirm[0]?.goal.id || null); }}
+        onShowConfirm={() => { setView('flow'); setFocusNode(`conversion:${Date.now()}`); }}
         view={view}
         onView={setView}
         onSelect={(id) => { setSelectedFlowId(id); setPeopleAt(null); }}
@@ -224,8 +226,8 @@ function FlowToolbar({ tracker, trackers, stats, toConfirm, onShowConfirm, view,
 
       <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: space.md }}>
         {toConfirm > 0 && (
-          <Button size="sm" variant="secondary" onClick={onShowConfirm} title="People who match a goal's conditions — confirm they reached it">
-            🏁 {toConfirm} goal{toConfirm === 1 ? '' : 's'} to confirm
+          <Button size="sm" variant="secondary" onClick={onShowConfirm} title="People who match “also converted when…” — confirm they converted">
+            🏁 {toConfirm} to confirm
           </Button>
         )}
         <Text size="small" tone="muted">
@@ -248,7 +250,6 @@ function FlowToolbar({ tracker, trackers, stats, toConfirm, onShowConfirm, view,
 const HEADER_H = 34;
 const STATS_H = 24;
 const ROW_H = 26;
-const COND_H = 40;
 const PAD = 40;
 
 /** Message preview: the WHOLE message, wrapped. Line metrics of its 12px text. */
@@ -286,11 +287,9 @@ function previewHeight(body: string): number {
 /**
  * A card's height, fixed by its contents so the arrows can be anchored to the
  * response rows without measuring the DOM: header, the full message, stats,
- * one row per response. Goal cards add a line for their conditions; exit
- * cards are just a header and stats.
+ * one row per response. Exit cards are just a header and stats.
  */
 function cardHeight(tracker: Tracker, n: TrackerNode, body: (n: TrackerNode) => string): number {
-  if (n.kind === 'goal') return HEADER_H + STATS_H + (n.conditions ? COND_H : 0);
   if (n.kind !== 'message') return HEADER_H + STATS_H;
   return HEADER_H + previewHeight(body(n)) + STATS_H + responsesFrom(tracker, n.id).length * ROW_H;
 }
@@ -300,7 +299,7 @@ function FlowBuilder({ store, tracker, stats, ctx, toConfirm, focusNode, onOpenC
   tracker: Tracker;
   stats: FlowStats;
   ctx: QueryContext;
-  toConfirm: GoalToConfirm[];
+  toConfirm: ConversionToConfirm[];
   focusNode: string | null;
   onOpenContact: (id: string) => void;
   save: (t: Tracker, templates?: MessageTemplate[]) => Promise<unknown>;
@@ -311,7 +310,8 @@ function FlowBuilder({ store, tracker, stats, ctx, toConfirm, focusNode, onOpenC
   const [drag, setDrag] = useState<{ id: string; dx: number; dy: number; x: number; y: number } | null>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const templates = readTemplates(store);
-  useEffect(() => { if (focusNode) setSelected(focusNode); }, [focusNode]);
+  // "N to confirm" opens the Conversion panel: nothing selected.
+  useEffect(() => { if (focusNode) setSelected(null); }, [focusNode]);
 
   /** What a message card previews: its template's current text. */
   const bodyOf = (n: TrackerNode) => stepTemplate(store, n)?.body || '';
@@ -328,7 +328,7 @@ function FlowBuilder({ store, tracker, stats, ctx, toConfirm, focusNode, onOpenC
 
   const addStep = (kind: NodeKind) => {
     const now = Date.now();
-    const title = kind === 'goal' ? 'Converted' : kind === 'exit' ? 'Closed' : 'New message';
+    const title = kind === 'exit' ? 'Closed' : 'New message';
     // A message step starts with no template: one is made when its text is
     // first saved, or it's linked to one that exists (MessageEditor).
     const node: TrackerNode = { id: newNodeId(now), kind, title };
@@ -379,8 +379,10 @@ function FlowBuilder({ store, tracker, stats, ctx, toConfirm, focusNode, onOpenC
       <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0 }}>
         <div style={{ display: 'flex', gap: space.xs, alignItems: 'center', padding: `${space.xs}px ${space.lg}px`, borderBottom: `1px solid ${color.border.subtle}`, background: color.surface.page }}>
           <Button size="sm" onClick={() => addStep('message')}>+ Message</Button>
-          <Button size="sm" onClick={() => addStep('goal')} title="A conversion — reaching it counts as converted">+ Goal</Button>
           <Button size="sm" onClick={() => addStep('exit')} title="Where a conversation ends without converting">+ Exit</Button>
+          <Button size="sm" variant={sel ? 'ghost' : 'secondary'} onClick={() => setSelected(null)} title="What counts as converted in this flow">
+            {CONVERTS} Conversion{toConfirm.length ? ` · ${toConfirm.length} to confirm` : ''}
+          </Button>
           {manual && (
             <Button size="sm" variant="ghost" onClick={() => void save({ ...tracker, nodes: tracker.nodes.map(({ x: _x, y: _y, ...n }) => n) })}>
               Tidy layout
@@ -437,8 +439,6 @@ function FlowBuilder({ store, tracker, stats, ctx, toConfirm, focusNode, onOpenC
                   tpl={stepTemplate(store, n)}
                   stat={stats.steps.get(n.id)}
                   height={heightOf(n)}
-                  confirm={toConfirm.filter((g) => g.goal.id === n.id).length}
-                  ctx={ctx}
                   selected={selected === n.id}
                   dragging={drag?.id === n.id}
                   style={{ left: p.x, top: p.y }}
@@ -459,37 +459,34 @@ function FlowBuilder({ store, tracker, stats, ctx, toConfirm, focusNode, onOpenC
             tracker={tracker}
             node={sel}
             stat={stats.steps.get(sel.id)}
-            ctx={ctx}
-            toConfirm={toConfirm.filter((g) => g.goal.id === sel.id)}
-            onOpenContact={onOpenContact}
             save={save}
             mutate={mutate}
             onSelect={setSelected}
           />
         ) : (
-          <div style={{ padding: space.lg }}>
-            <Text as="div" size="strong" weight="bold">How this works</Text>
-            <Stack gap="sm" style={{ marginTop: space.md }}>
-              <Text size="small" tone="secondary" leading="relaxed">Each <strong>message card</strong> is one statement you send. Its rows are the answers people give — <span style={{ color: OUTCOME_COLOR.yes.fg }}>✓ positive</span>, <span style={{ color: OUTCOME_COLOR.no.fg }}>✗ negative</span> or <span style={{ color: OUTCOME_COLOR.exception.fg }}>⚠ an exception</span> such as an objection — each wired to what you say next.</Text>
-              <Text size="small" tone="secondary" leading="relaxed"><strong>Goal</strong> cards are conversions; <strong>exit</strong> cards end a conversation. “Converted after” on a card is how many people who reached it went on to a goal.</Text>
-              <Text size="small" tone="secondary" leading="relaxed">Put people in a flow from their contact page, the Messenger panel, or an action’s <em>Place in conversation flow</em> step. Log their answers in the panel, right under the funnels.</Text>
-            </Stack>
-          </div>
+          <ConversionPanel
+            store={store}
+            tracker={tracker}
+            stats={stats}
+            ctx={ctx}
+            toConfirm={toConfirm}
+            onOpenContact={onOpenContact}
+            onSelect={setSelected}
+            save={save}
+            mutate={mutate}
+          />
         )}
       </div>
     </div>
   );
 }
 
-function NodeCard({ tracker, node, tpl, stat, height, confirm, ctx, selected, dragging, style, onSelect, onPointerDown, onShowPeople }: {
+function NodeCard({ tracker, node, tpl, stat, height, selected, dragging, style, onSelect, onPointerDown, onShowPeople }: {
   tracker: Tracker;
   node: TrackerNode;
   tpl: MessageTemplate | undefined;
   stat: StepStat | undefined;
   height: number;
-  /** Goal cards: people matching its conditions, waiting to be confirmed. */
-  confirm: number;
-  ctx: QueryContext;
   selected: boolean;
   dragging: boolean;
   style: React.CSSProperties;
@@ -498,7 +495,7 @@ function NodeCard({ tracker, node, tpl, stat, height, confirm, ctx, selected, dr
   onShowPeople: () => void;
 }) {
   const isStart = tracker.startNodeId === node.id;
-  const accent = node.kind === 'goal' ? color.success.base : node.kind === 'exit' ? color.text.muted : color.accent.base;
+  const accent = node.kind === 'exit' ? color.text.muted : color.accent.base;
   const responses = node.kind === 'message' ? responsesFrom(tracker, node.id) : [];
   const versions = tpl ? templateVersions(tpl).length : 0;
   return (
@@ -523,7 +520,7 @@ function NodeCard({ tracker, node, tpl, stat, height, confirm, ctx, selected, dr
         <span aria-hidden="true">{KIND_SYMBOL[node.kind]}</span>
         <Text size="body" weight="semibold" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{node.title}</Text>
         {isStart && <Pill fg={color.accent.base} bg={color.accent.subtle}>Start</Pill>}
-        {confirm > 0 && <Pill fg={color.warning.base} bg={color.warning.subtle} title="Match this goal's conditions — confirm in the panel on the right">{confirm} to confirm</Pill>}
+        {node.converts && <Pill fg={color.success.base} bg={color.success.subtle} title="Sending this means they converted">{CONVERTS} Converts</Pill>}
         {versions > 1 && tpl && <Pill fg={color.text.secondary} bg={color.surface.sunken} title={`${versions} versions`}>{versionIndexLabel(tpl, currentVersionId(tpl))}</Pill>}
       </div>
       {node.kind === 'message' && (
@@ -535,14 +532,6 @@ function NodeCard({ tracker, node, tpl, stat, height, confirm, ctx, selected, dr
           }}>
             {tpl?.body || 'No message yet — write it in the panel on the right'}
           </div>
-        </div>
-      )}
-      {node.kind === 'goal' && node.conditions && (
-        <div title={describeQuery(node.conditions, ctx)} style={{
-          height: COND_H, padding: '4px 10px', boxSizing: 'border-box', fontSize: 11, lineHeight: '15px', color: color.text.secondary,
-          overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical',
-        }}>
-          ⚡ Met when: {describeQuery(node.conditions, ctx)}
         </div>
       )}
       <div style={{ height: STATS_H, display: 'flex', alignItems: 'center', gap: 8, padding: '0 10px', fontSize: 11, color: color.text.muted, borderBottom: responses.length ? `1px solid ${color.border.subtle}` : undefined }}>
@@ -558,7 +547,7 @@ function NodeCard({ tracker, node, tpl, stat, height, confirm, ctx, selected, dr
           <>
             <span title="People this message was sent to">↗ {stat?.sent || 0} sent</span>
             <span title="Of those sent, how many answered">💬 {percent(stat?.replied || 0, stat?.sent || 0)}%</span>
-            <span title="Of those who reached this step, how many went on to a goal" style={{ color: color.success.base }}>🏁 {percent(stat?.convertedAfter || 0, stat?.reached || 0)}%</span>
+            <span title="Of those who reached this step, how many went on to convert" style={{ color: color.success.base }}>🏁 {percent(stat?.convertedAfter || 0, stat?.reached || 0)}%</span>
           </>
         ) : (
           <span>{stat?.reached || 0} reached</span>
@@ -571,8 +560,9 @@ function NodeCard({ tracker, node, tpl, stat, height, confirm, ctx, selected, dr
         return (
           <div key={r.id} style={{ height: ROW_H, display: 'flex', alignItems: 'center', gap: 6, padding: '0 10px', fontSize: 12, borderBottom: `1px solid ${color.border.subtle}`, boxSizing: 'border-box' }}>
             <span aria-label={OUTCOME_LABEL[r.outcome]} style={{ color: c.fg, fontWeight: 700, width: 12 }}>{OUTCOME_SYMBOL[r.outcome]}</span>
-            <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: color.text.primary }} title={target ? `${r.label} → ${target.title}` : `${r.label} (no next step yet)`}>{r.label}</span>
-            {!target && <span title="No next step yet" style={{ color: color.warning.base }}>…</span>}
+            <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: color.text.primary }} title={`${r.label}${r.converts ? ' — counts as converted' : ''}${target ? ` → ${target.title}` : r.converts ? '' : ' (no next step yet)'}`}>{r.label}</span>
+            {r.converts && <span title="Counts as converted" aria-label="Counts as converted">{CONVERTS}</span>}
+            {!target && !r.converts && <span title="No next step yet" style={{ color: color.warning.base }}>…</span>}
             <span style={{ color: c.fg, fontWeight: 600, fontSize: 11 }} title={`${share.count} of ${stat?.replied || 0} answers`}>{share.pct}%</span>
           </div>
         );
@@ -583,14 +573,11 @@ function NodeCard({ tracker, node, tpl, stat, height, confirm, ctx, selected, dr
 
 // ---- Inspector ------------------------------------------------------------------
 
-function StepInspector({ store, tracker, node, stat, ctx, toConfirm, onOpenContact, save, mutate, onSelect }: {
+function StepInspector({ store, tracker, node, stat, save, mutate, onSelect }: {
   store: Store;
   tracker: Tracker;
   node: TrackerNode;
   stat: StepStat | undefined;
-  ctx: QueryContext;
-  toConfirm: GoalToConfirm[];
-  onOpenContact: (id: string) => void;
   save: (t: Tracker, templates?: MessageTemplate[]) => Promise<unknown>;
   mutate: Mutate;
   onSelect: (id: string | null) => void;
@@ -611,7 +598,7 @@ function StepInspector({ store, tracker, node, stat, ctx, toConfirm, onOpenConta
   /** A new step for a response to lead to, created and wired in one save. */
   const newTargetFor = (r: TrackerResponse, kind: NodeKind) => {
     const now = Date.now();
-    const title = kind === 'goal' ? 'Converted' : kind === 'exit' ? 'Closed' : (r.outcome === 'exception' ? `Answer: ${r.label}` : 'Next message');
+    const title = kind === 'exit' ? 'Closed' : (r.outcome === 'exception' ? `Answer: ${r.label}` : 'Next message');
     // No template until the new step's text is saved (see MessageEditor).
     const n: TrackerNode = { id: newNodeId(now), kind, title };
     void save({
@@ -632,9 +619,14 @@ function StepInspector({ store, tracker, node, stat, ctx, toConfirm, onOpenConta
       <DraftInput value={node.title} aria-label="Step name" onCommit={(v) => v.trim() && void putNode({ title: v.trim() })} style={{ width: '100%', marginTop: space.xs, fontWeight: 600 }} />
       <Select value={node.kind} aria-label="Step kind" onChange={(e) => void putNode({ kind: e.target.value as NodeKind })} style={{ width: '100%', marginTop: space.xs }}>
         <option value="message">💬 Message — something you send</option>
-        <option value="goal">🏁 Goal — a conversion</option>
         <option value="exit">⏹ Exit — ended without converting</option>
       </Select>
+      {node.kind === 'message' && (
+        <label style={{ display: 'flex', gap: 6, alignItems: 'flex-start', marginTop: space.xs, fontSize: 13, cursor: 'pointer' }}>
+          <input type="checkbox" checked={!!node.converts} onChange={(e) => void putNode({ converts: e.target.checked || undefined })} style={{ marginTop: 2 }} />
+          <span>{CONVERTS} <strong>Sending this means they converted</strong> <Text size="micro" tone="muted">— e.g. the booking link or the order confirmation</Text></span>
+        </label>
+      )}
 
       {node.kind === 'message' && (
         <MessageEditor
@@ -648,20 +640,6 @@ function StepInspector({ store, tracker, node, stat, ctx, toConfirm, onOpenConta
             void save({ ...tracker, nodes: tracker.nodes.map((n) => (n.id === node.id ? { ...n, templateId: t.id } : n)) }, [t]);
           }}
           onSaveTemplate={(t) => void mutate([{ op: 'templateSave', template: t }])}
-        />
-      )}
-
-      {node.kind === 'goal' && (
-        <GoalConditions
-          key={node.id}
-          store={store}
-          tracker={tracker}
-          node={node}
-          ctx={ctx}
-          toConfirm={toConfirm}
-          onOpenContact={onOpenContact}
-          onSave={(conditions) => void putNode({ conditions })}
-          mutate={mutate}
         />
       )}
 
@@ -681,6 +659,10 @@ function StepInspector({ store, tracker, node, stat, ctx, toConfirm, onOpenConta
                     <DraftInput value={r.label} aria-label="What they said" onCommit={(v) => v.trim() && void putResponse(r.id, { label: v.trim() })} style={{ flex: 1, minWidth: 0 }} />
                     <Button size="sm" variant="ghost" title="Remove this response" onClick={() => void save({ ...tracker, responses: tracker.responses.filter((x) => x.id !== r.id) })}>✕</Button>
                   </Stack>
+                  <label style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 4, fontSize: 12, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={!!r.converts} onChange={(e) => void putResponse(r.id, { converts: e.target.checked || undefined })} />
+                    {CONVERTS} Counts as converted
+                  </label>
                   <Stack direction="row" gap="xs" align="center" style={{ marginTop: 4 }}>
                     <Text size="micro" tone="muted">then →</Text>
                     <Select
@@ -696,7 +678,6 @@ function StepInspector({ store, tracker, node, stat, ctx, toConfirm, onOpenConta
                       <option value="">No next step yet</option>
                       {others.map((n) => <option key={n.id} value={n.id}>{KIND_SYMBOL[n.kind]} {n.title}</option>)}
                       <option value="new:message">＋ New message step</option>
-                      <option value="new:goal">＋ New goal</option>
                       <option value="new:exit">＋ New exit</option>
                     </Select>
                     {r.to && <Button size="sm" variant="link" onClick={() => onSelect(r.to!)}>Open</Button>}
@@ -742,60 +723,95 @@ function StepInspector({ store, tracker, node, stat, ctx, toConfirm, onOpenConta
 }
 
 /**
- * A goal's conditions — the advanced-search builder — and the people who match
- * them, each waiting for a one-click confirm. Matching never moves anyone by
- * itself: a tag added by mistake shouldn't count as a sale.
+ * What counts as converted in this flow — shown when no card is selected. The
+ * marks live on the cards that cause them (a response, a message you send);
+ * this lists them in one place, and holds the flow-wide "also converted
+ * when…" rule with the people it proposes. Matching the rule never converts
+ * anyone by itself: a stray tag shouldn't count as a sale.
  */
-function GoalConditions({ store, tracker, node, ctx, toConfirm, onOpenContact, onSave, mutate }: {
+function ConversionPanel({ store, tracker, stats, ctx, toConfirm, onOpenContact, onSelect, save, mutate }: {
   store: Store;
   tracker: Tracker;
-  node: TrackerNode;
+  stats: FlowStats;
   ctx: QueryContext;
-  toConfirm: GoalToConfirm[];
+  toConfirm: ConversionToConfirm[];
   onOpenContact: (id: string) => void;
-  onSave: (conditions: QueryGroup | undefined) => void;
+  onSelect: (id: string | null) => void;
+  save: (t: Tracker, templates?: MessageTemplate[]) => Promise<unknown>;
   mutate: Mutate;
 }) {
-  const saved = node.conditions || emptyQuery();
+  const saved = tracker.conditions || emptyQuery();
   const [draft, setDraft] = useState<QueryGroup>(saved);
-  const [editing, setEditing] = useState(!node.conditions);
+  const [editing, setEditing] = useState(false);
+  useEffect(() => { setDraft(tracker.conditions || emptyQuery()); setEditing(false); }, [tracker.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
   const inFlow = contactsIn(tracker.id, Object.values(store.conversations));
   const wouldMatch = isQueryEmpty(draft) ? 0 : filterByQuery(inFlow.map((p) => p.conv), draft, ctx).length;
-  const confirm = (g: GoalToConfirm) => void mutate([{ op: 'trackerMove', conversationId: g.conv.id, trackerId: tracker.id, nodeId: node.id }]);
-  const notYet = (g: GoalToConfirm) => void mutate([{ op: 'trackerNotYet', conversationId: g.conv.id, trackerId: tracker.id, goalId: node.id }]);
+  const convertingResponses = tracker.responses.filter((r) => r.converts);
+  const convertingSends = tracker.nodes.filter((n) => n.converts);
+  const saveRule = (q: QueryGroup | undefined) => {
+    const { conditions: _old, ...rest } = tracker;
+    void save(q ? { ...rest, conditions: q } : rest);
+  };
+  const confirm = (g: ConversionToConfirm) => void mutate([{ op: 'trackerConvert', conversationId: g.conv.id, trackerId: tracker.id }]);
+  const notYet = (g: ConversionToConfirm) => void mutate([{ op: 'trackerNotYet', conversationId: g.conv.id, trackerId: tracker.id }]);
+  const link = (label: React.ReactNode, id: string) => (
+    <button type="button" onClick={() => onSelect(id)} style={{ border: 'none', background: 'none', padding: 0, font: 'inherit', fontSize: 13, color: color.accent.base, cursor: 'pointer', textAlign: 'left' }}>{label}</button>
+  );
   return (
-    <>
-      <Section title="Reached when…" hint="Conditions, as in Contacts’ advanced search. People in this flow who match are proposed here and in the Messenger panel — you confirm each one.">
+    <div style={{ padding: space.lg }}>
+      <Text as="div" size="strong" weight="bold">{CONVERTS} Conversion</Text>
+      <Text as="div" size="small" tone="secondary" style={{ marginTop: 2 }}>
+        {stats.converted} of {stats.entered} converted ({percent(stats.converted, stats.entered)}%). Someone converts when any of these happens:
+      </Text>
+
+      <Section title="They give a converting answer" hint="Tick “Counts as converted” on a response.">
+        {convertingResponses.length === 0
+          ? <Text size="small" tone="muted">None yet — select a message card and tick a response.</Text>
+          : <Stack gap="xxs">{convertingResponses.map((r) => (
+            <div key={r.id}>{link(<>{nodeById(tracker, r.from)?.title}: <span style={{ color: OUTCOME_COLOR[r.outcome].fg }}>{OUTCOME_SYMBOL[r.outcome]} {r.label}</span></>, r.from)}</div>
+          ))}</Stack>}
+      </Section>
+
+      <Section title="You send a converting message" hint="Tick “Sending this means they converted” on a message.">
+        {convertingSends.length === 0
+          ? <Text size="small" tone="muted">None yet — e.g. the message with the booking link.</Text>
+          : <Stack gap="xxs">{convertingSends.map((n) => <div key={n.id}>{link(<>💬 {n.title}</>, n.id)}</div>)}</Stack>}
+      </Section>
+
+      <Section title="Also converted when… (you confirm)" hint="Conditions, as in Contacts’ advanced search — for conversions outside the script, like a “Booked” tag. People who match are proposed here and in the Messenger panel.">
         {editing ? (
           <Stack gap="xs">
             <div style={{ fontSize: 12 }}>
               <QueryEditor query={draft} onChange={setDraft} tags={store.tags} tagGroups={store.tagGroups} fieldDefs={store.fieldDefs} savedSearches={store.savedSearches} />
             </div>
             <Text size="micro" tone="muted">
-              {isQueryEmpty(draft) ? 'No conditions — this goal is only reached by hand.' : `${wouldMatch} of ${inFlow.length} people in this flow match right now.`}
+              {isQueryEmpty(draft) ? 'No conditions.' : `${wouldMatch} of ${inFlow.length} people in this flow match right now.`}
             </Text>
             <Stack direction="row" gap="xs">
-              <Button size="sm" variant="primary" disabled={!dirty} onClick={() => { onSave(isQueryEmpty(draft) ? undefined : draft); setEditing(isQueryEmpty(draft)); }}>Save conditions</Button>
-              {node.conditions && <Button size="sm" variant="ghost" onClick={() => { setDraft(saved); setEditing(false); }}>Cancel</Button>}
+              <Button size="sm" variant="primary" disabled={!dirty} onClick={() => { saveRule(isQueryEmpty(draft) ? undefined : draft); setEditing(false); }}>Save conditions</Button>
+              <Button size="sm" variant="ghost" onClick={() => { setDraft(saved); setEditing(false); }}>Cancel</Button>
+            </Stack>
+          </Stack>
+        ) : tracker.conditions ? (
+          <Stack gap="xs">
+            <Text size="small" tone="secondary">⚡ {describeQuery(tracker.conditions, ctx)}</Text>
+            <Stack direction="row" gap="xs">
+              <Button size="sm" onClick={() => setEditing(true)}>Edit conditions</Button>
+              <Button size="sm" variant="ghost" onClick={() => { saveRule(undefined); setDraft(emptyQuery()); }}>Remove</Button>
             </Stack>
           </Stack>
         ) : (
-          <Stack gap="xs">
-            <Text size="small" tone="secondary">⚡ {describeQuery(saved, ctx)}</Text>
-            <Stack direction="row" gap="xs">
-              <Button size="sm" onClick={() => setEditing(true)}>Edit conditions</Button>
-              <Button size="sm" variant="ghost" onClick={() => { onSave(undefined); setDraft(emptyQuery()); setEditing(true); }}>Remove</Button>
-            </Stack>
-          </Stack>
+          <Button size="sm" onClick={() => setEditing(true)}>+ Add conditions</Button>
         )}
       </Section>
-      {node.conditions && (
-        <Section title={`To confirm (${toConfirm.length})`} hint="They match the conditions but haven’t been moved here. Confirm counts them as converted; “Not yet” stops asking about them for this goal.">
+
+      {tracker.conditions && (
+        <Section title={`To confirm (${toConfirm.length})`} hint="They match the conditions. Confirm counts them as converted; “Not yet” stops asking about them.">
           {toConfirm.length === 0 ? <Text size="small" tone="muted">Nobody waiting.</Text> : (
             <Stack gap="xs">
               {toConfirm.length > 1 && (
-                <Button size="sm" variant="primary" onClick={() => void mutate(toConfirm.map((g) => ({ op: 'trackerMove' as const, conversationId: g.conv.id, trackerId: tracker.id, nodeId: node.id })))}>
+                <Button size="sm" variant="primary" onClick={() => void mutate(toConfirm.map((g) => ({ op: 'trackerConvert' as const, conversationId: g.conv.id, trackerId: tracker.id })))}>
                   Confirm all {toConfirm.length}
                 </Button>
               )}
@@ -813,7 +829,15 @@ function GoalConditions({ store, tracker, node, ctx, toConfirm, onOpenContact, o
           )}
         </Section>
       )}
-    </>
+
+      <Section title="How this works">
+        <Stack gap="sm">
+          <Text size="small" tone="secondary" leading="relaxed">Each <strong>message card</strong> is one statement you send. Its rows are the answers people give — <span style={{ color: OUTCOME_COLOR.yes.fg }}>✓ positive</span>, <span style={{ color: OUTCOME_COLOR.no.fg }}>✗ negative</span> or <span style={{ color: OUTCOME_COLOR.exception.fg }}>⚠ an exception</span> such as an objection — each wired to what you say next. <strong>Exit</strong> cards end a conversation.</Text>
+          <Text size="small" tone="secondary" leading="relaxed">“{CONVERTS} %” on a card is how many people who reached it went on to convert.</Text>
+          <Text size="small" tone="secondary" leading="relaxed">Put people in a flow from their contact page, the Messenger panel, or an action’s <em>Place in conversation flow</em> step. Log their answers in the panel, right under the funnels.</Text>
+        </Stack>
+      </Section>
+    </div>
   );
 }
 
@@ -929,7 +953,10 @@ function PeopleBoard({ tracker, convs, focus, onClearFocus, onOpenContact }: {
   const [filter, setFilter] = useState<'all' | 'yourTurn' | 'waiting'>('all');
   const people = contactsIn(tracker.id, convs);
   const steps = layoutOrder(tracker);
-  const orphaned = people.filter((p) => !nodeById(tracker, p.track.node));
+  // Not at any step: people who finished at a v1 goal card (converted), or
+  // whose step was deleted.
+  const finished = people.filter((p) => !nodeById(tracker, p.track.node) && trackStatus(tracker, p.track) === 'converted');
+  const orphaned = people.filter((p) => !nodeById(tracker, p.track.node) && trackStatus(tracker, p.track) !== 'converted');
   const columns = steps.filter((n) => !focus || n.id === focus);
   const now = Date.now();
   if (!people.length) {
@@ -952,6 +979,7 @@ function PeopleBoard({ tracker, convs, focus, onClearFocus, onOpenContact }: {
       </Stack>
       <div style={{ display: 'flex', gap: space.md, alignItems: 'flex-start', overflowX: 'auto', paddingBottom: space.md }}>
         {[...columns.map((n) => ({ key: n.id, title: `${KIND_SYMBOL[n.kind]} ${n.title}`, list: people.filter((p) => p.track.node === n.id) })),
+          ...(finished.length && !focus ? [{ key: '__done', title: `${CONVERTS} Converted (finished)`, list: finished }] : []),
           ...(orphaned.length && !focus ? [{ key: '__gone', title: '⚠ Deleted step', list: orphaned }] : [])].map((col) => {
           const list = col.list
             .filter((p) => filter === 'all' || trackStatus(tracker, p.track) === filter)

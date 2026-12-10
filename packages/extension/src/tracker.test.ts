@@ -22,7 +22,7 @@ import { EMPTY_STORE, type Conversation, type Store } from './storage';
 const conv = (id = 'c1', extra: Partial<Conversation> = {}): Conversation =>
   ({ id, participantName: 'Ada Lovelace', participantId: id, lastMessage: '', lastMessageTime: 0, tags: [], archived: false, createdAt: 1, updatedAt: 1, chatUrl: `https://www.facebook.com/messages/t/${id}/`, ...extra });
 
-/** opener → (yes) pitch → (yes) booked / (⚠ price) reframe → (yes) booked; opener → (no) lost */
+/** opener → (yes) pitch → (yes, converts) / (⚠ price) reframe → (yes, converts); opener → (no) lost */
 function flow(): Tracker {
   return {
     id: 'f1', name: 'Sales', startNodeId: 'opener', order: 0, createdAt: 1,
@@ -30,15 +30,14 @@ function flow(): Tracker {
       { id: 'opener', kind: 'message', title: 'Opener', templateId: 't-opener' },
       { id: 'pitch', kind: 'message', title: 'Pitch', templateId: 't-pitch' },
       { id: 'reframe', kind: 'message', title: 'Price reframe', templateId: 't-reframe' },
-      { id: 'booked', kind: 'goal', title: 'Booked' },
       { id: 'lost', kind: 'exit', title: 'Not now' },
     ],
     responses: [
       { id: 'r-yes', from: 'opener', outcome: 'yes', label: 'Yes', to: 'pitch' },
       { id: 'r-no', from: 'opener', outcome: 'no', label: 'No', to: 'lost' },
-      { id: 'r-book', from: 'pitch', outcome: 'yes', label: 'Book it', to: 'booked' },
+      { id: 'r-book', from: 'pitch', outcome: 'yes', label: 'Book it', converts: true },
       { id: 'r-price', from: 'pitch', outcome: 'exception', label: 'Too expensive', to: 'reframe' },
-      { id: 'r-ok', from: 'reframe', outcome: 'yes', label: 'Ok', to: 'booked' },
+      { id: 'r-ok', from: 'reframe', outcome: 'yes', label: 'Ok', converts: true },
     ],
   };
 }
@@ -71,7 +70,7 @@ describe('flow model', () => {
 
   it('lays steps out by distance from the start, unreachable ones last', () => {
     const t = { ...flow(), nodes: [...flow().nodes, { id: 'island', kind: 'message' as const, title: 'Island' }] };
-    expect(layoutColumns(t).map((c) => c.map((n) => n.id))).toEqual([['opener'], ['pitch', 'lost'], ['booked', 'reframe'], ['island']]);
+    expect(layoutColumns(t).map((c) => c.map((n) => n.id))).toEqual([['opener'], ['pitch', 'lost'], ['reframe'], ['island']]);
   });
 
   it('lists the messages one answer away, with the answers that lead there', () => {
@@ -97,7 +96,7 @@ describe('flow model', () => {
   it('describes a new response in one plain sentence', () => {
     expect(describeNewResponse(flow(), { from: 'pitch', outcome: 'exception', label: 'Need to ask my wife', to: 'reframe' }))
       .toBe('Add “Need to ask my wife” as an exception to “Pitch”, answered by “Price reframe”?');
-    expect(describeNewResponse(flow(), { from: 'opener', outcome: 'yes', label: 'Sure', to: 'booked' }))
+    expect(describeNewResponse(flow(), { from: 'opener', outcome: 'yes', label: 'Sure', converts: true }))
       .toContain('counting as converted');
     expect(describeNewResponse(flow(), { from: 'opener', outcome: 'no', label: 'Busy' })).toContain('with no next step yet');
   });
@@ -118,7 +117,7 @@ describe('a contact moving through a flow', () => {
     c = recordResponse(c, 'f1', { nodeId: 'opener', responseId: 'r-yes', outcome: 'yes', to: 'pitch' }, 300);
     expect(c.trackers!.f1).toMatchObject({ node: 'pitch', since: 300 });
     expect(trackStatus(t, c.trackers!.f1)).toBe('yourTurn');
-    c = recordResponse(c, 'f1', { nodeId: 'pitch', responseId: 'r-book', outcome: 'yes', to: 'booked' }, 400);
+    c = recordResponse(c, 'f1', { nodeId: 'pitch', responseId: 'r-book', outcome: 'yes' }, 400);
     expect(trackStatus(t, c.trackers!.f1)).toBe('converted');
   });
 
@@ -155,14 +154,14 @@ describe('a contact moving through a flow', () => {
 
 describe('flow statistics', () => {
   const t = flow();
-  // A: opener(v1) → yes → pitch → ⚠ price → reframe → yes → booked
+  // A: opener(v1) → yes → pitch → ⚠ price → reframe → yes (converts)
   let a = placeIn(conv('a'), 'f1', 'opener', 1);
   a = recordSent(a, 'f1', 'opener', 'v1', 2);
   a = recordResponse(a, 'f1', { nodeId: 'opener', responseId: 'r-yes', outcome: 'yes', to: 'pitch' }, 3);
   a = recordSent(a, 'f1', 'pitch', 'v1', 4);
   a = recordResponse(a, 'f1', { nodeId: 'pitch', responseId: 'r-price', outcome: 'exception', label: 'Too expensive', to: 'reframe' }, 5);
   a = recordSent(a, 'f1', 'reframe', 'v1', 6);
-  a = recordResponse(a, 'f1', { nodeId: 'reframe', responseId: 'r-ok', outcome: 'yes', to: 'booked' }, 7);
+  a = recordResponse(a, 'f1', { nodeId: 'reframe', responseId: 'r-ok', outcome: 'yes' }, 7);
   // B: opener(v2) → no → lost
   let b = placeIn(conv('b'), 'f1', 'opener', 1);
   b = recordSent(b, 'f1', 'opener', 'v2', 2);
@@ -180,7 +179,7 @@ describe('flow statistics', () => {
   it('counts each step once per person: sent, replied and outcome split', () => {
     expect(s.steps.get('opener')).toMatchObject({ reached: 3, sent: 3, replied: 2, yes: 1, no: 1, exception: 0, now: 1, convertedAfter: 1 });
     expect(s.steps.get('pitch')).toMatchObject({ reached: 1, sent: 1, replied: 1, exception: 1, convertedAfter: 1 });
-    expect(s.steps.get('booked')).toMatchObject({ now: 1, reached: 1 });
+    expect(s.steps.get('reframe')).toMatchObject({ now: 1, reached: 1, convertedAfter: 1 });
   });
 
   it('credits each answer to the version last sent', () => {

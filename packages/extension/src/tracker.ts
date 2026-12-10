@@ -1,8 +1,10 @@
 // Conversation tracker (beta) — see docs/CONVERSATION_TRACKER.md.
 //
 // A FLOW (Tracker) is how a sales conversation should go: message steps joined
-// by the responses that lead from one to the next, ending in goal or exit
-// steps. A contact placed in a flow carries a ContactTrack — the step they're
+// by the responses that lead from one to the next. CONVERSION is marked on
+// what causes it — a response ("Yes, book it") or a message you send ("here's
+// your booking link") — plus an optional flow-wide rule ("also converted
+// when…", confirmed by hand). Conversations can end at exit steps. A contact placed in a flow carries a ContactTrack — the step they're
 // at and a short log of what was sent and how they answered — and the flow's
 // statistics are computed from those logs across every contact.
 //
@@ -33,10 +35,15 @@ export const OUTCOME_SYMBOL: Record<Outcome, string> = { yes: '✓', no: '✗', 
 
 /**
  * message — something you send (linked to a template).
- * goal    — the conversion (call booked, bought). Reaching one is "converted".
  * exit    — the conversation ended without converting (not a fit, opted out).
+ *
+ * v1 also had 'goal' cards: destinations that meant "converted". They sat on
+ * the canvas unconnected to the sequence, so v1.5.217 replaced them with
+ * conversion marks (TrackerResponse.converts, TrackerNode.converts,
+ * Tracker.conditions). normalizeTracker migrates old goal cards; their ids are
+ * kept in Tracker.legacyGoals so contacts who reached one still count.
  */
-export type NodeKind = 'message' | 'goal' | 'exit';
+export type NodeKind = 'message' | 'exit';
 
 export interface TrackerNode {
   id: string;
@@ -44,13 +51,8 @@ export interface TrackerNode {
   title: string;
   /** Message steps: the saved template holding its text and versions. */
   templateId?: string;
-  /**
-   * Goal steps: the conditions (the same builder as Contacts' advanced search)
-   * that say a contact has reached this goal. Never applied on its own — a
-   * contact who matches is proposed for confirmation (goalsToConfirm), so a
-   * stray tag can't count as a conversion. Absent / empty = confirmed by hand only.
-   */
-  conditions?: QueryGroup;
+  /** Message steps: sending this means they converted (e.g. the booking link). */
+  converts?: boolean;
   /** Canvas position set by dragging. Absent = laid out automatically. */
   x?: number;
   y?: number;
@@ -66,6 +68,8 @@ export interface TrackerResponse {
   label: string;
   /** The step it leads to. Absent = recorded, but no next step chosen yet. */
   to?: string;
+  /** Giving this answer means they converted ("Yes, book it"). */
+  converts?: boolean;
 }
 
 export interface Tracker {
@@ -77,6 +81,15 @@ export interface Tracker {
   order: number;
   createdAt: number;
   updatedAt?: number;
+  /**
+   * "Also converted when…": conditions (Contacts' advanced-search builder) for
+   * conversions that happen outside the script — a tag, a field, a saved
+   * search. Never applied by itself: a contact who matches is proposed for
+   * confirmation (conversionsToConfirm), so a stray tag can't count as a sale.
+   */
+  conditions?: QueryGroup;
+  /** Ids of v1 goal cards this flow had (see NodeKind). Reaching one = converted. */
+  legacyGoals?: string[];
 }
 
 // ---- Per-contact state --------------------------------------------------------
@@ -105,11 +118,17 @@ export interface ContactTrack {
   started: number;
   log: TrackEvent[];
   /**
-   * Goals the user said "not yet" to when this contact matched their
-   * conditions (goal id → when). Not proposed again for that goal; they can
-   * still be confirmed by hand. Kept off the capped log so it never falls off.
+   * When they converted: a converting response or message (recorded with it),
+   * or confirmed by hand. Kept off the capped log so it never falls off; the
+   * log is also read (convertedAt), so marking a response as converting later
+   * counts everyone who already gave it.
    */
-  notYet?: Record<string, number>;
+  converted?: number;
+  /**
+   * When the user said "not yet" to the flow's "also converted when" rule for
+   * them. Not proposed again; they can still be marked converted by hand.
+   */
+  notYet?: number;
 }
 
 /** Oldest events fall off past this. */
@@ -147,7 +166,7 @@ function compareTrackers(a: Tracker, b: Tracker): number {
   return a.order - b.order || a.createdAt - b.createdAt;
 }
 
-const NODE_KINDS = new Set<NodeKind>(['message', 'goal', 'exit']);
+const NODE_KINDS = new Set<NodeKind>(['message', 'exit']);
 const OUTCOME_SET = new Set<Outcome>(OUTCOMES);
 
 export function normalizeTracker(raw: unknown): Tracker | null {
@@ -155,16 +174,30 @@ export function normalizeTracker(raw: unknown): Tracker | null {
   const o = raw as Record<string, unknown>;
   if (typeof o.id !== 'string' || !o.id) return null;
   const nodes: TrackerNode[] = [];
+  // v1 goal cards: dropped as steps, remembered as legacy goals; responses
+  // that led to one become converting responses, and any conditions they had
+  // become the flow's "also converted when" rule (any of them).
+  const legacyGoals = new Set<string>(Array.isArray(o.legacyGoals) ? o.legacyGoals.filter((x): x is string => typeof x === 'string' && !!x) : []);
+  const goalRules: QueryGroup[] = [];
   for (const n of Array.isArray(o.nodes) ? o.nodes : []) {
     if (!n || typeof n !== 'object') continue;
     const r = n as Record<string, unknown>;
     if (typeof r.id !== 'string' || !r.id || nodes.some((x) => x.id === r.id)) continue;
+    if (r.kind === 'goal') {
+      legacyGoals.add(r.id);
+      if (r.conditions && typeof r.conditions === 'object') {
+        const q = normalizeQuery(r.conditions);
+        if (!isQueryEmpty(q)) goalRules.push(q);
+      }
+      continue;
+    }
+    const kind: NodeKind = NODE_KINDS.has(r.kind as NodeKind) ? (r.kind as NodeKind) : 'message';
     nodes.push({
       id: r.id,
-      kind: NODE_KINDS.has(r.kind as NodeKind) ? (r.kind as NodeKind) : 'message',
+      kind,
       title: typeof r.title === 'string' && r.title.trim() ? r.title : 'Untitled step',
       ...(typeof r.templateId === 'string' && r.templateId ? { templateId: r.templateId } : {}),
-      ...(r.kind === 'goal' && r.conditions && typeof r.conditions === 'object' && !isQueryEmpty(normalizeQuery(r.conditions)) ? { conditions: normalizeQuery(r.conditions) } : {}),
+      ...(kind === 'message' && r.converts === true ? { converts: true } : {}),
       ...(Number.isFinite(r.x) ? { x: r.x as number } : {}),
       ...(Number.isFinite(r.y) ? { y: r.y as number } : {}),
     });
@@ -176,13 +209,24 @@ export function normalizeTracker(raw: unknown): Tracker | null {
     const r = e as Record<string, unknown>;
     if (typeof r.id !== 'string' || !r.id || typeof r.from !== 'string' || !ids.has(r.from)) continue;
     if (responses.some((x) => x.id === r.id)) continue;
+    const toGoal = typeof r.to === 'string' && legacyGoals.has(r.to);
     responses.push({
       id: r.id,
       from: r.from,
       outcome: OUTCOME_SET.has(r.outcome as Outcome) ? (r.outcome as Outcome) : 'exception',
       label: typeof r.label === 'string' && r.label.trim() ? r.label : OUTCOME_LABEL[(r.outcome as Outcome)] || 'Response',
       ...(typeof r.to === 'string' && ids.has(r.to) ? { to: r.to } : {}),
+      ...(r.converts === true || toGoal ? { converts: true } : {}),
     });
+  }
+  let conditions: QueryGroup | undefined;
+  if (o.conditions && typeof o.conditions === 'object') {
+    const q = normalizeQuery(o.conditions);
+    if (!isQueryEmpty(q)) conditions = q;
+  }
+  if (goalRules.length) {
+    const all = conditions ? [conditions, ...goalRules] : goalRules;
+    conditions = all.length === 1 ? all[0] : { type: 'group', id: `g_${o.id}_goals`, combinator: 'or', children: all };
   }
   const start = typeof o.startNodeId === 'string' && ids.has(o.startNodeId) ? o.startNodeId : nodes[0]?.id || '';
   return {
@@ -194,6 +238,8 @@ export function normalizeTracker(raw: unknown): Tracker | null {
     order: typeof o.order === 'number' ? o.order : 0,
     createdAt: typeof o.createdAt === 'number' ? o.createdAt : 0,
     ...(typeof o.updatedAt === 'number' ? { updatedAt: o.updatedAt } : {}),
+    ...(conditions ? { conditions } : {}),
+    ...(legacyGoals.size ? { legacyGoals: [...legacyGoals] } : {}),
   };
 }
 
@@ -260,7 +306,7 @@ export function newStepTemplate(trackerId: string, title: string, body: string, 
 }
 
 /**
- * The "Sales starter": opener → qualify → pitch → booked call, with a no at
+ * The "Sales starter": opener → qualify → pitch → "yes, book it" (converted), with a no at
  * each step and the two objections everyone gets. Returns the flow and the
  * templates its message steps link to (to be saved together).
  */
@@ -272,7 +318,6 @@ export function salesStarter(name: string, order: number, templateOrder: number,
   const pitch = n('message', 'Pitch');
   const price = n('message', 'Price reframe');
   const ai = n('message', 'How we are different');
-  const booked = n('goal', 'Booked call');
   const notNow = n('exit', 'Not now');
   const bodies: Record<string, string> = {
     [opener.id]: 'Hey {{firstName}}! Quick question — are you still looking for help with growing your business?',
@@ -288,23 +333,23 @@ export function salesStarter(name: string, order: number, templateOrder: number,
     node.templateId = tpl.id;
     templates.push(tpl);
   });
-  const r = (from: TrackerNode, outcome: Outcome, label: string, to?: TrackerNode): TrackerResponse =>
-    ({ id: newResponseId(now), from: from.id, outcome, label, ...(to ? { to: to.id } : {}) });
+  const r = (from: TrackerNode, outcome: Outcome, label: string, to?: TrackerNode | 'converts'): TrackerResponse =>
+    ({ id: newResponseId(now), from: from.id, outcome, label, ...(to === 'converts' ? { converts: true } : to ? { to: to.id } : {}) });
   const tracker: Tracker = {
     ...t,
-    nodes: [opener, qualify, pitch, price, ai, booked, notNow],
+    nodes: [opener, qualify, pitch, price, ai, notNow],
     responses: [
       r(opener, 'yes', 'Yes', qualify),
       r(opener, 'no', 'No', notNow),
       r(qualify, 'yes', 'Shared details', pitch),
       r(qualify, 'no', 'Not a fit', notNow),
-      r(pitch, 'yes', 'Yes, book it', booked),
+      r(pitch, 'yes', 'Yes, book it', 'converts'),
       r(pitch, 'no', 'No thanks', notNow),
       r(pitch, 'exception', 'Too expensive', price),
       r(pitch, 'exception', 'How is AI any different?', ai),
-      r(price, 'yes', 'Ok, book it', booked),
+      r(price, 'yes', 'Ok, book it', 'converts'),
       r(price, 'no', 'Still no', notNow),
-      r(ai, 'yes', 'Ok, book it', booked),
+      r(ai, 'yes', 'Ok, book it', 'converts'),
       r(ai, 'no', 'Still no', notNow),
     ],
   };
@@ -479,12 +524,13 @@ export function moveTo(conv: Conversation, trackerId: string, nodeId: string, no
  * message also means that's where they are now, so a send at another step
  * moves them there.
  */
-export function recordSent(conv: Conversation, trackerId: string, nodeId: string, versionId: string | undefined, now: number): Conversation {
+export function recordSent(conv: Conversation, trackerId: string, nodeId: string, versionId: string | undefined, now: number, converts = false): Conversation {
   const cur = trackOf(conv, trackerId);
   if (!cur) return conv;
   const moved = cur.node !== nodeId;
   return withTrack(conv, trackerId, {
     ...cur,
+    ...(converts && !cur.converted ? { converted: now } : {}),
     node: nodeId,
     since: moved ? now : cur.since,
     log: [...cur.log, { k: 'tx', at: now, n: nodeId, ...(versionId ? { v: versionId } : {}) }],
@@ -497,7 +543,7 @@ export function recordSent(conv: Conversation, trackerId: string, nodeId: string
  */
 export function recordResponse(
   conv: Conversation, trackerId: string,
-  r: { nodeId: string; responseId?: string; outcome: Outcome; label?: string; to?: string },
+  r: { nodeId: string; responseId?: string; outcome: Outcome; label?: string; to?: string; converts?: boolean },
   now: number,
 ): Conversation {
   const cur = trackOf(conv, trackerId);
@@ -511,17 +557,33 @@ export function recordResponse(
   const node = r.to || cur.node;
   return withTrack(conv, trackerId, {
     ...cur,
+    ...(r.converts && !cur.converted ? { converted: now } : {}),
     node,
     since: node !== cur.node ? now : cur.since,
     log: [...cur.log, event],
   }, now);
 }
 
-/** "Not yet": stop proposing `goalId` for this contact. */
-export function dismissGoal(conv: Conversation, trackerId: string, goalId: string, now: number): Conversation {
+/** Mark them converted by hand, or by confirming the flow's rule. */
+export function markConverted(conv: Conversation, trackerId: string, now: number): Conversation {
   const cur = trackOf(conv, trackerId);
-  if (!cur || cur.notYet?.[goalId]) return conv;
-  return withTrack(conv, trackerId, { ...cur, notYet: { ...(cur.notYet || {}), [goalId]: now } }, now);
+  if (!cur || cur.converted) return conv;
+  return withTrack(conv, trackerId, { ...cur, converted: now }, now);
+}
+
+/** Undo a conversion marked by hand (a mis-click). Converting answers or sends in the log still count. */
+export function unmarkConverted(conv: Conversation, trackerId: string, now: number): Conversation {
+  const cur = trackOf(conv, trackerId);
+  if (!cur || !cur.converted) return conv;
+  const { converted: _c, ...rest } = cur;
+  return withTrack(conv, trackerId, rest, now);
+}
+
+/** "Not yet": stop proposing the flow's "also converted when" rule for them. */
+export function dismissRule(conv: Conversation, trackerId: string, now: number): Conversation {
+  const cur = trackOf(conv, trackerId);
+  if (!cur || cur.notYet) return conv;
+  return withTrack(conv, trackerId, { ...cur, notYet: now }, now);
 }
 
 export function removeFrom(conv: Conversation, trackerId: string, now: number): Conversation {
@@ -530,8 +592,28 @@ export function removeFrom(conv: Conversation, trackerId: string, now: number): 
 }
 
 /**
+ * When they converted, if they have: the recorded time, or the first converting
+ * answer / converting send / v1 goal reached in their log — so a response
+ * marked as converting later counts everyone who already gave it.
+ */
+export function convertedAt(tracker: Tracker, track: ContactTrack): number | undefined {
+  let at = track.converted ?? Infinity;
+  const responses = new Map(tracker.responses.map((r) => [r.id, r]));
+  const sends = new Set(tracker.nodes.filter((n) => n.converts).map((n) => n.id));
+  const legacy = new Set(tracker.legacyGoals || []);
+  for (const e of track.log) {
+    if (e.at >= at) continue;
+    if (e.k === 'rx' && ((e.r && responses.get(e.r)?.converts) || (e.to && legacy.has(e.to)))) at = e.at;
+    else if (e.k === 'tx' && sends.has(e.n)) at = e.at;
+    else if ((e.k === 'in' || e.k === 'mv') && legacy.has(e.n)) at = e.at;
+  }
+  if (legacy.has(track.node)) at = Math.min(at, track.since);
+  return at === Infinity ? undefined : at;
+}
+
+/**
  * Where a contact stands:
- *   converted — at a goal step
+ *   converted — they converted (convertedAt), wherever they are in the flow
  *   lost      — at an exit step
  *   yourTurn  — at a message step whose message hasn't gone out since they got there
  *   waiting   — the message went out; waiting on their answer
@@ -540,9 +622,9 @@ export function removeFrom(conv: Conversation, trackerId: string, now: number): 
 export type TrackStatus = 'converted' | 'lost' | 'yourTurn' | 'waiting' | 'unknown';
 
 export function trackStatus(tracker: Tracker, track: ContactTrack): TrackStatus {
+  if (convertedAt(tracker, track) !== undefined) return 'converted';
   const node = nodeById(tracker, track.node);
   if (!node) return 'unknown';
-  if (node.kind === 'goal') return 'converted';
   if (node.kind === 'exit') return 'lost';
   return lastSentHere(track) ? 'waiting' : 'yourTurn';
 }
@@ -594,41 +676,32 @@ export function contactsIn(trackerId: string, convs: Conversation[]): { conv: Co
   return out;
 }
 
-// ---- Goals met by conditions ----------------------------------------------------
+// ---- "Also converted when…" ---------------------------------------------------
 
-/** Goal steps that have conditions to check. */
-export function conditionGoals(tracker: Tracker): TrackerNode[] {
-  return tracker.nodes.filter((n) => n.kind === 'goal' && n.conditions && !isQueryEmpty(n.conditions));
-}
-
-export interface GoalToConfirm {
+export interface ConversionToConfirm {
   tracker: Tracker;
-  goal: TrackerNode;
   conv: Conversation;
   track: ContactTrack;
 }
 
 /**
- * Contacts who match a goal's conditions but haven't been moved there: the
- * "did they reach it?" prompts. Left out: anyone already at a goal or an exit
- * (the conversation is settled), and anyone the user said "not yet" to for
- * that goal. Nothing here moves anyone — confirming is a trackerMove.
+ * Contacts who match a flow's "also converted when" rule but aren't marked
+ * converted: the "did they convert?" prompts. Left out: anyone converted or
+ * at an exit, and anyone the user said "not yet" to. Nothing here changes
+ * anyone — confirming is a trackerConvert.
  */
-export function goalsToConfirm(trackers: Tracker[], convs: Conversation[], ctx: QueryContext): GoalToConfirm[] {
-  const out: GoalToConfirm[] = [];
+export function conversionsToConfirm(trackers: Tracker[], convs: Conversation[], ctx: QueryContext): ConversionToConfirm[] {
+  const out: ConversionToConfirm[] = [];
   for (const tracker of trackers) {
-    const goals = conditionGoals(tracker);
-    if (!goals.length) continue;
+    if (!tracker.conditions || isQueryEmpty(tracker.conditions)) continue;
     const open = contactsIn(tracker.id, convs).filter(({ track }) => {
+      if (track.notYet) return false;
       const s = trackStatus(tracker, track);
       return s === 'yourTurn' || s === 'waiting' || s === 'unknown';
     });
     if (!open.length) continue;
-    for (const goal of goals) {
-      const candidates = open.filter(({ track }) => !track.notYet?.[goal.id]);
-      const matched = new Set(filterByQuery(candidates.map((p) => p.conv), goal.conditions, ctx).map((c) => c.id));
-      for (const p of candidates) if (matched.has(p.conv.id)) out.push({ tracker, goal, ...p });
-    }
+    const matched = new Set(filterByQuery(open.map((p) => p.conv), tracker.conditions, ctx).map((c) => c.id));
+    for (const p of open) if (matched.has(p.conv.id)) out.push({ tracker, ...p });
   }
   return out;
 }
@@ -700,7 +773,6 @@ export function flowStats(tracker: Tracker, convs: Conversation[]): FlowStats {
     return s;
   };
   for (const n of tracker.nodes) step(n.id);
-  const goals = new Set(tracker.nodes.filter((n) => n.kind === 'goal').map((n) => n.id));
   const byResponse = new Map<string, ResponseStat & { nodeId: string }>();
 
   let entered = 0, converted = 0, lost = 0, yourTurn = 0, waiting = 0;
@@ -714,13 +786,8 @@ export function flowStats(tracker: Tracker, convs: Conversation[]): FlowStats {
     else if (status === 'waiting') waiting++;
     step(track.node).now++;
 
-    // When (if ever) this contact first reached a goal.
-    let goalAt = Infinity;
-    for (const e of track.log) {
-      const n = e.k === 'rx' ? e.to : e.n;
-      if (n && goals.has(n)) { goalAt = Math.min(goalAt, e.at); }
-    }
-    if (goals.has(track.node)) goalAt = Math.min(goalAt, track.since);
+    // When (if ever) this contact converted.
+    const goalAt = convertedAt(tracker, track) ?? Infinity;
 
     // Per contact, per step: counted once each, however many times it happened.
     const reached = new Map<string, number>(); // node → first time reached
@@ -758,7 +825,7 @@ export function flowStats(tracker: Tracker, convs: Conversation[]): FlowStats {
             byResponse.set(key, rs);
           }
           rs.count++;
-          if (goalAt >= e.at && goalAt !== Infinity) rs.convertedAfter++;
+          if (goalAt !== Infinity && goalAt >= e.at) rs.convertedAfter++;
         }
       }
     }
@@ -829,15 +896,14 @@ export function deleteNode(tracker: Tracker, nodeId: string): Tracker {
 }
 
 /** One sentence describing a response, for confirmations: 'Add "Too expensive" as an exception to "Pitch", answered by "Price reframe"?' */
-export function describeNewResponse(tracker: Tracker, r: Pick<TrackerResponse, 'from' | 'outcome' | 'label' | 'to'>): string {
+export function describeNewResponse(tracker: Tracker, r: Pick<TrackerResponse, 'from' | 'outcome' | 'label' | 'to' | 'converts'>): string {
   const from = nodeById(tracker, r.from)?.title || 'this step';
   const kind = r.outcome === 'yes' ? 'a positive response' : r.outcome === 'no' ? 'a negative response' : 'an exception';
   const to = nodeById(tracker, r.to);
-  const then = !to ? ', with no next step yet'
-    : to.kind === 'goal' ? `, counting as converted (“${to.title}”)`
+  const then = !to ? (r.converts ? '' : ', with no next step yet')
     : to.kind === 'exit' ? `, closing the conversation (“${to.title}”)`
     : `, answered by “${to.title}”`;
-  return `Add “${r.label}” as ${kind} to “${from}”${then}?`;
+  return `Add “${r.label}” as ${kind} to “${from}”${r.converts ? ', counting as converted' : ''}${then}?`;
 }
 
 /**

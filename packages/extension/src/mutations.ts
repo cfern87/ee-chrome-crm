@@ -36,7 +36,7 @@ import { applyUiMutation, type UiMutation } from './uiPrefs';
 import { looksLikeName, isDamagedName } from './names';
 import { profileKey } from './csv';
 import {
-  trackerById, placeIn, recordSent, recordResponse, moveTo, removeFrom, dismissGoal, nodeById, addResponse, putTracker, sweepFlowTemplates,
+  trackerById, placeIn, recordSent, recordResponse, moveTo, removeFrom, dismissRule, markConverted, unmarkConverted, nodeById, addResponse, putTracker, sweepFlowTemplates,
   readTrackers, writeTrackers, normalizeTracker,
   type Outcome, type TrackerResponse, type TrackerNode, type Tracker,
 } from './tracker';
@@ -173,9 +173,12 @@ export type Mutation =
   | { op: 'trackerRespond'; conversationId: string; trackerId: string; nodeId: string; responseId?: string; outcome: Outcome; label?: string }
   | { op: 'trackerMove'; conversationId: string; trackerId: string; nodeId: string }
   | { op: 'trackerRemove'; conversationId: string; trackerId: string }
-  //   trackerNotYet — they matched goal `goalId`'s conditions but the user says
-  //   they haven't reached it: stop proposing that goal for them
-  | { op: 'trackerNotYet'; conversationId: string; trackerId: string; goalId: string }
+  //   trackerConvert / trackerUnconvert — mark them converted by hand (or by
+  //   confirming the flow's "also converted when" rule), or undo that
+  //   trackerNotYet — they match that rule but haven't converted: stop asking
+  | { op: 'trackerConvert'; conversationId: string; trackerId: string }
+  | { op: 'trackerUnconvert'; conversationId: string; trackerId: string }
+  | { op: 'trackerNotYet'; conversationId: string; trackerId: string }
   // …and the flow itself. trackerAddResponse is "add it to the flow" from a
   // contact: the response, plus the new step (and its message template) it
   // leads to when one was made for it, applied together so a trackerRespond
@@ -907,6 +910,8 @@ function applyOne(store: Store, m: Mutation, now: number): MutationOutcome {
     case 'trackerRespond':
     case 'trackerMove':
     case 'trackerNotYet':
+    case 'trackerConvert':
+    case 'trackerUnconvert':
     case 'trackerRemove': {
       const conv = store.conversations[m.conversationId];
       if (!conv) return { store, changed: false };
@@ -919,7 +924,9 @@ function applyOne(store: Store, m: Mutation, now: number): MutationOutcome {
         const node = nodeById(tracker!, m.nodeId) ? m.nodeId! : tracker!.startNodeId;
         if (node) updated = placeIn(conv, m.trackerId, node, now, !!m.restart);
       } else if (m.op === 'trackerSent') {
-        if (nodeById(tracker!, m.nodeId)) updated = recordSent(conv, m.trackerId, m.nodeId, m.versionId, now);
+        // A step marked "sending this means they converted" converts them here.
+        const node = nodeById(tracker!, m.nodeId);
+        if (node) updated = recordSent(conv, m.trackerId, m.nodeId, m.versionId, now, !!node.converts);
       } else if (m.op === 'trackerRespond') {
         const def = m.responseId ? tracker!.responses.find((r) => r.id === m.responseId) : undefined;
         updated = recordResponse(conv, m.trackerId, {
@@ -928,11 +935,16 @@ function applyOne(store: Store, m: Mutation, now: number): MutationOutcome {
           outcome: def?.outcome ?? m.outcome,
           label: def?.label ?? m.label,
           to: def?.to,
+          converts: !!def?.converts,
         }, now);
       } else if (m.op === 'trackerMove') {
         if (nodeById(tracker!, m.nodeId)) updated = moveTo(conv, m.trackerId, m.nodeId, now);
       } else if (m.op === 'trackerNotYet') {
-        if (nodeById(tracker!, m.goalId)) updated = dismissGoal(conv, m.trackerId, m.goalId, now);
+        updated = dismissRule(conv, m.trackerId, now);
+      } else if (m.op === 'trackerConvert') {
+        updated = markConverted(conv, m.trackerId, now);
+      } else if (m.op === 'trackerUnconvert') {
+        updated = unmarkConverted(conv, m.trackerId, now);
       } else {
         updated = removeFrom(conv, m.trackerId, now);
       }
