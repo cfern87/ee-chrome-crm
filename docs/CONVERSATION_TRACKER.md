@@ -113,3 +113,47 @@ flow's canvas shows how everyone is doing at every step.
 4. No per-step wait timers / reminders yet ("no reply in 3 days → follow-up").
    The People board shows the wait; follow-up automation is the next step.
 5. Reporting window: all-time only (no date range filter yet).
+
+## v1.5 changes (2026-12-10) — same four roles
+
+**Goals reached by conditions.** A goal step can carry conditions — the same
+builder as Contacts' advanced search (tags, fields, dates, "in saved search").
+Matching never moves anyone by itself (*marketer*: a conversion must be
+defined, and a stray tag must not inflate it). People in the flow who match and
+haven't been moved there are proposed for a one-click **Confirm** / **Not yet**:
+
+* in the Messenger panel, as a banner at the top that only exists while there
+  is something to confirm — the same pattern as the "name changed" notice, so
+  no new space (*UX designer*; *salesperson*: confirm where you're already
+  working);
+* on the flow canvas — the goal card says "N to confirm", the toolbar has
+  "🏁 N goals to confirm", and the goal's inspector lists them with
+  Confirm / Not yet / Confirm all (*ManyChat exec*: the builder is the report).
+
+"Not yet" is remembered per contact and goal (`ContactTrack.notYet`), off the
+capped event log so it can't fall off. Settled contacts (at a goal or exit) are
+never proposed. Code: `goalsToConfirm` in `src/tracker.ts`.
+
+**Templates are made lazily.** v1 created an empty template for every new
+message step (new flow, "+ Message", "＋ New message step", "add it to the
+flow" in the panel and contact card). Linking the step to an existing template
+or never writing its text left that empty template in the library for good —
+the library filled with "Flow · New message" entries nobody used.
+
+* Root cause: the step and its template were created together, before the
+  user had chosen between writing new text and reusing a template.
+* Fix: a message step is created with **no template**. One is made only when
+  its text is first saved ("Save as this step's message", disabled while
+  empty), or the step is linked to an existing template — no new one at all.
+* Clean-up: `sweepFlowTemplates` runs with every flow save and flow delete and
+  removes templates that are flow-made, empty in every version, linked from no
+  step and referenced nowhere else in settings. Templates with text, and the
+  user's own templates, are never removed. The empties v1 left behind go on the
+  next edit of any flow.
+
+**Cards show the whole message** (no 2-line clamp, in the panel too); card
+height is estimated from the text so the arrows still line up. The
+"+ Add a response" link on cards is gone — responses are added in the
+inspector, which a click on the card opens anyway. The page is now full width
+(it sat in the dashboard's centred 1100 px column, leaving an empty band on
+the left).

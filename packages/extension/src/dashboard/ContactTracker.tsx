@@ -8,7 +8,7 @@ import type { Store, Conversation } from '../storage';
 import type { Mutation } from '../mutations';
 import {
   readTrackers, layoutOrder, responsesFrom, downstreamMessages, nodeById, stepTemplate, trackStatus, lastSentHere,
-  newResponseId, newNodeId, newStepTemplate, describeNewResponse,
+  newResponseId, newNodeId, describeNewResponse,
   OUTCOMES, OUTCOME_LABEL, OUTCOME_SYMBOL,
   type Tracker, type ContactTrack, type Outcome, type TrackerNode, type TrackerResponse, type TrackEvent,
 } from '../tracker';
@@ -210,18 +210,14 @@ function ResponseChooser({ conv, store, tracker, node, outcome, onPick, mutate, 
   const add = () => {
     const now = Date.now();
     let newNode: TrackerNode | undefined;
-    let template: MessageTemplate | undefined;
     if (to.startsWith('new:')) {
+      // No template for a new message step until its text is written (tracker.ts).
       const kind = to.slice(4) as TrackerNode['kind'];
       newNode = { id: newNodeId(now), kind, title: newTitle.trim() || (kind === 'goal' ? 'Converted' : kind === 'exit' ? 'Closed' : 'Next message') };
-      if (kind === 'message') {
-        template = newStepTemplate(tracker.id, `${tracker.name} · ${newNode.title}`, '', readTemplates(store).length, now);
-        newNode.templateId = template.id;
-      }
     }
     const response: TrackerResponse = { id: newResponseId(now), from: node.id, outcome, label: label.trim(), ...(newNode ? { to: newNode.id } : draft.to ? { to: draft.to } : {}) };
     void mutate([
-      { op: 'trackerAddResponse', trackerId: tracker.id, response, ...(newNode ? { node: newNode } : {}), ...(template ? { template } : {}) },
+      { op: 'trackerAddResponse', trackerId: tracker.id, response, ...(newNode ? { node: newNode } : {}) },
       { op: 'trackerRespond', conversationId: conv.id, trackerId: tracker.id, nodeId: node.id, responseId: response.id, outcome },
     ]);
     onDone();

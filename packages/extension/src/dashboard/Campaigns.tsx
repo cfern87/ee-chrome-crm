@@ -18,7 +18,7 @@ import {
   QueueState, QueueMode, activeCampaigns, queueDepth,
   pendingRecipientIndex, runnableCampaigns, estimateCompletion, createCampaign,
   campaignMatchesQuery, matchingRecipients, failedRecipients, failureReport,
-  notSentCount, campaignWorkspace, historyItemKey, MAX_RUNS_PER_ACTION, resendableFailures, familyOutcome, type CampaignAudience,
+  notSentCount, campaignWorkspace, historyItemKey, MAX_RUNS_PER_ACTION, resendableFailures, familyOutcome, withInferredResends, familyUnreached, familyReached, type CampaignAudience,
   pickNext, planHold, queuePlan, isPlanLive, firstLiveStageIndex, } from '../campaigns';
 import { materialize, placeNew, slotOf, updateStage, clampShare, MAX_SHARE, type PlacementRequest } from '../sendPlan';
 import { SendPlanPanel, campaignColors } from './SendPlanPanel';
@@ -1588,7 +1588,7 @@ export function SendingFrom({ machines, onChanged }: { machines: MachineView | n
 const ETA_HINT = 'Estimate at your Sending pace in Settings (or a campaign’s own pace, if you changed it when starting that campaign): assumes every send succeeds and uses the middle of each pacing range, in the queue’s current order (Interleave or One at a time). Real sends are randomized, so expect some drift.';
 
 export function ActiveCampaignsView({
-  campaigns, queue, machines, onChanged, onViewHistory, onCompose, pace, store, onOpenFailure,
+  campaigns, queue, machines, onChanged, onViewHistory, onCompose, pace, store, onOpenFailure, onShowSent,
 }: {
   campaigns: Campaign[];
   queue: QueueState;
@@ -1602,6 +1602,8 @@ export function ActiveCampaignsView({
   onCompose: () => void;
   /** Open Past sends on a failed recipient's line and its send log. */
   onOpenFailure?: (f: { campaignId: string; threadId: string }) => void;
+  /** "N sent": open those people in Contacts, all selected. */
+  onShowSent?: ShowSent;
 }) {
   const active = activeCampaigns(campaigns);
   const nextUp = pickNext(campaigns, queue)?.campaign || null;
@@ -1625,7 +1627,7 @@ export function ActiveCampaignsView({
     <div style={{ display: 'flex', flexDirection: 'column', gap: space.md, maxWidth: 720 }}>
       <QueueCard campaigns={campaigns} queue={queue} machines={machines} onChanged={onChanged} onViewHistory={onViewHistory} pace={pace} />
       {active.map((c) => (
-        <ActiveCampaignCard key={c.id} campaign={c} queue={queue} isNext={nextUp?.id === c.id} onChanged={onChanged} doneAt={estimate.byCampaign[c.id]} assumesResume={estimate.assumesResume} cut={estimate.cutOff[c.id]} openWorkspace={store ? store.workspace || 'personal' : undefined} onOpenFailure={onOpenFailure} accent={accentOf.get(c.id)} />
+        <ActiveCampaignCard key={c.id} campaign={c} queue={queue} isNext={nextUp?.id === c.id} onChanged={onChanged} doneAt={estimate.byCampaign[c.id]} assumesResume={estimate.assumesResume} cut={estimate.cutOff[c.id]} openWorkspace={store ? store.workspace || 'personal' : undefined} onOpenFailure={onOpenFailure} onShowSent={onShowSent} accent={accentOf.get(c.id)} />
       ))}
     </div>
   );
@@ -2108,7 +2110,7 @@ export function QueueCard({ campaigns, queue, machines, onChanged, onViewHistory
   );
 }
 
-export function ActiveCampaignCard({ campaign, queue, isNext, onChanged, doneAt, assumesResume = false, cut = 0, openWorkspace, onOpenFailure, accent }: { campaign: Campaign; queue: QueueState; isNext: boolean; onChanged: () => void; doneAt?: number; assumesResume?: boolean; cut?: number; openWorkspace?: string; onOpenFailure?: (f: { campaignId: string; threadId: string }) => void; /** The campaign's colour in the send plan above, so the two read as one. */ accent?: string }) {
+export function ActiveCampaignCard({ campaign, queue, isNext, onChanged, doneAt, assumesResume = false, cut = 0, openWorkspace, onOpenFailure, onShowSent, accent }: { campaign: Campaign; queue: QueueState; isNext: boolean; onChanged: () => void; doneAt?: number; assumesResume?: boolean; cut?: number; openWorkspace?: string; onOpenFailure?: (f: { campaignId: string; threadId: string }) => void; onShowSent?: ShowSent; /** The campaign's colour in the send plan above, so the two read as one. */ accent?: string }) {
   const sum = summarize(campaign);
   // The send log lives on each recipient line in Past sends. Landing on the
   // first failure opens the campaign's card there with every failed line (and
@@ -2174,7 +2176,7 @@ export function ActiveCampaignCard({ campaign, queue, isNext, onChanged, doneAt,
         <div style={{ width: `${(sum.errors / sum.total) * 100}%`, background: color.danger.base }} />
       </div>
       <div style={{ marginTop: 8, fontSize: 12, color: color.text.secondary, display: 'flex', gap: 14, flexWrap: 'wrap' }}>
-        <span>✅ {sum.sent} sent</span>
+        <SentLink ids={sentIds(campaign)} what={`sent by “${campaign.name}”`} onShowSent={onShowSent}>✅ {sum.sent} sent</SentLink>
         {firstFailed && onOpenFailure ? (
           <button
             onClick={() => onOpenFailure({ campaignId: campaign.id, threadId: firstFailed.threadId })}
@@ -2280,13 +2282,15 @@ function MessagePreview({ campaign }: { campaign: Campaign }) {
 // about a screen's worth, so nothing is rendered that nobody is looking at.
 const HISTORY_PAGE_SIZE = 10;
 
-export function HistoryPanel({ campaigns, onChanged, store, onViewProfile, onEditProfileUrl, onCompose, onResendFailed, onShowInContacts, focus }: { campaigns: Campaign[]; onChanged: () => void; store: Store; onViewProfile: (threadId: string) => void; onEditProfileUrl: (threadId: string, raw: string) => Promise<string | null>; onCompose: () => void; onResendFailed: (c: Campaign) => void; onShowInContacts?: ShowInContacts; focus?: HistoryFocus | null }) {
+export function HistoryPanel({ campaigns, onChanged, store, onViewProfile, onEditProfileUrl, onCompose, onResendFailed, onShowInContacts, onShowSent, focus }: { campaigns: Campaign[]; onChanged: () => void; store: Store; onViewProfile: (threadId: string) => void; onEditProfileUrl: (threadId: string, raw: string) => Promise<string | null>; onCompose: () => void; /** `only`: a whole campaign's "not reached yet" rather than one run's failures. */ onResendFailed: (c: Campaign, only?: CampaignRecipient[]) => void; onShowInContacts?: ShowInContacts; onShowSent?: ShowSent; focus?: HistoryFocus | null }) {
   const [query, setQuery] = useState('');
   const [showArchived, setShowArchived] = useState(false);
   const [page, setPage] = useState(0);
 
   // Scheduled campaigns haven't sent anything yet; they wait on the Upcoming tab.
-  const campaignsAll = campaigns;
+  // Resends made before resendOf existed are linked to their original here,
+  // so they group, total and resend the same way newer ones do.
+  const campaignsAll = useMemo(() => withInferredResends(campaigns), [campaigns]);
   campaigns = useMemo(() => campaignsAll.filter((c) => c.status !== 'scheduled'), [campaignsAll]);
   const archivedCount = campaigns.filter((c) => c.archived).length;
 
@@ -2386,6 +2390,7 @@ export function HistoryPanel({ campaigns, onChanged, store, onViewProfile, onEdi
             onResendFailed={() => onResendFailed(c)}
             resendable={resendableFailures(c, campaignsAll).length}
             onShowInContacts={onShowInContacts}
+            onShowSent={onShowSent}
             query={query}
             focus={focus?.campaignId === c.id ? focus : null}
           />
@@ -2394,7 +2399,7 @@ export function HistoryPanel({ campaigns, onChanged, store, onViewProfile, onEdi
           ? card(entry.runs[0])
           : entry.runs[0].automationId
             ? <ActionRunsCard key={entry.key} runs={entry.runs} store={store} open={!!query || entry.runs.some((c) => c.id === focus?.campaignId)} renderRun={card} />
-            : <ResendRunsCard key={entry.key} runs={entry.runs} open={!!query || entry.runs.some((c) => c.id === focus?.campaignId)} renderRun={card} />;
+            : <ResendRunsCard key={entry.key} runs={entry.runs} open={!!query || entry.runs.some((c) => c.id === focus?.campaignId)} renderRun={card} onShowSent={onShowSent} onResendUnreached={(only) => onResendFailed(entry.runs[0], only)} />;
       })}
 
       {pageCount > 1 && (
@@ -2467,13 +2472,14 @@ function ActionRunsCard({ runs, store, open: openFor, renderRun }: { runs: Campa
  * counts as reached, not as one of each — so a campaign that keeps failing
  * shows how many people it has actually got to.
  */
-function ResendRunsCard({ runs, open: openFor, renderRun }: { runs: Campaign[]; open: boolean; renderRun: (c: Campaign) => React.ReactNode }) {
+function ResendRunsCard({ runs, open: openFor, renderRun, onShowSent, onResendUnreached }: { runs: Campaign[]; open: boolean; renderRun: (c: Campaign) => React.ReactNode; onShowSent?: ShowSent; onResendUnreached?: (only: CampaignRecipient[]) => void }) {
   const [open, setOpen] = useState(openFor);
   useEffect(() => { if (openFor) setOpen(true); }, [openFor]);
   const latest = runs[0];
   const root = runs.find((c) => !c.resendOf);
   const name = root?.name || latest.name.replace(/ \(resend\)$/, '');
   const out = familyOutcome(runs);
+  const unreached = familyUnreached(runs);
   const attempts = runs.reduce((n, c) => n + c.recipients.length, 0);
   return (
     <Card>
@@ -2484,12 +2490,22 @@ function ResendRunsCard({ runs, open: openFor, renderRun }: { runs: Campaign[]; 
             Campaign · {runs.length} run{runs.length !== 1 ? 's' : ''} ({runs.length - (root ? 1 : 0)} resend{runs.length - (root ? 1 : 0) !== 1 ? 's' : ''}) · last ran {formatDateTime(latest.startedAt || latest.createdAt)}
           </div>
           <div style={{ marginTop: 4, fontSize: 13, color: color.text.secondary }}>
-            {out.sent} of {out.contacts} reached
+            <SentLink ids={familyReached(runs)} what={`reached by “${name}” (all runs)`} onShowSent={onShowSent}>{out.sent} of {out.contacts} reached</SentLink>
             {out.failing > 0 && <span style={{ color: color.danger.base }}> · {out.failing} still failing</span>}
             {out.pending > 0 && ` · ${out.pending} not sent yet`}
             <span style={{ color: color.text.muted }}> · {attempts} attempts in all</span>
           </div>
         </div>
+        {unreached.length > 0 && onResendUnreached && (
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => onResendUnreached(unreached)}
+            title="Everyone no run of this campaign has reached, whose latest attempt failed — opened in the composer to check before sending"
+          >
+            Resend to {unreached.length} not reached →
+          </Button>
+        )}
         <Button size="sm" variant="secondary" aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? 'Hide runs' : 'Show runs'}
         </Button>
@@ -2597,7 +2613,7 @@ export function FailedSendsNotice({ failures, onDismiss, onClear, onReview, onOp
   );
 }
 
-export function CampaignHistoryCard({ campaign, onChanged, store, onViewProfile, onEditProfileUrl, onResendFailed, resendable, onShowInContacts, query = '', focus }: { campaign: Campaign; onChanged: () => void; store: Store; onViewProfile: (threadId: string) => void; onEditProfileUrl: (threadId: string, raw: string) => Promise<string | null>; onResendFailed?: () => void; /** Failed sends not already resent in a later run; defaults to all of them. */ resendable?: number; onShowInContacts?: ShowInContacts; query?: string; focus?: HistoryFocus | null }) {
+export function CampaignHistoryCard({ campaign, onChanged, store, onViewProfile, onEditProfileUrl, onResendFailed, resendable, onShowInContacts, onShowSent, query = '', focus }: { campaign: Campaign; onChanged: () => void; store: Store; onViewProfile: (threadId: string) => void; onEditProfileUrl: (threadId: string, raw: string) => Promise<string | null>; onResendFailed?: () => void; /** Failed sends not already resent in a later run; defaults to all of them. */ resendable?: number; onShowInContacts?: ShowInContacts; onShowSent?: ShowSent; query?: string; focus?: HistoryFocus | null }) {
   const own = sameWorkspace(campaign, store);
   const [expanded, setExpanded] = useState(false);
   // A card arrived at from a notification opens itself — the recipient rows
@@ -2679,7 +2695,7 @@ export function CampaignHistoryCard({ campaign, onChanged, store, onViewProfile,
           </div>
         </div>
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', fontSize: 12, color: color.text.secondary }}>
-          <span style={{ color: color.success.base, fontWeight: 600 }}>{sum.sent}✓</span>
+          <SentLink ids={sentIds(campaign)} what={`sent by “${campaign.name}”`} onShowSent={onShowSent} style={{ color: color.success.base, fontWeight: 600 }}>{sum.sent}✓</SentLink>
           <span style={{ color: color.danger.base, fontWeight: 600 }}>{sum.errors}✕</span>
           <span style={{ color: color.text.muted }}>{sum.pending}⏳</span>
           <span>/ {sum.total}</span>
@@ -2837,6 +2853,31 @@ export function CampaignHistoryCard({ campaign, onChanged, store, onViewProfile,
 }
 
 type ShowInContacts = (view: CampaignSourceView, campaignName: string) => void;
+/** Open exactly these contacts in Contacts, all selected (bulk actions ready). */
+export type ShowSent = (ids: string[], what: string) => void;
+
+/** The people a campaign has sent to. */
+function sentIds(c: Campaign): string[] {
+  return c.recipients.filter((r) => r.status === 'sent').map((r) => r.threadId);
+}
+
+/**
+ * A sent count that opens those people in Contacts, selected. Plain text when
+ * there's nobody to show or no handler.
+ */
+function SentLink({ ids, what, onShowSent, style, children }: { ids: string[]; what: string; onShowSent?: ShowSent; style?: React.CSSProperties; children: React.ReactNode }) {
+  if (!onShowSent || ids.length === 0) return <span style={style}>{children}</span>;
+  return (
+    <button
+      type="button"
+      onClick={(e) => { e.stopPropagation(); onShowSent(ids, what); }}
+      title={`Open these ${ids.length} in Contacts, all selected — tag, message or move them in one go`}
+      style={{ background: 'none', border: 'none', padding: 0, font: 'inherit', color: 'inherit', cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: 2, ...style }}
+    >
+      {children}
+    </button>
+  );
+}
 
 /**
  * How this campaign's recipients were chosen. The record is words taken at the

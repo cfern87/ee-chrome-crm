@@ -19,7 +19,8 @@
 
 import type { Store, Conversation } from './storage';
 import { writeCollection, type SettingsBag, type SettingsCollection } from './settingsMerge';
-import { readTemplates, templateVersions, currentVersionId, type MessageTemplate } from './templates';
+import { readTemplates, writeTemplates, templateVersions, currentVersionId, TEMPLATES_KEY, TEMPLATES_DELETED_KEY, type MessageTemplate } from './templates';
+import { filterByQuery, isQueryEmpty, normalizeQuery, type QueryContext, type QueryGroup } from './search';
 
 // ---- Model ------------------------------------------------------------------
 
@@ -43,6 +44,13 @@ export interface TrackerNode {
   title: string;
   /** Message steps: the saved template holding its text and versions. */
   templateId?: string;
+  /**
+   * Goal steps: the conditions (the same builder as Contacts' advanced search)
+   * that say a contact has reached this goal. Never applied on its own — a
+   * contact who matches is proposed for confirmation (goalsToConfirm), so a
+   * stray tag can't count as a conversion. Absent / empty = confirmed by hand only.
+   */
+  conditions?: QueryGroup;
   /** Canvas position set by dragging. Absent = laid out automatically. */
   x?: number;
   y?: number;
@@ -96,6 +104,12 @@ export interface ContactTrack {
   /** When they entered the flow. */
   started: number;
   log: TrackEvent[];
+  /**
+   * Goals the user said "not yet" to when this contact matched their
+   * conditions (goal id → when). Not proposed again for that goal; they can
+   * still be confirmed by hand. Kept off the capped log so it never falls off.
+   */
+  notYet?: Record<string, number>;
 }
 
 /** Oldest events fall off past this. */
@@ -150,6 +164,7 @@ export function normalizeTracker(raw: unknown): Tracker | null {
       kind: NODE_KINDS.has(r.kind as NodeKind) ? (r.kind as NodeKind) : 'message',
       title: typeof r.title === 'string' && r.title.trim() ? r.title : 'Untitled step',
       ...(typeof r.templateId === 'string' && r.templateId ? { templateId: r.templateId } : {}),
+      ...(r.kind === 'goal' && r.conditions && typeof r.conditions === 'object' && !isQueryEmpty(normalizeQuery(r.conditions)) ? { conditions: normalizeQuery(r.conditions) } : {}),
       ...(Number.isFinite(r.x) ? { x: r.x as number } : {}),
       ...(Number.isFinite(r.y) ? { y: r.y as number } : {}),
     });
@@ -294,6 +309,43 @@ export function salesStarter(name: string, order: number, templateOrder: number,
     ],
   };
   return { tracker, templates };
+}
+
+// ---- Templates a flow made and nobody uses --------------------------------------
+//
+// Why this exists: v1 made an empty template for EVERY new message step (new
+// flow, "+ Message", "＋ New message step" on a response, "add it to the flow"
+// in the panel). Linking the step to an existing template, or never writing
+// the message, left that empty template behind in the library forever.
+//
+// The fix is at the source — message steps are now created with NO template;
+// one is made only when text is first saved for the step (MessageEditor) — and
+// this sweep removes the empties v1 already left, plus any a step drops later.
+// Only templates that are provably disposable go:
+//   * made by a flow (trackerId set) — never a template the user made,
+//   * no text in any version — nothing to lose,
+//   * not linked from any flow's step, and its id appears nowhere else in
+//     settings (actions, quick actions, schedules…), so no reference breaks.
+
+/** Ids of flow-made templates that are empty and referenced by nothing. */
+export function disposableFlowTemplates(settings: SettingsBag | undefined): string[] {
+  const templates = readTemplates({ settings: settings as Store['settings'] });
+  const candidates = templates.filter((t) => t.trackerId && templateVersions(t).every((v) => !v.body.trim()));
+  if (!candidates.length) return [];
+  const linked = new Set(allTrackersIn(settings).flatMap((t) => t.nodes.map((n) => n.templateId).filter(Boolean) as string[]));
+  // Everything in settings except the template list itself and the flows
+  // (checked precisely above), as text: a cheap, complete reference scan.
+  const { [TEMPLATES_KEY]: _t, [TEMPLATES_DELETED_KEY]: _d, [TRACKERS_KEY]: _f, ...rest } = (settings || {}) as Record<string, unknown>;
+  const elsewhere = JSON.stringify(rest);
+  return candidates.filter((t) => !linked.has(t.id) && !elsewhere.includes(t.id)).map((t) => t.id);
+}
+
+/** `settings` without disposableFlowTemplates. Unchanged (same object) when there are none. */
+export function sweepFlowTemplates(settings: SettingsBag | undefined, now = Date.now()): SettingsBag | undefined {
+  const drop = new Set(disposableFlowTemplates(settings));
+  if (!drop.size) return settings;
+  const keep = readTemplates({ settings: settings as Store['settings'] }).filter((t) => !drop.has(t.id));
+  return writeTemplates(settings, keep, now);
 }
 
 // ---- Reading a flow -----------------------------------------------------------
@@ -465,6 +517,13 @@ export function recordResponse(
   }, now);
 }
 
+/** "Not yet": stop proposing `goalId` for this contact. */
+export function dismissGoal(conv: Conversation, trackerId: string, goalId: string, now: number): Conversation {
+  const cur = trackOf(conv, trackerId);
+  if (!cur || cur.notYet?.[goalId]) return conv;
+  return withTrack(conv, trackerId, { ...cur, notYet: { ...(cur.notYet || {}), [goalId]: now } }, now);
+}
+
 export function removeFrom(conv: Conversation, trackerId: string, now: number): Conversation {
   if (!trackOf(conv, trackerId)) return conv;
   return withTrack(conv, trackerId, null, now);
@@ -531,6 +590,45 @@ export function contactsIn(trackerId: string, convs: Conversation[]): { conv: Co
   for (const conv of convs) {
     const track = conv.trackers?.[trackerId];
     if (track) out.push({ conv, track });
+  }
+  return out;
+}
+
+// ---- Goals met by conditions ----------------------------------------------------
+
+/** Goal steps that have conditions to check. */
+export function conditionGoals(tracker: Tracker): TrackerNode[] {
+  return tracker.nodes.filter((n) => n.kind === 'goal' && n.conditions && !isQueryEmpty(n.conditions));
+}
+
+export interface GoalToConfirm {
+  tracker: Tracker;
+  goal: TrackerNode;
+  conv: Conversation;
+  track: ContactTrack;
+}
+
+/**
+ * Contacts who match a goal's conditions but haven't been moved there: the
+ * "did they reach it?" prompts. Left out: anyone already at a goal or an exit
+ * (the conversation is settled), and anyone the user said "not yet" to for
+ * that goal. Nothing here moves anyone — confirming is a trackerMove.
+ */
+export function goalsToConfirm(trackers: Tracker[], convs: Conversation[], ctx: QueryContext): GoalToConfirm[] {
+  const out: GoalToConfirm[] = [];
+  for (const tracker of trackers) {
+    const goals = conditionGoals(tracker);
+    if (!goals.length) continue;
+    const open = contactsIn(tracker.id, convs).filter(({ track }) => {
+      const s = trackStatus(tracker, track);
+      return s === 'yourTurn' || s === 'waiting' || s === 'unknown';
+    });
+    if (!open.length) continue;
+    for (const goal of goals) {
+      const candidates = open.filter(({ track }) => !track.notYet?.[goal.id]);
+      const matched = new Set(filterByQuery(candidates.map((p) => p.conv), goal.conditions, ctx).map((c) => c.id));
+      for (const p of candidates) if (matched.has(p.conv.id)) out.push({ tracker, goal, ...p });
+    }
   }
   return out;
 }

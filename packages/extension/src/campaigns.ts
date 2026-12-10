@@ -753,6 +753,67 @@ export function resendableFailures(c: Campaign, all: Campaign[]): CampaignRecipi
   return failedRecipients(c).filter((r) => !later.has(r.threadId));
 }
 
+/** The source title resendRoute gave every resend, before resendOf existed. */
+const LEGACY_RESEND_TITLE = /^Failed sends from “(.+)”$/;
+
+/**
+ * Campaigns with resendOf filled in, in memory, for resends made before
+ * v1.4.208 recorded it. Those still carry the words the composer gave them —
+ * a source part titled `Failed sends from “<run name>”` — so each is linked to
+ * the latest earlier campaign of that name that it shares a failed contact
+ * with. Nothing is written back; a campaign that can't be matched is left
+ * alone. Returns the same array when nothing needed linking.
+ */
+export function withInferredResends(all: Campaign[]): Campaign[] {
+  const needs = all.some((c) => !c.resendOf && !c.automationId && c.source?.parts?.some((p) => LEGACY_RESEND_TITLE.test(p.title)));
+  if (!needs) return all;
+  const byTime = [...all].sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+  const linked = new Map<string, Campaign>();
+  for (const c of byTime) {
+    let out = c;
+    const name = !c.resendOf && !c.automationId
+      ? c.source?.parts?.map((p) => LEGACY_RESEND_TITLE.exec(p.title)?.[1]).find(Boolean)
+      : undefined;
+    if (name) {
+      const mine = new Set(c.recipients.map((r) => r.threadId));
+      let from: Campaign | undefined;
+      for (const o of byTime) {
+        if (o.createdAt >= c.createdAt) break;
+        if (o.id === c.id || o.automationId || o.name !== name) continue;
+        if (o.recipients.some((r) => r.status === 'error' && mine.has(r.threadId))) from = linked.get(o.id) || o;
+      }
+      if (from) out = { ...c, resendOf: resendRoot(from) };
+    }
+    linked.set(c.id, out);
+  }
+  return all.map((c) => linked.get(c.id) || c);
+}
+
+/**
+ * The people a campaign and its resends still haven't reached: no run sent to
+ * them, and their LATEST run failed (not still waiting). Each comes with that
+ * latest failed record — the error worth reading before trying again.
+ */
+export function familyUnreached(runs: Campaign[]): CampaignRecipient[] {
+  const latest = new Map<string, CampaignRecipient>();
+  const reached = new Set<string>();
+  const oldestFirst = [...runs].sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+  for (const c of oldestFirst) {
+    for (const r of c.recipients) {
+      latest.set(r.threadId, r);
+      if (r.status === 'sent') reached.add(r.threadId);
+    }
+  }
+  return [...latest.values()].filter((r) => !reached.has(r.threadId) && r.status === 'error');
+}
+
+/** Everyone any run of the family actually sent to. */
+export function familyReached(runs: Campaign[]): string[] {
+  const out = new Set<string>();
+  for (const c of runs) for (const r of c.recipients) if (r.status === 'sent') out.add(r.threadId);
+  return [...out];
+}
+
 /**
  * A campaign and its resends, judged per contact by their latest run: reached
  * if any run sent to them, still failing if their latest run failed, waiting

@@ -36,11 +36,11 @@ import { readableFill, chipOutline, ON_DARK } from './ui/contrast';
 import { escapeHtml, safeColor, cssAttrValue } from './escape';
 import {
   readTrackers, nodeById, responsesFrom, downstreamMessages, layoutOrder, stepTemplate, trackStatus, lastSentHere,
-  newResponseId, newNodeId, newStepTemplate, describeNewResponse, renderForContact, BETA_PREF,
+  newResponseId, newNodeId, describeNewResponse, renderForContact, goalsToConfirm, BETA_PREF,
   OUTCOMES, OUTCOME_LABEL, OUTCOME_SYMBOL, STATUS_LABEL,
   type Outcome, type Tracker, type TrackerNode, type TrackerResponse,
 } from './tracker';
-import { readTemplates, templateVersions, currentVersionId, versionBody, versionLabel, type MessageTemplate } from './templates';
+import { templateVersions, currentVersionId, versionBody, versionLabel } from './templates';
 import { readTrustState, isHeld, HELD_MESSAGE, TRUST_KEY } from './teamTrust';
 import { eyeOffSvgMarkup } from './ui/icons';
 import type { Mutation, ThreadProfile } from './mutations';
@@ -1724,6 +1724,28 @@ function trackerSectionHtml(conv: Conversation, store: Store): string {
     </div>`;
 }
 
+/**
+ * "Reached the goal?" — shown at the top of the panel, like the name-changed
+ * notice, only while this contact matches a flow goal's conditions and hasn't
+ * been moved there or waved off ("Not yet"). Nothing moves until confirmed.
+ */
+function trackerGoalBannerHtml(conv: Conversation, store: Store): string {
+  const ctx = { now: Date.now(), tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs, history: store.history, savedSearches: store.savedSearches };
+  const due = goalsToConfirm(readTrackers(store), [conv], ctx);
+  if (!due.length) return '';
+  return due.map((g) => {
+    const key = escapeHtml(`${g.tracker.id}|${g.goal.id}`);
+    return `
+    <div class="fb-crm-goal-alert" role="status">
+      <div class="fb-crm-goal-alert-text">🏁 <b>Goal reached?</b> ${escapeHtml(conv.participantName || 'They')} match${conv.participantName ? 'es' : ''} “${escapeHtml(g.goal.title)}” in ${escapeHtml(g.tracker.name)}.</div>
+      <div class="fb-crm-goal-alert-actions">
+        <button type="button" class="fb-crm-goal-alert-yes" data-goal-confirm="${key}" title="Move them to this goal — counts as converted">Confirm</button>
+        <button type="button" data-goal-notyet="${key}" title="Don’t ask again about this goal for this contact">Not yet</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
 function trackerFootHtml(tracker: Tracker, nodeId: string): string {
   const tid = escapeHtml(tracker.id);
   const armed = trackerRemoveArmed === tracker.id;
@@ -1810,8 +1832,6 @@ let trackerFocusId: string | null = null;
 
 function wirePanelTracker(conv: Conversation, store: Store): void {
   if (!panelEl) return;
-  const root = panelEl.querySelector<HTMLElement>('.fb-crm-tracker');
-  if (!root) return;
   const flows = readTrackers(store);
   const flowById = (id: string | undefined) => flows.find((t) => t.id === id);
   const redraw = () => void renderPanel();
@@ -1820,6 +1840,25 @@ function wirePanelTracker(conv: Conversation, store: Store): void {
     await mutate(mutations);
     await renderPanel();
   });
+
+  // The "Goal reached?" banner (trackerGoalBannerHtml), above everything.
+  const goalOf = (key: string | undefined) => {
+    const [trackerId, goalId] = (key || '').split('|');
+    const tracker = flowById(trackerId);
+    const goal = tracker ? nodeById(tracker, goalId) : undefined;
+    return tracker && goal ? { tracker, goal } : null;
+  };
+  panelEl.querySelectorAll<HTMLElement>('[data-goal-confirm]').forEach((btn) => btn.addEventListener('click', () => {
+    const g = goalOf(btn.dataset.goalConfirm);
+    if (g) void write([{ op: 'trackerMove', conversationId: conv.id, trackerId: g.tracker.id, nodeId: g.goal.id }], `Confirmed — now at “${g.goal.title}” (converted).`);
+  }));
+  panelEl.querySelectorAll<HTMLElement>('[data-goal-notyet]').forEach((btn) => btn.addEventListener('click', () => {
+    const g = goalOf(btn.dataset.goalNotyet);
+    if (g) void write([{ op: 'trackerNotYet', conversationId: conv.id, trackerId: g.tracker.id, goalId: g.goal.id }], `Won’t ask about “${g.goal.title}” for them again.`);
+  }));
+
+  const root = panelEl.querySelector<HTMLElement>('.fb-crm-tracker');
+  if (!root) return;
 
   root.querySelector<HTMLSelectElement>('#fb-crm-tracker-addflow')?.addEventListener('change', (e) => { trackerAddFlow = (e.target as HTMLSelectElement).value; });
   root.querySelector('#fb-crm-tracker-place')?.addEventListener('click', () => {
@@ -1950,21 +1989,18 @@ function wirePanelTracker(conv: Conversation, store: Store): void {
     if (!ui || !tracker || !track || !ui.label.trim()) return;
     const now = Date.now();
     let node: TrackerNode | undefined;
-    let template: MessageTemplate | undefined;
     if (ui.to.startsWith('new:')) {
+      // A new message step has no template until its text is written on the
+      // dashboard — an empty one made here was usually never used.
       const kind = ui.to.slice(4) as TrackerNode['kind'];
       node = { id: newNodeId(now), kind, title: ui.newTitle.trim() || (kind === 'goal' ? 'Converted' : kind === 'exit' ? 'Closed' : 'Next message') };
-      if (kind === 'message') {
-        template = newStepTemplate(tracker.id, `${tracker.name} · ${node.title}`, '', readTemplates(store).length, now);
-        node.templateId = template.id;
-      }
     }
     const response: TrackerResponse = {
       id: newResponseId(now), from: track.node, outcome: ui.outcome, label: ui.label.trim(),
       ...(node ? { to: node.id } : ui.to && nodeById(tracker, ui.to) ? { to: ui.to } : {}),
     };
     respondWith({ ...tracker, nodes: node ? [...tracker.nodes, node] : tracker.nodes }, response, [
-      { op: 'trackerAddResponse', trackerId: tracker.id, response, ...(node ? { node } : {}), ...(template ? { template } : {}) },
+      { op: 'trackerAddResponse', trackerId: tracker.id, response, ...(node ? { node } : {}) },
     ]);
   });
 
@@ -3193,6 +3229,7 @@ async function renderPanelContent() {
     </div>
     <div class="fb-crm-body">
       ${strip}
+      ${beta ? trackerGoalBannerHtml(conv, store) : ''}
       ${justCreatedThread === threadId.toLowerCase() ? justCreatedHtml(stripData) : ''}
       ${nameRowHtml(conv.participantName, !isProfilePage())}
       ${suggestedName ? `

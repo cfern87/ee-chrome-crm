@@ -16,10 +16,13 @@ import type { Mutation } from '../mutations';
 import {
   readTrackers, newTracker, salesStarter, newNodeId, newResponseId, newStepTemplate, flowStats, layoutOrder,
   autoPositions, responsesFrom, nodeById, stepTemplate, contactsIn, trackStatus, lastResponse, lastSentHere,
-  responseShare, deleteNode, versionIndexLabel, percent, CARD_W,
+  responseShare, deleteNode, versionIndexLabel, percent, goalsToConfirm, CARD_W,
   OUTCOMES, OUTCOME_LABEL, OUTCOME_SYMBOL, STATUS_LABEL,
   type Tracker, type TrackerNode, type TrackerResponse, type Outcome, type FlowStats, type StepStat, type TrackStatus, type NodeKind,
+  type GoalToConfirm,
 } from '../tracker';
+import { describeQuery, emptyQuery, isQueryEmpty, filterByQuery, type QueryContext, type QueryGroup } from '../search';
+import { QueryEditor } from './SearchBuilder';
 import {
   readTemplates, templateVersions, currentVersionId, createRevision, useVersion, editCurrentVersion, type MessageTemplate,
 } from '../templates';
@@ -72,8 +75,15 @@ export function TrackerPanel({ store, mutate, onOpenContact }: {
   const tracker = trackers.find((t) => t.id === selectedFlowId) || trackers[0];
   const [view, setView] = useSyncedPref<View>('tracker.view', 'flow', { follow: false });
   const [peopleAt, setPeopleAt] = useState<string | null>(null);
+  /** A step to select on the canvas (from "N goals to confirm"). */
+  const [focusNode, setFocusNode] = useState<string | null>(null);
   const convs = useMemo(() => Object.values(store.conversations), [store.conversations]);
   const stats = useMemo(() => (tracker ? flowStats(tracker, convs) : null), [tracker, convs]);
+  const ctx: QueryContext = useMemo(() => ({
+    now: Date.now(), tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs,
+    history: store.history, savedSearches: store.savedSearches,
+  }), [store.tags, store.tagGroups, store.fieldDefs, store.history, store.savedSearches]);
+  const toConfirm = useMemo(() => (tracker ? goalsToConfirm([tracker], convs, ctx) : []), [tracker, convs, ctx]);
 
   const save = (t: Tracker, templates?: MessageTemplate[]) => mutate([{ op: 'trackerSave', tracker: t, ...(templates?.length ? { templates } : {}) }]);
 
@@ -85,10 +95,9 @@ export function TrackerPanel({ store, mutate, onOpenContact }: {
       void save(t, templates);
       setSelectedFlowId(t.id);
     } else {
+      // No template yet: one is made when the opener's text is first saved.
       const t = newTracker(name, trackers.length, now);
-      const tpl = newStepTemplate(t.id, `${name} · Opener`, '', readTemplates(store).length, now);
-      t.nodes[0].templateId = tpl.id;
-      void save(t, [tpl]);
+      void save(t);
       setSelectedFlowId(t.id);
     }
     setView('flow');
@@ -124,6 +133,8 @@ export function TrackerPanel({ store, mutate, onOpenContact }: {
         tracker={tracker}
         trackers={trackers}
         stats={stats!}
+        toConfirm={toConfirm.length}
+        onShowConfirm={() => { setView('flow'); setFocusNode(toConfirm[0]?.goal.id || null); }}
         view={view}
         onView={setView}
         onSelect={(id) => { setSelectedFlowId(id); setPeopleAt(null); }}
@@ -138,6 +149,10 @@ export function TrackerPanel({ store, mutate, onOpenContact }: {
             store={store}
             tracker={tracker}
             stats={stats!}
+            ctx={ctx}
+            toConfirm={toConfirm}
+            focusNode={focusNode}
+            onOpenContact={onOpenContact}
             save={save}
             mutate={mutate}
             onShowPeople={(nodeId) => { setPeopleAt(nodeId); setView('people'); }}
@@ -162,10 +177,12 @@ function BetaNote() {
 
 // ---- Toolbar ------------------------------------------------------------------
 
-function FlowToolbar({ tracker, trackers, stats, view, onView, onSelect, onCreate, onRename, onDelete }: {
+function FlowToolbar({ tracker, trackers, stats, toConfirm, onShowConfirm, view, onView, onSelect, onCreate, onRename, onDelete }: {
   tracker: Tracker;
   trackers: Tracker[];
   stats: FlowStats;
+  toConfirm: number;
+  onShowConfirm: () => void;
   view: View;
   onView: (v: View) => void;
   onSelect: (id: string) => void;
@@ -206,6 +223,11 @@ function FlowToolbar({ tracker, trackers, stats, view, onView, onSelect, onCreat
       )}
 
       <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: space.md }}>
+        {toConfirm > 0 && (
+          <Button size="sm" variant="secondary" onClick={onShowConfirm} title="People who match a goal's conditions — confirm they reached it">
+            🏁 {toConfirm} goal{toConfirm === 1 ? '' : 's'} to confirm
+          </Button>
+        )}
         <Text size="small" tone="muted">
           {stats.entered} in flow · {stats.yourTurn} your turn · {stats.waiting} waiting ·{' '}
           <span style={{ color: color.success.base, fontWeight: 600 }}>{stats.converted} converted ({percent(stats.converted, stats.entered)}%)</span>
@@ -224,27 +246,63 @@ function FlowToolbar({ tracker, trackers, stats, view, onView, onSelect, onCreat
 // ---- Builder ------------------------------------------------------------------
 
 const HEADER_H = 34;
-const PREVIEW_H = 46;
 const STATS_H = 24;
 const ROW_H = 26;
-const ADD_H = 26;
+const COND_H = 40;
 const PAD = 40;
+
+/** Message preview: the WHOLE message, wrapped. Line metrics of its 12px text. */
+const PREVIEW_LINE_H = 17;
+const PREVIEW_CHROME = 4 + 4 + 4 + 4; // outer + inner padding, top and bottom
+/** Characters that fit on one line of the preview (card width less padding, ~6.4px a char). */
+const PREVIEW_CHARS = Math.floor((CARD_W - 20 - 12) / 6.4);
+
+/**
+ * Lines the preview takes: each paragraph word-wrapped at PREVIEW_CHARS. An
+ * estimate (no DOM measuring, so the arrows can be placed in the same pass),
+ * kept on the generous side — the box is sized to it, so a long word or a wide
+ * font can only leave a little space at the bottom, never cut text off.
+ */
+export function previewLines(text: string): number {
+  if (!text.trim()) return 1;
+  let lines = 0;
+  for (const para of text.split('\n')) {
+    let len = 0, n = 1;
+    for (const word of para.split(/\s+/).filter(Boolean)) {
+      const w = word.length;
+      if (len === 0) { n += Math.floor(Math.max(0, w - 1) / PREVIEW_CHARS); len = w % PREVIEW_CHARS || Math.min(w, PREVIEW_CHARS); }
+      else if (len + 1 + w <= PREVIEW_CHARS) len += 1 + w;
+      else { n++; n += Math.floor(Math.max(0, w - 1) / PREVIEW_CHARS); len = w % PREVIEW_CHARS || Math.min(w, PREVIEW_CHARS); }
+    }
+    lines += n;
+  }
+  return lines;
+}
+
+function previewHeight(body: string): number {
+  return previewLines(body) * PREVIEW_LINE_H + PREVIEW_CHROME;
+}
 
 /**
  * A card's height, fixed by its contents so the arrows can be anchored to the
- * response rows without measuring the DOM: header, message preview, stats,
- * one row per response, then "+ Add a response". Goal and exit cards are just
- * a header and stats.
+ * response rows without measuring the DOM: header, the full message, stats,
+ * one row per response. Goal cards add a line for their conditions; exit
+ * cards are just a header and stats.
  */
-function cardHeight(tracker: Tracker, n: TrackerNode): number {
+function cardHeight(tracker: Tracker, n: TrackerNode, body: (n: TrackerNode) => string): number {
+  if (n.kind === 'goal') return HEADER_H + STATS_H + (n.conditions ? COND_H : 0);
   if (n.kind !== 'message') return HEADER_H + STATS_H;
-  return HEADER_H + PREVIEW_H + STATS_H + responsesFrom(tracker, n.id).length * ROW_H + ADD_H;
+  return HEADER_H + previewHeight(body(n)) + STATS_H + responsesFrom(tracker, n.id).length * ROW_H;
 }
 
-function FlowBuilder({ store, tracker, stats, save, mutate, onShowPeople }: {
+function FlowBuilder({ store, tracker, stats, ctx, toConfirm, focusNode, onOpenContact, save, mutate, onShowPeople }: {
   store: Store;
   tracker: Tracker;
   stats: FlowStats;
+  ctx: QueryContext;
+  toConfirm: GoalToConfirm[];
+  focusNode: string | null;
+  onOpenContact: (id: string) => void;
   save: (t: Tracker, templates?: MessageTemplate[]) => Promise<unknown>;
   mutate: Mutate;
   onShowPeople: (nodeId: string) => void;
@@ -253,24 +311,27 @@ function FlowBuilder({ store, tracker, stats, save, mutate, onShowPeople }: {
   const [drag, setDrag] = useState<{ id: string; dx: number; dy: number; x: number; y: number } | null>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const templates = readTemplates(store);
+  useEffect(() => { if (focusNode) setSelected(focusNode); }, [focusNode]);
 
-  const auto = useMemo(() => autoPositions(tracker, (n) => cardHeight(tracker, n)), [tracker]);
+  /** What a message card previews: its template's current text. */
+  const bodyOf = (n: TrackerNode) => stepTemplate(store, n)?.body || '';
+  const heightOf = (n: TrackerNode) => cardHeight(tracker, n, bodyOf);
+  const auto = useMemo(() => autoPositions(tracker, heightOf),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [tracker, store.settings]);
   const pos = (n: TrackerNode) => {
     if (drag?.id === n.id) return { x: drag.x, y: drag.y };
     return n.x !== undefined && n.y !== undefined ? { x: n.x, y: n.y } : auto.get(n.id) || { x: 0, y: 0 };
   };
   const width = Math.max(800, ...tracker.nodes.map((n) => pos(n).x + CARD_W + PAD * 2));
-  const height = Math.max(480, ...tracker.nodes.map((n) => pos(n).y + cardHeight(tracker, n) + PAD * 2));
+  const height = Math.max(480, ...tracker.nodes.map((n) => pos(n).y + heightOf(n) + PAD * 2));
 
   const addStep = (kind: NodeKind) => {
     const now = Date.now();
     const title = kind === 'goal' ? 'Converted' : kind === 'exit' ? 'Closed' : 'New message';
+    // A message step starts with no template: one is made when its text is
+    // first saved, or it's linked to one that exists (MessageEditor).
     const node: TrackerNode = { id: newNodeId(now), kind, title };
-    let tpl: MessageTemplate | undefined;
-    if (kind === 'message') {
-      tpl = newStepTemplate(tracker.id, `${tracker.name} · ${title}`, '', templates.length, now);
-      node.templateId = tpl.id;
-    }
     // Next to whatever is selected, so it lands where you're working.
     const anchor = selected ? nodeById(tracker, selected) : undefined;
     if (anchor) {
@@ -278,7 +339,7 @@ function FlowBuilder({ store, tracker, stats, save, mutate, onShowPeople }: {
       node.x = p.x + CARD_W + 80;
       node.y = p.y;
     }
-    void save({ ...tracker, nodes: [...tracker.nodes, node] }, tpl ? [tpl] : undefined);
+    void save({ ...tracker, nodes: [...tracker.nodes, node] });
     setSelected(node.id);
   };
 
@@ -348,7 +409,7 @@ function FlowBuilder({ store, tracker, stats, save, mutate, onShowPeople }: {
                 const to = nodeById(tracker, r.to);
                 if (!from || !to) return null;
                 const a = pos(from), b = pos(to);
-                const x1 = a.x + CARD_W, y1 = a.y + HEADER_H + PREVIEW_H + STATS_H + i * ROW_H + ROW_H / 2;
+                const x1 = a.x + CARD_W, y1 = a.y + HEADER_H + previewHeight(bodyOf(from)) + STATS_H + i * ROW_H + ROW_H / 2;
                 const x2 = b.x, y2 = b.y + HEADER_H / 2;
                 const bend = Math.max(60, Math.abs(x2 - x1) / 2);
                 const active = selected === r.from || selected === r.to;
@@ -375,13 +436,15 @@ function FlowBuilder({ store, tracker, stats, save, mutate, onShowPeople }: {
                   node={n}
                   tpl={stepTemplate(store, n)}
                   stat={stats.steps.get(n.id)}
+                  height={heightOf(n)}
+                  confirm={toConfirm.filter((g) => g.goal.id === n.id).length}
+                  ctx={ctx}
                   selected={selected === n.id}
                   dragging={drag?.id === n.id}
                   style={{ left: p.x, top: p.y }}
                   onSelect={() => setSelected(n.id)}
                   onPointerDown={(e) => onPointerDown(e, n)}
                   onShowPeople={() => onShowPeople(n.id)}
-                  onAddResponse={() => setSelected(n.id)}
                 />
               );
             })}
@@ -396,6 +459,9 @@ function FlowBuilder({ store, tracker, stats, save, mutate, onShowPeople }: {
             tracker={tracker}
             node={sel}
             stat={stats.steps.get(sel.id)}
+            ctx={ctx}
+            toConfirm={toConfirm.filter((g) => g.goal.id === sel.id)}
+            onOpenContact={onOpenContact}
             save={save}
             mutate={mutate}
             onSelect={setSelected}
@@ -415,18 +481,21 @@ function FlowBuilder({ store, tracker, stats, save, mutate, onShowPeople }: {
   );
 }
 
-function NodeCard({ tracker, node, tpl, stat, selected, dragging, style, onSelect, onPointerDown, onShowPeople, onAddResponse }: {
+function NodeCard({ tracker, node, tpl, stat, height, confirm, ctx, selected, dragging, style, onSelect, onPointerDown, onShowPeople }: {
   tracker: Tracker;
   node: TrackerNode;
   tpl: MessageTemplate | undefined;
   stat: StepStat | undefined;
+  height: number;
+  /** Goal cards: people matching its conditions, waiting to be confirmed. */
+  confirm: number;
+  ctx: QueryContext;
   selected: boolean;
   dragging: boolean;
   style: React.CSSProperties;
   onSelect: () => void;
   onPointerDown: (e: React.PointerEvent) => void;
   onShowPeople: () => void;
-  onAddResponse: () => void;
 }) {
   const isStart = tracker.startNodeId === node.id;
   const accent = node.kind === 'goal' ? color.success.base : node.kind === 'exit' ? color.text.muted : color.accent.base;
@@ -442,7 +511,7 @@ function NodeCard({ tracker, node, tpl, stat, selected, dragging, style, onSelec
       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(); } }}
       onPointerDown={onPointerDown}
       style={{
-        position: 'absolute', width: CARD_W, height: cardHeight(tracker, node),
+        position: 'absolute', width: CARD_W, height,
         background: color.surface.raised, borderRadius: radius.md,
         border: `1px solid ${selected ? accent : color.border.subtle}`,
         boxShadow: selected ? `0 0 0 3px ${color.accent.subtle}, 0 4px 14px rgba(16,24,40,.12)` : dragging ? '0 8px 24px rgba(16,24,40,.2)' : '0 1px 3px rgba(16,24,40,.08)',
@@ -454,20 +523,29 @@ function NodeCard({ tracker, node, tpl, stat, selected, dragging, style, onSelec
         <span aria-hidden="true">{KIND_SYMBOL[node.kind]}</span>
         <Text size="body" weight="semibold" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{node.title}</Text>
         {isStart && <Pill fg={color.accent.base} bg={color.accent.subtle}>Start</Pill>}
+        {confirm > 0 && <Pill fg={color.warning.base} bg={color.warning.subtle} title="Match this goal's conditions — confirm in the panel on the right">{confirm} to confirm</Pill>}
         {versions > 1 && tpl && <Pill fg={color.text.secondary} bg={color.surface.sunken} title={`${versions} versions`}>{versionIndexLabel(tpl, currentVersionId(tpl))}</Pill>}
       </div>
       {node.kind === 'message' && (
-        <div style={{ height: PREVIEW_H, padding: '4px 10px', boxSizing: 'border-box' }}>
-          <div style={{
-            fontSize: 12, lineHeight: '17px', color: tpl?.body ? color.text.secondary : color.text.muted, fontStyle: tpl?.body ? undefined : 'italic',
-            overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical',
-            background: color.surface.sunken, borderRadius: radius.sm, padding: '2px 6px', height: 36,
+        <div style={{ height: previewHeight(tpl?.body || ''), padding: '4px 10px', boxSizing: 'border-box' }}>
+          <div data-testid="step-preview" style={{
+            fontSize: 12, lineHeight: `${PREVIEW_LINE_H}px`, color: tpl?.body ? color.text.secondary : color.text.muted, fontStyle: tpl?.body ? undefined : 'italic',
+            whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', overflow: 'hidden',
+            background: color.surface.sunken, borderRadius: radius.sm, padding: '2px 6px', height: '100%', boxSizing: 'border-box',
           }}>
-            {tpl ? (tpl.body || 'No message yet — write it in the panel on the right') : 'Message template missing'}
+            {tpl?.body || 'No message yet — write it in the panel on the right'}
           </div>
         </div>
       )}
-      <div style={{ height: STATS_H, display: 'flex', alignItems: 'center', gap: 8, padding: '0 10px', fontSize: 11, color: color.text.muted, borderBottom: responses.length || node.kind === 'message' ? `1px solid ${color.border.subtle}` : undefined }}>
+      {node.kind === 'goal' && node.conditions && (
+        <div title={describeQuery(node.conditions, ctx)} style={{
+          height: COND_H, padding: '4px 10px', boxSizing: 'border-box', fontSize: 11, lineHeight: '15px', color: color.text.secondary,
+          overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical',
+        }}>
+          ⚡ Met when: {describeQuery(node.conditions, ctx)}
+        </div>
+      )}
+      <div style={{ height: STATS_H, display: 'flex', alignItems: 'center', gap: 8, padding: '0 10px', fontSize: 11, color: color.text.muted, borderBottom: responses.length ? `1px solid ${color.border.subtle}` : undefined }}>
         <button
           type="button"
           onClick={(e) => { e.stopPropagation(); onShowPeople(); }}
@@ -499,26 +577,20 @@ function NodeCard({ tracker, node, tpl, stat, selected, dragging, style, onSelec
           </div>
         );
       })}
-      {node.kind === 'message' && (
-        <button
-          type="button"
-          onClick={(e) => { e.stopPropagation(); onAddResponse(); }}
-          style={{ height: ADD_H, width: '100%', border: 'none', background: 'none', textAlign: 'left', padding: '0 10px', fontSize: 12, color: color.accent.base, cursor: 'pointer' }}
-        >
-          + Add a response
-        </button>
-      )}
     </div>
   );
 }
 
 // ---- Inspector ------------------------------------------------------------------
 
-function StepInspector({ store, tracker, node, stat, save, mutate, onSelect }: {
+function StepInspector({ store, tracker, node, stat, ctx, toConfirm, onOpenContact, save, mutate, onSelect }: {
   store: Store;
   tracker: Tracker;
   node: TrackerNode;
   stat: StepStat | undefined;
+  ctx: QueryContext;
+  toConfirm: GoalToConfirm[];
+  onOpenContact: (id: string) => void;
   save: (t: Tracker, templates?: MessageTemplate[]) => Promise<unknown>;
   mutate: Mutate;
   onSelect: (id: string | null) => void;
@@ -540,14 +612,13 @@ function StepInspector({ store, tracker, node, stat, save, mutate, onSelect }: {
   const newTargetFor = (r: TrackerResponse, kind: NodeKind) => {
     const now = Date.now();
     const title = kind === 'goal' ? 'Converted' : kind === 'exit' ? 'Closed' : (r.outcome === 'exception' ? `Answer: ${r.label}` : 'Next message');
+    // No template until the new step's text is saved (see MessageEditor).
     const n: TrackerNode = { id: newNodeId(now), kind, title };
-    let t: MessageTemplate | undefined;
-    if (kind === 'message') { t = newStepTemplate(tracker.id, `${tracker.name} · ${title}`, '', templates.length, now); n.templateId = t.id; }
     void save({
       ...tracker,
       nodes: [...tracker.nodes, n],
       responses: tracker.responses.map((x) => (x.id === r.id ? { ...x, to: n.id } : x)),
-    }, t ? [t] : undefined);
+    });
   };
 
   return (
@@ -577,6 +648,20 @@ function StepInspector({ store, tracker, node, stat, save, mutate, onSelect }: {
             void save({ ...tracker, nodes: tracker.nodes.map((n) => (n.id === node.id ? { ...n, templateId: t.id } : n)) }, [t]);
           }}
           onSaveTemplate={(t) => void mutate([{ op: 'templateSave', template: t }])}
+        />
+      )}
+
+      {node.kind === 'goal' && (
+        <GoalConditions
+          key={node.id}
+          store={store}
+          tracker={tracker}
+          node={node}
+          ctx={ctx}
+          toConfirm={toConfirm}
+          onOpenContact={onOpenContact}
+          onSave={(conditions) => void putNode({ conditions })}
+          mutate={mutate}
         />
       )}
 
@@ -656,6 +741,82 @@ function StepInspector({ store, tracker, node, stat, save, mutate, onSelect }: {
   );
 }
 
+/**
+ * A goal's conditions — the advanced-search builder — and the people who match
+ * them, each waiting for a one-click confirm. Matching never moves anyone by
+ * itself: a tag added by mistake shouldn't count as a sale.
+ */
+function GoalConditions({ store, tracker, node, ctx, toConfirm, onOpenContact, onSave, mutate }: {
+  store: Store;
+  tracker: Tracker;
+  node: TrackerNode;
+  ctx: QueryContext;
+  toConfirm: GoalToConfirm[];
+  onOpenContact: (id: string) => void;
+  onSave: (conditions: QueryGroup | undefined) => void;
+  mutate: Mutate;
+}) {
+  const saved = node.conditions || emptyQuery();
+  const [draft, setDraft] = useState<QueryGroup>(saved);
+  const [editing, setEditing] = useState(!node.conditions);
+  const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
+  const inFlow = contactsIn(tracker.id, Object.values(store.conversations));
+  const wouldMatch = isQueryEmpty(draft) ? 0 : filterByQuery(inFlow.map((p) => p.conv), draft, ctx).length;
+  const confirm = (g: GoalToConfirm) => void mutate([{ op: 'trackerMove', conversationId: g.conv.id, trackerId: tracker.id, nodeId: node.id }]);
+  const notYet = (g: GoalToConfirm) => void mutate([{ op: 'trackerNotYet', conversationId: g.conv.id, trackerId: tracker.id, goalId: node.id }]);
+  return (
+    <>
+      <Section title="Reached when…" hint="Conditions, as in Contacts’ advanced search. People in this flow who match are proposed here and in the Messenger panel — you confirm each one.">
+        {editing ? (
+          <Stack gap="xs">
+            <div style={{ fontSize: 12 }}>
+              <QueryEditor query={draft} onChange={setDraft} tags={store.tags} tagGroups={store.tagGroups} fieldDefs={store.fieldDefs} savedSearches={store.savedSearches} />
+            </div>
+            <Text size="micro" tone="muted">
+              {isQueryEmpty(draft) ? 'No conditions — this goal is only reached by hand.' : `${wouldMatch} of ${inFlow.length} people in this flow match right now.`}
+            </Text>
+            <Stack direction="row" gap="xs">
+              <Button size="sm" variant="primary" disabled={!dirty} onClick={() => { onSave(isQueryEmpty(draft) ? undefined : draft); setEditing(isQueryEmpty(draft)); }}>Save conditions</Button>
+              {node.conditions && <Button size="sm" variant="ghost" onClick={() => { setDraft(saved); setEditing(false); }}>Cancel</Button>}
+            </Stack>
+          </Stack>
+        ) : (
+          <Stack gap="xs">
+            <Text size="small" tone="secondary">⚡ {describeQuery(saved, ctx)}</Text>
+            <Stack direction="row" gap="xs">
+              <Button size="sm" onClick={() => setEditing(true)}>Edit conditions</Button>
+              <Button size="sm" variant="ghost" onClick={() => { onSave(undefined); setDraft(emptyQuery()); setEditing(true); }}>Remove</Button>
+            </Stack>
+          </Stack>
+        )}
+      </Section>
+      {node.conditions && (
+        <Section title={`To confirm (${toConfirm.length})`} hint="They match the conditions but haven’t been moved here. Confirm counts them as converted; “Not yet” stops asking about them for this goal.">
+          {toConfirm.length === 0 ? <Text size="small" tone="muted">Nobody waiting.</Text> : (
+            <Stack gap="xs">
+              {toConfirm.length > 1 && (
+                <Button size="sm" variant="primary" onClick={() => void mutate(toConfirm.map((g) => ({ op: 'trackerMove' as const, conversationId: g.conv.id, trackerId: tracker.id, nodeId: node.id })))}>
+                  Confirm all {toConfirm.length}
+                </Button>
+              )}
+              {toConfirm.map((g) => (
+                <div key={g.conv.id} style={{ display: 'flex', alignItems: 'center', gap: 6, border: `1px solid ${color.border.subtle}`, borderRadius: radius.sm, padding: '4px 8px' }}>
+                  <button type="button" onClick={() => onOpenContact(g.conv.id)} style={{ flex: 1, minWidth: 0, textAlign: 'left', border: 'none', background: 'none', padding: 0, cursor: 'pointer', font: 'inherit', fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: color.text.primary }}>
+                    {g.conv.participantName || 'Unknown'}
+                  </button>
+                  <Text size="micro" tone="muted">at {nodeById(tracker, g.track.node)?.title || 'deleted step'}</Text>
+                  <Button size="sm" variant="primary" onClick={() => confirm(g)}>Confirm</Button>
+                  <Button size="sm" variant="ghost" onClick={() => notYet(g)}>Not yet</Button>
+                </div>
+              ))}
+            </Stack>
+          )}
+        </Section>
+      )}
+    </>
+  );
+}
+
 function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
   return (
     <div style={{ marginTop: space.lg, paddingTop: space.md, borderTop: `1px solid ${color.border.subtle}` }}>
@@ -687,7 +848,7 @@ function MessageEditor({ tpl, templates, stat, onLink, onCreate, onSaveTemplate 
         <Stack gap="xs">
           <Textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} placeholder="Hi {{firstName}}…" aria-label="Message text" />
           <Stack direction="row" gap="xs">
-            <Button size="sm" variant="primary" onClick={() => onCreate(text)}>Save as this step’s message</Button>
+            <Button size="sm" variant="primary" disabled={!text.trim()} onClick={() => onCreate(text)}>Save as this step’s message</Button>
             <Select value="" aria-label="Use a saved template" onChange={(e) => { if (e.target.value) onLink(e.target.value); }} style={{ flex: 1 }}>
               <option value="">…or use a saved template</option>
               {templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}

@@ -21,7 +21,7 @@ import {
   noticeAckIn, clearedFailureKeysIn, readLegacyNoticeState, clearLegacyNoticeState,
   writeFailedNoticeAck, writeClearedFailures, type LegacyNoticeState,
   QueueState, QueueMode, defaultQueueState, activeCampaigns, queueDepth,
-  pendingRecipientIndex, runnableCampaigns, resendableFailures, resendRoot,
+  pendingRecipientIndex, runnableCampaigns, resendableFailures, resendRoot, withInferredResends,
 } from '../campaigns';
 import { contactsOrigin, actionSource, resendRoute, readCampaignSource, viewChanged } from '../campaignSource';
 import type { CampaignSourcePart, CampaignSourceView } from '../campaigns';
@@ -434,7 +434,8 @@ export default function DashboardApp() {
   // Contacts limited to the people handed over from Follow-ups. A list of ids
   // rather than a query: several task conditions can be met by different tasks,
   // so no query is sure to find the same people.
-  const [onlyContacts, setOnlyContacts] = useState<{ ids: Set<string>; what: string; key: number } | null>(null);
+  // `select`: arrive with all of them ticked, so bulk actions apply at once.
+  const [onlyContacts, setOnlyContacts] = useState<{ ids: Set<string>; what: string; key: number; select?: boolean } | null>(null);
   // Switching workspace: nothing selected or open in the old one carries over.
   // An open contact from the other workspace would otherwise stay on screen,
   // and editing it would write a copy of it into this one.
@@ -1149,8 +1150,12 @@ export default function DashboardApp() {
     setBulkPresetResult(null);
   };
   useEffect(() => {
-    if (firstSelectionKey.current) { firstSelectionKey.current = false; return; }
+    if (firstSelectionKey.current) { firstSelectionKey.current = false; if (!onlyContacts?.select) return; }
     clearBulkSelection();
+    // "N sent" on a campaign: those people, already selected. The stale-id
+    // pass below trims any the list doesn't show (deleted since).
+    if (onlyContacts?.select) setSelectedIds(new Set(onlyContacts.ids));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectionResetKey]);
   // Same search, but a selected contact stopped matching it (a tag or field
   // edit moved it out). Deselect it, so the "N selected" count and every bulk
@@ -1583,10 +1588,16 @@ export default function DashboardApp() {
    * twice", but shown in Past sends under the original. Only failures not
    * already resent by a later run are offered — that run owns them now.
    */
-  const resendFailed = useCallback((c: Campaign) => {
-    const failed = resendableFailures(c, campaigns);
+  const resendFailed = useCallback((c: Campaign, only?: CampaignRecipient[]) => {
+    // Older resends are linked to their original here too (withInferredResends),
+    // so what's offered matches what Past sends shows.
+    const all = withInferredResends(campaigns);
+    c = all.find((o) => o.id === c.id) || c;
+    // `only`: the whole campaign's "not reached yet" (familyUnreached), from
+    // the campaign's card rather than one run's.
+    const failed = only || resendableFailures(c, all);
     const rootId = resendRoot(c);
-    const rootName = campaigns.find((o) => o.id === rootId)?.name || c.name.replace(/ \(resend\)$/, '');
+    const rootName = all.find((o) => o.id === rootId)?.name || c.name.replace(/ \(resend\)$/, '');
     // Only people still in the CRM can be shown in the picker at all. The rest
     // are counted in the note rather than silently dropped.
     const known = failed.filter((r) => store.conversations[r.threadId]);
@@ -1596,7 +1607,7 @@ export default function DashboardApp() {
       template: c.template,
       restrict: true,
       origin: resendRoute({ name: c.name, sentOn: formatDateTime(c.startedAt || c.createdAt), source: readCampaignSource(c.source) }),
-      note: `${known.length} failed send${known.length !== 1 ? 's' : ''} from “${c.name}”`
+      note: (only ? `${known.length} ${known.length !== 1 ? 'people' : 'person'} “${rootName}” hasn't reached in any run` : `${known.length} failed send${known.length !== 1 ? 's' : ''} from “${c.name}”`)
         + (missing > 0 ? ` · ${missing} no longer in your CRM, so they can't be re-sent from here` : ''),
       resendOf: { id: rootId, name: rootName },
     });
@@ -2259,6 +2270,13 @@ export default function DashboardApp() {
     setOnlyContacts({ ids: new Set(ids), what: `Follow-ups: ${what}`, key: Date.now() });
     setPage(0);
     go('contacts');
+  };
+
+  // "N sent" on a campaign card: exactly the people it reached, all selected,
+  // so a bulk tag / message / funnel move is one step away.
+  const showSentInContacts = (ids: string[], what: string) => {
+    viewContactsFromTasks(ids, what);
+    setOnlyContacts({ ids: new Set(ids), what, key: Date.now(), select: true });
   };
 
   // A contact card on the Conversation flows page: open them in Contacts.
@@ -3027,6 +3045,11 @@ export default function DashboardApp() {
             </div>
           )}
         </div>
+      ) : route === 'tracker' && betaOn ? (
+        // Conversation flows — full width and height, like Contacts: the canvas
+        // scrolls inside itself. In the centred 1100px column it left an empty
+        // band down the left and scrolled the inspector over the canvas.
+        <TrackerPanel store={store} mutate={mutateStore} onOpenContact={openContactById} />
       ) : route === 'tasks' ? (
         // Follow-ups — every task on every contact. Full height, like Contacts:
         // the list and the profile panel scroll on their own.
@@ -3071,10 +3094,6 @@ export default function DashboardApp() {
         )}
 
         {/* Automations — saved jobs that tag contacts from what Messenger shows. */}
-        {route === 'tracker' && betaOn && (
-          <TrackerPanel store={store} mutate={mutateStore} onOpenContact={openContactById} />
-        )}
-
         {route === 'automations' && (
           <AutomationsPanel
             store={store}
@@ -3226,6 +3245,7 @@ export default function DashboardApp() {
                 onViewHistory={() => setCampaignView('past')}
                 onCompose={() => setCampaignView('compose')}
                 onOpenFailure={openFailure}
+                onShowSent={showSentInContacts}
               />
             )}
 
@@ -3238,6 +3258,7 @@ export default function DashboardApp() {
                 onEditProfileUrl={editRecipientProfileUrl}
                 onCompose={() => setCampaignView('compose')}
                 onResendFailed={resendFailed}
+                onShowSent={showSentInContacts}
                 onShowInContacts={showCriteriaInContacts}
                 onViewProfile={(threadId) => {
                   const conv = store.conversations[threadId];

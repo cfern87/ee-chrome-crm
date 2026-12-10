@@ -7,6 +7,7 @@
 //
 //   --no-publish   build and zip only (what `npm run package` used to do)
 //   --staged       after approval, hold the release until you click Publish
+//   --skip-tests   don't run the full test suite first (emergency only)
 //
 // Run it deliberately before a submission — NOT from a git hook. Every build
 // bumps the version, so building here, on demand, means the filename always
@@ -92,15 +93,19 @@ function fail(message) {
   process.exit(1);
 }
 
-// 0. The security tests (every test named "security: …") must pass before
-//    anything is packaged or uploaded. docs/SECURITY_REVIEW_2026-12-03.md.
-//    --skip-security-tests exists for an emergency only.
-if (!args.has('--skip-security-tests')) {
-  console.log('  Running security tests ...\n');
+// 0. The FULL test suite must pass before anything is packaged or uploaded —
+//    this is the one place it runs. Feature work runs only the tests it adds or
+//    touches (to save time and tokens); the nightly deploy runs everything, so
+//    anything those narrower runs missed is caught before it ships. The
+//    security tests (every test named "security: …",
+//    docs/SECURITY_REVIEW_2026-12-03.md) are part of the suite.
+//    --skip-tests (or the older --skip-security-tests) is for an emergency only.
+if (!args.has('--skip-tests') && !args.has('--skip-security-tests')) {
+  console.log('  Running the full test suite ...\n');
   try {
-    execFileSync(process.execPath, [join(root, 'node_modules', 'vitest', 'vitest.mjs'), 'run', '-t', 'security:'], { cwd: extDir, stdio: 'inherit' });
+    execFileSync(process.execPath, [join(root, 'node_modules', 'vitest', 'vitest.mjs'), 'run'], { cwd: extDir, stdio: 'inherit' });
   } catch {
-    fail('Security tests failed. Nothing was packaged or uploaded.');
+    fail('The test suite failed. Nothing was packaged or uploaded.');
   }
 }
 

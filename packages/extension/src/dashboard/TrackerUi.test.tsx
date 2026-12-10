@@ -81,7 +81,7 @@ describe('flow page', () => {
   });
 
   it('offers the sales starter when there are no flows', () => {
-    const mutate = vi.fn(async () => EMPTY_STORE);
+    const mutate = vi.fn(async (_m: Mutation[]) => EMPTY_STORE);
     act(() => { root.render(<TrackerPanel store={EMPTY_STORE} mutate={mutate} onOpenContact={() => {}} />); });
     click(button('Start from the sales starter'));
     const batch = mutate.mock.calls[0][0] as Mutation[];
@@ -93,7 +93,7 @@ describe('flow page', () => {
 describe('contact card', () => {
   it('adds a contact to the flow in one click', () => {
     const s = makeStore([conv('c')]);
-    const mutate = vi.fn(async () => s);
+    const mutate = vi.fn(async (_m: Mutation[]) => s);
     act(() => { root.render(<ContactTracker conv={s.conversations.c} store={s} mutate={mutate} />); });
     click(button('+ Add to “Sales”'));
     expect(mutate).toHaveBeenCalledWith([{ op: 'trackerPlace', conversationId: 'c', trackerId: 'f1' }]);
@@ -108,7 +108,7 @@ describe('contact card', () => {
 
   it('logs a known response with one click', () => {
     const s = makeStore([placeIn(conv('c'), 'f1', 'pitch', 1)]);
-    const mutate = vi.fn(async () => s);
+    const mutate = vi.fn(async (_m: Mutation[]) => s);
     act(() => { root.render(<ContactTracker conv={s.conversations.c} store={s} mutate={mutate} />); });
     click(buttonStarting('⚠ Exception'));
     click(buttonStarting('Too expensive'));
@@ -117,7 +117,7 @@ describe('contact card', () => {
 
   it('adds a response that isn’t in the flow only after confirming the sentence', () => {
     const s = makeStore([placeIn(conv('c'), 'f1', 'pitch', 1)]);
-    const mutate = vi.fn(async () => s);
+    const mutate = vi.fn(async (_m: Mutation[]) => s);
     act(() => { root.render(<ContactTracker conv={s.conversations.c} store={s} mutate={mutate} />); });
     click(buttonStarting('⚠ Exception'));
     click(button('Something else…'));

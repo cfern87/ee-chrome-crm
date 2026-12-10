@@ -36,7 +36,7 @@ import { applyUiMutation, type UiMutation } from './uiPrefs';
 import { looksLikeName, isDamagedName } from './names';
 import { profileKey } from './csv';
 import {
-  trackerById, placeIn, recordSent, recordResponse, moveTo, removeFrom, nodeById, addResponse, putTracker,
+  trackerById, placeIn, recordSent, recordResponse, moveTo, removeFrom, dismissGoal, nodeById, addResponse, putTracker, sweepFlowTemplates,
   readTrackers, writeTrackers, normalizeTracker,
   type Outcome, type TrackerResponse, type TrackerNode, type Tracker,
 } from './tracker';
@@ -173,6 +173,9 @@ export type Mutation =
   | { op: 'trackerRespond'; conversationId: string; trackerId: string; nodeId: string; responseId?: string; outcome: Outcome; label?: string }
   | { op: 'trackerMove'; conversationId: string; trackerId: string; nodeId: string }
   | { op: 'trackerRemove'; conversationId: string; trackerId: string }
+  //   trackerNotYet — they matched goal `goalId`'s conditions but the user says
+  //   they haven't reached it: stop proposing that goal for them
+  | { op: 'trackerNotYet'; conversationId: string; trackerId: string; goalId: string }
   // …and the flow itself. trackerAddResponse is "add it to the flow" from a
   // contact: the response, plus the new step (and its message template) it
   // leads to when one was made for it, applied together so a trackerRespond
@@ -903,6 +906,7 @@ function applyOne(store: Store, m: Mutation, now: number): MutationOutcome {
     case 'trackerSent':
     case 'trackerRespond':
     case 'trackerMove':
+    case 'trackerNotYet':
     case 'trackerRemove': {
       const conv = store.conversations[m.conversationId];
       if (!conv) return { store, changed: false };
@@ -927,6 +931,8 @@ function applyOne(store: Store, m: Mutation, now: number): MutationOutcome {
         }, now);
       } else if (m.op === 'trackerMove') {
         if (nodeById(tracker!, m.nodeId)) updated = moveTo(conv, m.trackerId, m.nodeId, now);
+      } else if (m.op === 'trackerNotYet') {
+        if (nodeById(tracker!, m.goalId)) updated = dismissGoal(conv, m.trackerId, m.goalId, now);
       } else {
         updated = removeFrom(conv, m.trackerId, now);
       }
@@ -946,7 +952,7 @@ function applyOne(store: Store, m: Mutation, now: number): MutationOutcome {
       const next = copy(store);
       let settings = store.settings;
       if (m.template) settings = upsertTemplates(settings, [m.template], now);
-      next.settings = putTracker(settings, edited, now);
+      next.settings = sweepFlowTemplates(putTracker(settings, edited, now), now)!;
       return { store: next, changed: true };
     }
 
@@ -956,7 +962,9 @@ function applyOne(store: Store, m: Mutation, now: number): MutationOutcome {
       const next = copy(store);
       let settings = store.settings;
       if (m.templates?.length) settings = upsertTemplates(settings, m.templates, now);
-      next.settings = putTracker(settings, clean, now);
+      // A step relinked to another template, or deleted, may leave the empty
+      // one the flow made for it: gone with the same save (tracker.ts).
+      next.settings = sweepFlowTemplates(putTracker(settings, clean, now), now)!;
       return { store: next, changed: true };
     }
 
@@ -965,6 +973,8 @@ function applyOne(store: Store, m: Mutation, now: number): MutationOutcome {
       if (!all.some((t) => t.id === m.trackerId)) return { store, changed: false };
       const next = copy(store);
       let settings = writeTrackers(store.settings, all.filter((t) => t.id !== m.trackerId), now);
+      // Its empty, unused step templates go; messages with text stay.
+      settings = sweepFlowTemplates(settings, now)!;
       // Its messages stay (an action may send one) but stop being grouped under it.
       const tpls = readTemplates({ settings });
       if (tpls.some((t) => t.trackerId === m.trackerId)) {
