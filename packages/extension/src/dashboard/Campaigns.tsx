@@ -13,7 +13,7 @@ import { isInScope } from '../archiveScope';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Store, Tag, Conversation, SaveResult } from '../storage';
 import {
-  Campaign, CampaignRecipient, RecipientStatus, summarize, renderTemplate, DEFAULTS,
+  Campaign, CampaignRecipient, RecipientStatus, summarize, recentSends, renderTemplate, DEFAULTS,
   FailedSend, failureKey,
   QueueState, QueueMode, activeCampaigns, queueDepth,
   pendingRecipientIndex, runnableCampaigns, estimateCompletion, createCampaign,
@@ -2198,11 +2198,46 @@ export function ActiveCampaignCard({ campaign, queue, isNext, onChanged, doneAt,
               : null}
         </div>
       )}
+      <RecentSends campaign={campaign} />
       <AutoPausePanel campaign={campaign} onChanged={onChanged} />
       {resumeError && <div style={{ marginTop: 6, fontSize: 12, color: color.danger.base }}>{resumeError}</div>}
       <StopAtControl campaign={campaign} onChanged={onChanged} cut={campaign.status === 'paused' ? 0 : cut} />
     </div>
   );
+}
+
+/**
+ * The last few sends of a campaign, newest first, each with its outcome and
+ * when it happened — a glance at how the campaign is going without opening
+ * Past sends and expanding its card. Hidden until something has been sent.
+ */
+export function RecentSends({ campaign, limit = 5, divider = true }: { campaign: Campaign; limit?: number; /** A rule above it, for when it follows other card content. */ divider?: boolean }) {
+  const items = recentSends(campaign, limit);
+  if (items.length === 0) return null;
+  return (
+    <div data-testid="recent-sends" style={divider ? { marginTop: 10, borderTop: `1px solid ${color.border.subtle}`, paddingTop: 8 } : undefined}>
+      <div style={{ fontSize: 11, fontWeight: 700, color: color.text.muted, textTransform: 'uppercase', letterSpacing: 0.4, marginBottom: 4 }}>Recent sends</div>
+      {items.map(({ recipient: r, at }) => (
+        <div key={r.threadId} data-testid="recent-send" style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, padding: '2px 0', minWidth: 0 }}>
+          <span style={{ flex: 'none', fontWeight: 600, color: statusColor(r.status), width: 44 }}>{r.status === 'sent' ? 'Sent' : 'Failed'}</span>
+          <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: color.text.primary }} title={r.status === 'error' && r.error ? r.error : undefined}>
+            {r.participantName}
+            {r.status === 'error' && r.error && <span style={{ color: color.text.muted }}> · {r.error}</span>}
+          </span>
+          <span style={{ flex: 'none', color: color.text.muted }} title={formatDateTime(at)}>{sendTime(at)} · {formatRelativeTime(at)}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Clock time for a send today, date and time for an older one. */
+function sendTime(at: number, now = Date.now()): string {
+  const d = new Date(at);
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return d.toDateString() === new Date(now).toDateString()
+    ? time
+    : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
 }
 
 /** Where a campaign stands in the send plan, for its finish line. */
@@ -2666,6 +2701,11 @@ export function CampaignHistoryCard({ campaign, onChanged, store, onViewProfile,
           {actionError && (
             <div style={{ marginBottom: space.md }}>
               <Banner tone="danger" live>{actionError}</Banner>
+            </div>
+          )}
+          {recentSends(campaign, 1).length > 0 && (
+            <div style={{ marginBottom: 14 }}>
+              <RecentSends campaign={campaign} divider={false} />
             </div>
           )}
           {/* Controls for an in-flight campaign */}

@@ -577,6 +577,23 @@ export function summarize(c: Campaign) {
   return { total: c.recipients.length, sent, errors, pending };
 }
 
+/**
+ * The campaign's latest finished sends, newest first: confirmed sends by
+ * `sentAt`, failures by `failedAt`. For the "Recent sends" preview on a
+ * campaign's card, so the last few outcomes (and when) show without opening
+ * Past sends. Recipients still pending — or failed with no timestamp, from
+ * before `failedAt` existed — have no time to place them by and are left out.
+ */
+export function recentSends(c: Campaign, limit = 5): Array<{ recipient: CampaignRecipient; at: number }> {
+  const out: Array<{ recipient: CampaignRecipient; at: number }> = [];
+  for (const r of c.recipients) {
+    const at = r.status === 'sent' ? r.sentAt : r.status === 'error' ? r.failedAt : undefined;
+    if (at) out.push({ recipient: r, at });
+  }
+  out.sort((a, b) => b.at - a.at);
+  return out.slice(0, limit);
+}
+
 // ---- Persistence (chrome.storage.local) ----
 
 function localGet<T>(key: string): Promise<T | null> {
