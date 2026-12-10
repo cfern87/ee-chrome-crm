@@ -29,6 +29,11 @@ export interface NavItem<Id extends string = string> {
   count?: number;
 }
 
+export interface NavGroup<Id extends string = string> {
+  label: string;
+  items: NavItem<Id>[];
+}
+
 export interface AppShellProps<Id extends string = string> {
   nav: NavItem<Id>[];
   /**
@@ -38,6 +43,12 @@ export interface AppShellProps<Id extends string = string> {
    * then leave alone.
    */
   footerNav?: NavItem<Id>[];
+  /**
+   * Labelled groups listed after the main destinations — the Beta group, so a
+   * feature still in testing never reads as one of the finished places you
+   * work. A group with no items isn't drawn.
+   */
+  navGroups?: NavGroup<Id>[];
   /**
    * Extra content inserted directly under a nav item's button, keyed by that
    * item's id. Built for a live status preview (the send queue, while a
@@ -83,7 +94,7 @@ const RAIL_NARROW = 60;
 const TOPBAR_HEIGHT = 52;
 
 export function AppShell<Id extends string>({
-  nav, footerNav, navExtra, activeId, onNavigate,
+  nav, footerNav, navGroups, navExtra, activeId, onNavigate,
   railCollapsed, onToggleRail,
   title, meta, actions,
   contentScroll = true,
@@ -123,6 +134,7 @@ export function AppShell<Id extends string>({
       <Rail
         nav={nav}
         footerNav={footerNav}
+        navGroups={navGroups}
         navExtra={navExtra}
         activeId={activeId}
         onNavigate={onNavigate}
@@ -169,10 +181,11 @@ export function AppShell<Id extends string>({
 // --- Rail -----------------------------------------------------------------
 
 function Rail<Id extends string>({
-  nav, footerNav, navExtra, activeId, onNavigate, collapsed, onToggle,
+  nav, footerNav, navGroups, navExtra, activeId, onNavigate, collapsed, onToggle,
 }: {
   nav: NavItem<Id>[];
   footerNav?: NavItem<Id>[];
+  navGroups?: NavGroup<Id>[];
   navExtra?: Partial<Record<Id, React.ReactNode>>;
   activeId: Id;
   onNavigate: (id: Id) => void;
@@ -252,6 +265,26 @@ function Rail<Id extends string>({
           {item(entry)}
           {!collapsed && navExtra?.[entry.id]}
         </React.Fragment>
+      ))}
+
+      {navGroups?.filter((g) => g.items.length).map((g) => (
+        <div
+          key={g.label}
+          role="group"
+          aria-label={g.label}
+          style={{
+            display: 'flex', flexDirection: 'column', gap: space.xxs,
+            marginTop: space.md, paddingTop: space.sm,
+            borderTop: `1px dashed ${color.border.subtle}`,
+          }}
+        >
+          {collapsed ? (
+            <Text size="micro" weight="bold" tone="muted" style={{ textAlign: 'center', letterSpacing: 0.5 }}>{g.label.slice(0, 4).toUpperCase()}</Text>
+          ) : (
+            <Text size="micro" weight="bold" tone="muted" style={{ padding: `0 ${space.md}px`, letterSpacing: 0.8, textTransform: 'uppercase' }}>{g.label}</Text>
+          )}
+          {g.items.map(item)}
+        </div>
       ))}
 
       {/* Everything below this is pinned to the bottom of the rail. The spacer

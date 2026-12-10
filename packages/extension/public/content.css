@@ -1553,3 +1553,84 @@ select.fb-crm-field-input { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
   .fb-crm-funnel--flash { animation: none; box-shadow: 0 0 0 3px #f7b928; }
 }
+
+/* ---- Conversation flows (beta) — under the funnels ----
+   Outcome colours always travel with their symbol (✓ ✗ ⚠), never alone. */
+.fb-crm-tracker { margin: 6px 0 10px; }
+.fb-crm-tracker__beta {
+  font-size: 9px; font-weight: 800; letter-spacing: .5px;
+  color: #7c3aed; background: #f4f1ff; border-radius: 4px; padding: 1px 5px;
+}
+.fb-crm-tracker__card {
+  border: 1px solid #e4e6eb; border-radius: 8px; padding: 8px; margin: 4px 0 6px; background: #fff;
+}
+.fb-crm-tracker__head { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: 12px; }
+.fb-crm-tracker__flow { font-weight: 700; color: #1c1e21; }
+.fb-crm-tracker__at { color: #4b5563; font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.fb-crm-tracker__status {
+  margin-left: auto; font-size: 10px; font-weight: 700; border-radius: 10px; padding: 1px 7px; white-space: nowrap;
+  background: #f0f2f5; color: #4b5563;
+}
+.fb-crm-tracker__status--yourTurn { background: #e8f0fe; color: #065fd4; }
+.fb-crm-tracker__status--converted { background: #e6f5ec; color: #0a6f43; }
+.fb-crm-tracker__status--unknown { background: #fff8e1; color: #8a5a00; }
+.fb-crm-tracker__meta { font-size: 11px; color: #636a75; margin-top: 3px; }
+.fb-crm-tracker__next { background: #f8f9fa; border-radius: 6px; padding: 6px; margin-top: 6px; }
+.fb-crm-tracker__row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.fb-crm-tracker__label { font-size: 10px; font-weight: 700; color: #636a75; text-transform: uppercase; letter-spacing: .4px; margin-top: 6px; }
+.fb-crm-tracker__row .fb-crm-tracker__label { margin-top: 0; }
+.fb-crm-tracker__select {
+  flex: 1; min-width: 0; font-family: inherit; font-size: 12px; padding: 3px 4px;
+  border: 1px solid #7e8693; border-radius: 6px; background: #fff; color: #1c1e21;
+}
+.fb-crm-tracker__select--narrow { flex: 0 0 auto; width: 62px; }
+.fb-crm-tracker__msg {
+  font-size: 12px; line-height: 1.4; color: #1c1e21; white-space: pre-wrap; overflow-wrap: anywhere;
+  margin-top: 6px; max-height: 120px; overflow-y: auto;
+}
+.fb-crm-tracker__msg--empty { color: #636a75; font-style: italic; }
+.fb-crm-tracker__btn {
+  border: 1px solid #7e8693; background: #fff; color: #1c1e21; font-family: inherit; font-size: 12px;
+  font-weight: 600; padding: 4px 10px; border-radius: 6px; cursor: pointer;
+}
+.fb-crm-tracker__btn:hover { background: #f0f2f5; }
+.fb-crm-tracker__btn--primary { background: #065fd4; border-color: #065fd4; color: #fff; }
+.fb-crm-tracker__btn--primary:hover { background: #054eb0; }
+.fb-crm-tracker__btn[disabled] { opacity: .5; cursor: default; }
+.fb-crm-tracker__outcomes { display: flex; gap: 4px; margin-top: 4px; }
+.fb-crm-tracker__outcome {
+  flex: 1; font-family: inherit; font-size: 12px; font-weight: 700; padding: 6px 4px; border-radius: 6px; cursor: pointer;
+  border: 1px solid currentColor; background: #fff;
+}
+.fb-crm-tracker__outcome--yes { color: #0a6f43; }
+.fb-crm-tracker__outcome--no { color: #c9271b; }
+.fb-crm-tracker__outcome--exception { color: #8a5a00; }
+.fb-crm-tracker__outcome--yes:hover, .fb-crm-tracker__outcome--yes[aria-pressed="true"] { background: #e6f5ec; }
+.fb-crm-tracker__outcome--no:hover, .fb-crm-tracker__outcome--no[aria-pressed="true"] { background: #fef3f2; }
+.fb-crm-tracker__outcome--exception:hover, .fb-crm-tracker__outcome--exception[aria-pressed="true"] { background: #fff8e1; }
+.fb-crm-tracker__outcome[aria-pressed="true"] { box-shadow: inset 0 0 0 1px currentColor; }
+.fb-crm-tracker__chooser { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 6px; padding: 6px; border-radius: 6px; }
+.fb-crm-tracker__chooser--yes { background: #e6f5ec; }
+.fb-crm-tracker__chooser--no { background: #fef3f2; }
+.fb-crm-tracker__chooser--exception { background: #fff8e1; }
+.fb-crm-tracker__chooser > .fb-crm-tracker__row,
+.fb-crm-tracker__chooser > .fb-crm-tracker__input,
+.fb-crm-tracker__chooser > .fb-crm-tracker__hint,
+.fb-crm-tracker__chooser > .fb-crm-tracker__confirm { flex-basis: 100%; }
+.fb-crm-tracker__chip {
+  font-family: inherit; font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 12px; cursor: pointer;
+  background: #fff; border: 1px solid currentColor; max-width: 100%; overflow-wrap: anywhere; text-align: left;
+}
+.fb-crm-tracker__chip--yes { color: #0a6f43; }
+.fb-crm-tracker__chip--no { color: #c9271b; }
+.fb-crm-tracker__chip--exception { color: #8a5a00; }
+.fb-crm-tracker__hint { font-size: 11px; color: #4b5563; }
+.fb-crm-tracker__input {
+  box-sizing: border-box; width: 100%; font-family: inherit; font-size: 12px; padding: 4px 6px;
+  border: 1px solid #7e8693; border-radius: 6px; background: #fff; color: #1c1e21;
+}
+.fb-crm-tracker__confirm { font-size: 12px; font-weight: 600; color: #1c1e21; line-height: 1.35; overflow-wrap: anywhere; }
+.fb-crm-tracker__foot { margin-top: 8px; padding-top: 6px; border-top: 1px solid #f0f2f5; }
+.fb-crm-tracker__notice { font-size: 12px; color: #0a6f43; margin: 2px 0 6px; }
+.fb-crm-tracker__add { display: flex; gap: 6px; align-items: center; margin-top: 4px; }
+.fb-crm-tracker select:focus, .fb-crm-tracker input:focus, .fb-crm-tracker button:focus-visible { outline: 2px solid #065fd4; outline-offset: -1px; }

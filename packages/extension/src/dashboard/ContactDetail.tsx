@@ -22,6 +22,9 @@ import { funnelsFor, hiddenFunnelIds, describeStage, stagePosition, stageTitle, 
 import { ContactQuickActions, ContactWorkspace, type QuickActionsState } from './ContactExtras';
 import { ContactTasks, type TaskHandlers } from './TasksPanel';
 import { TagPicker } from './TagPicker';
+import { ContactTracker } from './ContactTracker';
+import { BETA_PREF } from '../tracker';
+import type { Mutation } from '../mutations';
 import {
   displayHistory, groupHistory, messageFromArg, actorEmail,
   type AutomationChange, type AutomationRunInfo, type HistoryEvent,
@@ -491,9 +494,12 @@ export interface ConvDetailProps {
   onCreateTag: (name: string, tagColor: string) => void;
   /** This contact was moved to another workspace, so it is gone from here. */
   onMoved: (conversationId: string) => void;
+  /** Typed edits — the conversation tracker (beta) writes through these. Absent = no tracker card. */
+  mutate?: (mutations: Mutation[]) => Promise<unknown>;
 }
 
-export function ConvDetail({ conv, store, fieldDefs, deleteConfirm, deleteConfirm2, grouped, taskHandlers, onClose, onDelete, onArchive, onOpen, onRemoveTag, onAddTag, onSetChoice, onSetStage, onSetCustomField, onRename, onSetProfileUrl, onStartDelete, onConfirmDelete1, onCancelDelete, quickActions, onSetFunnelHidden, onRemoveFromFunnel, onCreateTag, onMoved }: ConvDetailProps) {
+export function ConvDetail({ conv, store, fieldDefs, deleteConfirm, deleteConfirm2, grouped, taskHandlers, onClose, onDelete, onArchive, onOpen, onRemoveTag, onAddTag, onSetChoice, onSetStage, onSetCustomField, onRename, onSetProfileUrl, onStartDelete, onConfirmDelete1, onCancelDelete, quickActions, onSetFunnelHidden, onRemoveFromFunnel, onCreateTag, onMoved, mutate }: ConvDetailProps) {
+  const [beta] = useSyncedPref<boolean>(BETA_PREF, false);
   // Single-choice groups get their own dropdown (below the funnels), so their
   // tags aren't offered again in "add tag". Applied ones still show as chips.
   const isChoiceTag = useCallback((t: Tag) => !!t.groupId && tagGroupMode(store.tagGroups[t.groupId]) === 'single', [store.tagGroups]);
@@ -683,6 +689,10 @@ export function ConvDetail({ conv, store, fieldDefs, deleteConfirm, deleteConfir
           ))}
         </div>
       )}
+
+      {/* Conversation tracker (beta) — right under the funnels: the funnel says
+          where they are, this says what to send next and logs how they answered. */}
+      {beta && mutate && <ContactTracker conv={conv} store={store} mutate={mutate} />}
 
       {/* Single-choice groups — one dropdown each, like a field. */}
       {choiceGroups.length > 0 && (

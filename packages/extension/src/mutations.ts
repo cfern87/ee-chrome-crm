@@ -36,6 +36,12 @@ import { applyUiMutation, type UiMutation } from './uiPrefs';
 import { looksLikeName, isDamagedName } from './names';
 import { profileKey } from './csv';
 import {
+  trackerById, placeIn, recordSent, recordResponse, moveTo, removeFrom, nodeById, addResponse, putTracker,
+  readTrackers, writeTrackers, normalizeTracker,
+  type Outcome, type TrackerResponse, type TrackerNode, type Tracker,
+} from './tracker';
+import { readTemplates, writeTemplates, type MessageTemplate } from './templates';
+import {
   tasksOf, normalizeTask, patchTask, pruneDoneTasks,
   type FollowUpTask, type TaskPatch,
 } from './tasks';
@@ -154,6 +160,29 @@ export type Mutation =
   // Upgrade every contact whose stored profile URL matches this page with the
   // canonical thread id read off it.
   | { op: 'resolveProfileThread'; profileKey: string; threadId: string; chatUrl: string }
+  // Conversation tracker (beta, tracker.ts). A contact's place in a flow…
+  //   trackerPlace — put them in a flow at a step (left alone if already in
+  //                  it, unless `restart`)
+  //   trackerSent  — a step's message went out, as version `versionId`
+  //   trackerRespond — they answered `nodeId`; a `responseId` from the flow
+  //                  decides where they go next (read from the flow when this
+  //                  is applied, so a just-edited arrow is honoured)
+  //   trackerMove / trackerRemove — by hand
+  | { op: 'trackerPlace'; conversationId: string; trackerId: string; nodeId?: string; restart?: boolean }
+  | { op: 'trackerSent'; conversationId: string; trackerId: string; nodeId: string; versionId?: string }
+  | { op: 'trackerRespond'; conversationId: string; trackerId: string; nodeId: string; responseId?: string; outcome: Outcome; label?: string }
+  | { op: 'trackerMove'; conversationId: string; trackerId: string; nodeId: string }
+  | { op: 'trackerRemove'; conversationId: string; trackerId: string }
+  // …and the flow itself. trackerAddResponse is "add it to the flow" from a
+  // contact: the response, plus the new step (and its message template) it
+  // leads to when one was made for it, applied together so a trackerRespond
+  // later in the same batch already sees the arrow.
+  | { op: 'trackerAddResponse'; trackerId: string; response: TrackerResponse; node?: TrackerNode; template?: MessageTemplate }
+  // The builder's edits: a whole flow (and any templates it created or
+  // revised) saved as records — merged against a fresh store, never a stale one.
+  | { op: 'trackerSave'; tracker: Tracker; templates?: MessageTemplate[] }
+  | { op: 'trackerDelete'; trackerId: string }
+  | { op: 'templateSave'; template: MessageTemplate }
   // How the user likes things shown. Always sent to the Personal workspace.
   | UiMutation;
 
@@ -870,9 +899,103 @@ function applyOne(store: Store, m: Mutation, now: number): MutationOutcome {
       return withTasks(store, conv, current.map((t) => (t.done ? t : patchTask(t, { done: true }, now))), now);
     }
 
+    case 'trackerPlace':
+    case 'trackerSent':
+    case 'trackerRespond':
+    case 'trackerMove':
+    case 'trackerRemove': {
+      const conv = store.conversations[m.conversationId];
+      if (!conv) return { store, changed: false };
+      const tracker = trackerById(store, m.trackerId);
+      // A flow deleted on another machine: nothing to place anyone in. Removal
+      // still works, so a contact can't be stuck holding a dead flow.
+      if (!tracker && m.op !== 'trackerRemove') return { store, changed: false, conversationId: conv.id };
+      let updated = conv;
+      if (m.op === 'trackerPlace') {
+        const node = nodeById(tracker!, m.nodeId) ? m.nodeId! : tracker!.startNodeId;
+        if (node) updated = placeIn(conv, m.trackerId, node, now, !!m.restart);
+      } else if (m.op === 'trackerSent') {
+        if (nodeById(tracker!, m.nodeId)) updated = recordSent(conv, m.trackerId, m.nodeId, m.versionId, now);
+      } else if (m.op === 'trackerRespond') {
+        const def = m.responseId ? tracker!.responses.find((r) => r.id === m.responseId) : undefined;
+        updated = recordResponse(conv, m.trackerId, {
+          nodeId: m.nodeId,
+          responseId: def?.id,
+          outcome: def?.outcome ?? m.outcome,
+          label: def?.label ?? m.label,
+          to: def?.to,
+        }, now);
+      } else if (m.op === 'trackerMove') {
+        if (nodeById(tracker!, m.nodeId)) updated = moveTo(conv, m.trackerId, m.nodeId, now);
+      } else {
+        updated = removeFrom(conv, m.trackerId, now);
+      }
+      if (updated === conv) return { store, changed: false, conversationId: conv.id };
+      const next = copy(store);
+      next.conversations[conv.id] = updated;
+      return { store: next, changed: true, conversationId: conv.id };
+    }
+
+    case 'trackerAddResponse': {
+      const tracker = trackerById(store, m.trackerId);
+      if (!tracker || tracker.responses.some((r) => r.id === m.response.id)) return { store, changed: false };
+      let withNode = tracker;
+      if (m.node && !nodeById(tracker, m.node.id)) withNode = { ...tracker, nodes: [...tracker.nodes, m.node] };
+      const edited = addResponse(withNode, m.response);
+      if (edited === withNode && withNode === tracker) return { store, changed: false };
+      const next = copy(store);
+      let settings = store.settings;
+      if (m.template) settings = upsertTemplates(settings, [m.template], now);
+      next.settings = putTracker(settings, edited, now);
+      return { store: next, changed: true };
+    }
+
+    case 'trackerSave': {
+      const clean = normalizeTracker(m.tracker);
+      if (!clean) return { store, changed: false };
+      const next = copy(store);
+      let settings = store.settings;
+      if (m.templates?.length) settings = upsertTemplates(settings, m.templates, now);
+      next.settings = putTracker(settings, clean, now);
+      return { store: next, changed: true };
+    }
+
+    case 'trackerDelete': {
+      const all = readTrackers(store);
+      if (!all.some((t) => t.id === m.trackerId)) return { store, changed: false };
+      const next = copy(store);
+      let settings = writeTrackers(store.settings, all.filter((t) => t.id !== m.trackerId), now);
+      // Its messages stay (an action may send one) but stop being grouped under it.
+      const tpls = readTemplates({ settings });
+      if (tpls.some((t) => t.trackerId === m.trackerId)) {
+        settings = writeTemplates(settings, tpls.map((t) => {
+          if (t.trackerId !== m.trackerId) return t;
+          const { trackerId: _gone, ...rest } = t;
+          return rest;
+        }), now);
+      }
+      next.settings = settings;
+      return { store: next, changed: true };
+    }
+
+    case 'templateSave': {
+      const next = copy(store);
+      next.settings = upsertTemplates(store.settings, [m.template], now);
+      return { store: next, changed: true };
+    }
+
     default:
       return { store, changed: false };
   }
+}
+
+/** `settings` with these templates added or replaced (by id). */
+function upsertTemplates(settings: Store['settings'], templates: MessageTemplate[], now: number): Store['settings'] {
+  const all = readTemplates({ settings });
+  const byId = new Map(templates.map((t) => [t.id, t]));
+  const next = all.map((t) => byId.get(t.id) || t);
+  for (const t of templates) if (!all.some((x) => x.id === t.id)) next.push({ ...t, order: next.length });
+  return writeTemplates(settings, next, now);
 }
 
 /** Store `tasks` on `conv` (pruning old finished ones) and stamp the contact. */

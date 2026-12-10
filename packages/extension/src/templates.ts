@@ -25,11 +25,37 @@ export interface MessageTemplate {
   order: number;
   createdAt: number;
   updatedAt?: number;
+  /**
+   * Conversation tracker (tracker.ts): the flow this message belongs to. Only
+   * groups it in the template library — any surface can still use it.
+   */
+  trackerId?: string;
+  /**
+   * Revisions of this message ("Create revision"). Absent on a template that
+   * was never revised: it has one implicit version, its `body`. Once present,
+   * `body` is always the text of `currentVersion`, so every reader that only
+   * knows `body` keeps sending the current one.
+   */
+  versions?: TemplateVersion[];
+  currentVersion?: string;
 }
+
+/** One revision of a template's text. */
+export interface TemplateVersion {
+  id: string;
+  body: string;
+  createdAt: number;
+  /** Why it was revised ("shorter opener"). */
+  note?: string;
+}
+
+/** Most revisions kept per template; the oldest unused one goes first. */
+export const MAX_TEMPLATE_VERSIONS = 12;
 
 export const TEMPLATES_KEY = 'messageTemplates';
 export const TEMPLATES_DELETED_KEY = 'messageTemplatesDeleted';
-export const MAX_TEMPLATES = 50;
+// Raised from 50 when conversation-tracker messages started living here too.
+export const MAX_TEMPLATES = 120;
 
 export function readTemplates(store: Pick<Store, 'settings'>): MessageTemplate[] {
   return allTemplatesIn(store.settings as SettingsBag).slice(0, MAX_TEMPLATES);
@@ -61,7 +87,89 @@ function normalizeTemplate(raw: unknown): MessageTemplate | null {
     order: typeof o.order === 'number' ? o.order : 0,
     createdAt: typeof o.createdAt === 'number' ? o.createdAt : 0,
     ...(typeof o.updatedAt === 'number' ? { updatedAt: o.updatedAt } : {}),
+    ...(typeof o.trackerId === 'string' && o.trackerId ? { trackerId: o.trackerId } : {}),
+    ...normalizeVersions(o),
   };
+}
+
+function normalizeVersions(o: Record<string, unknown>): Pick<MessageTemplate, 'versions' | 'currentVersion'> {
+  if (!Array.isArray(o.versions)) return {};
+  const versions: TemplateVersion[] = [];
+  for (const raw of o.versions) {
+    if (!raw || typeof raw !== 'object') continue;
+    const v = raw as Record<string, unknown>;
+    if (typeof v.id !== 'string' || !v.id || typeof v.body !== 'string') continue;
+    versions.push({
+      id: v.id,
+      body: v.body,
+      createdAt: typeof v.createdAt === 'number' ? v.createdAt : 0,
+      ...(typeof v.note === 'string' && v.note.trim() ? { note: v.note } : {}),
+    });
+  }
+  if (!versions.length) return {};
+  const current = typeof o.currentVersion === 'string' && versions.some((v) => v.id === o.currentVersion)
+    ? o.currentVersion : versions[versions.length - 1].id;
+  return { versions, currentVersion: current };
+}
+
+// ---- Revisions --------------------------------------------------------------
+
+/**
+ * Every version of a template, oldest first. A template never revised has one,
+ * synthesized from its body with the id 'v1' — the id its sends are recorded
+ * under, so the first real revision keeps that history attached.
+ */
+export function templateVersions(t: MessageTemplate): TemplateVersion[] {
+  if (t.versions?.length) return t.versions;
+  return [{ id: 'v1', body: t.body, createdAt: t.createdAt }];
+}
+
+/** The id of the version `body` currently holds. */
+export function currentVersionId(t: MessageTemplate): string {
+  return t.versions?.length ? (t.currentVersion || t.versions[t.versions.length - 1].id) : 'v1';
+}
+
+/** "v3" — a version's position, which is how people talk about them. */
+export function versionLabel(t: MessageTemplate, versionId: string | undefined): string {
+  const i = templateVersions(t).findIndex((v) => v.id === versionId);
+  return i >= 0 ? `v${i + 1}` : 'v?';
+}
+
+/** The text of one version, or the current text when it's unknown. */
+export function versionBody(t: MessageTemplate, versionId: string | undefined): string {
+  return templateVersions(t).find((v) => v.id === versionId)?.body ?? t.body;
+}
+
+/**
+ * "Create revision": a new version with `body`, made current. The message
+ * keeps its id, its place in every flow and action, and its earlier versions.
+ */
+export function createRevision(t: MessageTemplate, body: string, note = '', now = Date.now()): MessageTemplate {
+  const existing = templateVersions(t);
+  const id = `v_${now.toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+  let versions = [...existing, { id, body, createdAt: now, ...(note.trim() ? { note: note.trim() } : {}) }];
+  // Over the cap: drop the oldest version that isn't the one being replaced.
+  while (versions.length > MAX_TEMPLATE_VERSIONS) versions = versions.slice(1);
+  return { ...t, body, versions, currentVersion: id, updatedAt: now };
+}
+
+/** Make an earlier (or later) version the one that is sent. */
+export function useVersion(t: MessageTemplate, versionId: string, now = Date.now()): MessageTemplate {
+  const versions = templateVersions(t);
+  const v = versions.find((x) => x.id === versionId);
+  if (!v) return t;
+  return { ...t, body: v.body, versions, currentVersion: v.id, updatedAt: now };
+}
+
+/**
+ * A plain edit of the current text. On a revised template it edits the
+ * current version in place (a typo fix is not a new version); on one never
+ * revised it is just the body.
+ */
+export function editCurrentVersion(t: MessageTemplate, body: string, now = Date.now()): MessageTemplate {
+  if (!t.versions?.length) return { ...t, body, updatedAt: now };
+  const cur = currentVersionId(t);
+  return { ...t, body, versions: t.versions.map((v) => (v.id === cur ? { ...v, body } : v)), updatedAt: now };
 }
 
 export const TEMPLATE_COLLECTION: SettingsCollection<MessageTemplate> = {

@@ -35,6 +35,7 @@ import {
 } from '../ui/primitives';
 import { useIgnoredDuplicates, useSyncedPref } from '../ui/prefs';
 import { PRODUCT_SLUG } from '../product';
+import { BETA_PREF } from '../tracker';
 import {
   MachineView, sendBg, ensureSignedIn, downloadText, tsStamp, formatBytes, formatDateTime,
   formatRelativeTime, formatCountdown, minutes, getNextDriveSyncAt,
@@ -267,6 +268,7 @@ export function SettingsPanel({ store, updateStore, conversations, tags, syncUsa
 
       <SendingPaceSettings store={store} updateStore={updateStore} />
       <FailureStreakSettings store={store} updateStore={updateStore} />
+      <BetaFeaturesSettings />
       </>
       )}
 
@@ -1834,6 +1836,29 @@ export function CaptureDiagnostics({ store }: { store: Store }) {
             : 'For one contact only, use the small ⌗ next to their name in the contact detail.'}
         </Text>
       </Stack>
+    </Card>
+  );
+}
+
+/**
+ * Settings → Behavior → Beta features. One synced switch (uiPrefs.ts), so a
+ * beta feature is on or off on every computer at once. While on, the rail
+ * gains a separate "Beta" group and the Messenger panel shows beta sections.
+ */
+function BetaFeaturesSettings() {
+  const [beta, setBeta] = useSyncedPref<boolean>(BETA_PREF, false);
+  return (
+    <Card style={{ marginTop: space.md }}>
+      <Text as="h3" size="strong" weight="bold" style={{ margin: 0 }}>Beta features</Text>
+      <div style={{ padding: `${space.sm}px ${space.md}px`, background: color.surface.sunken, borderRadius: radius.sm, marginTop: space.md }}>
+        <Toggle label="Show beta features" checked={beta} onChange={(e) => setBeta(e.target.checked)} />
+      </div>
+      <Text as="p" size="micro" tone="muted" leading="relaxed" style={{ margin: `${space.md}px 0 0` }}>
+        Features still being tested, listed under <strong>Beta</strong> in the left menu. Now:{' '}
+        <strong>Conversation flows</strong> — map how a sales conversation should go, log each person’s positive,
+        negative or exception responses (in Messenger, under the funnels), and see which messages convert.
+        Turning this off hides them; nothing you set up is deleted.
+      </Text>
     </Card>
   );
 }

@@ -7,7 +7,9 @@ import React, { useState } from 'react';
 import type { Store, SaveResult } from '../storage';
 import {
   readTemplates, writeTemplates, newTemplate, MAX_TEMPLATES, type MessageTemplate,
+  templateVersions, currentVersionId, versionLabel, createRevision, editCurrentVersion,
 } from '../templates';
+import { readTrackers } from '../tracker';
 import {
   Banner, Button, Card, EmptyState, Input, Select, Stack, Text, Textarea, color, radius, space,
 } from '../ui/primitives';
@@ -164,17 +166,34 @@ export function MessageTemplatesPanel({ store, updateStore, onUse }: {
     setDraftName(t?.name || '');
     setDraftBody(t?.body || '');
   };
-  const save = async () => {
+  // `asRevision`: keep the old text as an earlier version and send this one
+  // from now on (templates.ts createRevision) — same template, same links.
+  const save = async (asRevision = false) => {
     if (!draftName.trim() || !draftBody.trim()) return;
     const next = editing === 'new'
       ? [...templates, newTemplate(draftName, draftBody, templates.length)]
-      : templates.map((t) => (t.id === editing ? { ...t, name: draftName.trim(), body: draftBody } : t));
+      : templates.map((t) => {
+        if (t.id !== editing) return t;
+        const named = { ...t, name: draftName.trim() };
+        if (draftBody === t.body) return named;
+        return asRevision ? createRevision(named, draftBody) : editCurrentVersion(named, draftBody);
+      });
     await saveTemplates(store, updateStore, next);
     setEditing(null);
   };
+  // Flow messages are listed under their flow; ungrouped templates first.
+  const flows = readTrackers(store);
+  const groupOf = (t: MessageTemplate) => (t.trackerId && flows.some((f) => f.id === t.trackerId) ? t.trackerId : '');
+  const groups = [
+    { id: '', title: '', list: templates.filter((t) => !groupOf(t)) },
+    ...flows.map((f) => ({ id: f.id, title: `Conversation flow · ${f.name}`, list: templates.filter((t) => groupOf(t) === f.id) })),
+  ].filter((g) => g.list.length);
   const move = async (id: string, delta: number) => {
     const i = templates.findIndex((t) => t.id === id);
-    const j = i + delta;
+    // Within its own group: the next template up or down that shares it.
+    const group = groupOf(templates[i]);
+    let j = i + delta;
+    while (j >= 0 && j < templates.length && groupOf(templates[j]) !== group) j += delta;
     if (i < 0 || j < 0 || j >= templates.length) return;
     const next = templates.slice();
     [next[i], next[j]] = [next[j], next[i]];
@@ -184,6 +203,10 @@ export function MessageTemplatesPanel({ store, updateStore, onUse }: {
     setConfirmDelete(null);
     await saveTemplates(store, updateStore, templates.filter((t) => t.id !== id));
   };
+
+  const edited = editing && editing !== 'new' ? templates.find((t) => t.id === editing) : undefined;
+  const editedBody = edited?.body ?? '';
+  const editedHasVersions = !!edited?.versions?.length;
 
   const editor = (
     <Card style={{ border: `1px solid ${color.accent.base}` }}>
@@ -211,7 +234,18 @@ export function MessageTemplatesPanel({ store, updateStore, onUse }: {
           Quick actions, automations and scheduled campaigns linked to this template send the new text from now on.
         </Text>
         <Stack direction="row" gap="sm">
-          <Button variant="primary" disabled={!draftName.trim() || !draftBody.trim()} onClick={() => void save()}>Save template</Button>
+          <Button variant="primary" disabled={!draftName.trim() || !draftBody.trim()} onClick={() => void save()}>
+            {editing !== 'new' && editedHasVersions ? 'Save edit' : 'Save template'}
+          </Button>
+          {editing !== 'new' && (
+            <Button
+              disabled={!draftBody.trim() || draftBody === editedBody}
+              onClick={() => void save(true)}
+              title="Keep the current text as an earlier version, and send this one from now on — the same template, so everything linked to it follows"
+            >
+              Create revision
+            </Button>
+          )}
           <Button variant="ghost" onClick={() => setEditing(null)}>Cancel</Button>
         </Stack>
       </Stack>
@@ -249,15 +283,25 @@ export function MessageTemplatesPanel({ store, updateStore, onUse }: {
 
       {templates.length >= MAX_TEMPLATES && <Banner tone="info">You have the maximum of {MAX_TEMPLATES} templates.</Banner>}
 
-      {templates.map((t, i) => (editing === t.id ? <React.Fragment key={t.id}>{editor}</React.Fragment> : (
+      {groups.map((g) => (
+        <React.Fragment key={g.id || 'plain'}>
+        {g.title && <Text as="h3" size="small" weight="bold" tone="muted" style={{ margin: `${space.sm}px 0 0`, textTransform: 'uppercase', letterSpacing: 0.5 }}>{g.title}</Text>}
+        {g.list.map((t, gi) => (editing === t.id ? <React.Fragment key={t.id}>{editor}</React.Fragment> : (
         <Card key={t.id}>
           <Stack gap="xs">
             <Stack direction="row" gap="sm" align="center" wrap>
-              <Text size="body" weight="semibold" style={{ flex: 1, minWidth: 160 }}>{t.name}</Text>
+              <Text size="body" weight="semibold" style={{ flex: 1, minWidth: 160 }}>
+                {t.name}
+                {templateVersions(t).length > 1 && (
+                  <Text size="micro" tone="muted" style={{ marginLeft: space.xs }}>
+                    {versionLabel(t, currentVersionId(t))} of {templateVersions(t).length} versions
+                  </Text>
+                )}
+              </Text>
               {onUse && <Button size="sm" variant="secondary" onClick={() => onUse(t.body)}>Use in a bulk send</Button>}
               <Button size="sm" variant="ghost" onClick={() => startEdit(t)} disabled={editing !== null}>Edit</Button>
-              <Button size="sm" variant="ghost" onClick={() => void move(t.id, -1)} disabled={i === 0} title="Move up">↑</Button>
-              <Button size="sm" variant="ghost" onClick={() => void move(t.id, 1)} disabled={i === templates.length - 1} title="Move down">↓</Button>
+              <Button size="sm" variant="ghost" onClick={() => void move(t.id, -1)} disabled={gi === 0} title="Move up">↑</Button>
+              <Button size="sm" variant="ghost" onClick={() => void move(t.id, 1)} disabled={gi === g.list.length - 1} title="Move down">↓</Button>
               {confirmDelete === t.id ? (
                 <>
                   <Button size="sm" variant="danger-solid" onClick={() => void remove(t.id)}>Delete?</Button>
@@ -271,6 +315,8 @@ export function MessageTemplatesPanel({ store, updateStore, onUse }: {
           </Stack>
         </Card>
       )))}
+        </React.Fragment>
+      ))}
     </Stack>
   );
 }

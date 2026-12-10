@@ -154,7 +154,7 @@ import {
   type WebhookEvent, type PendingEvent, type WebhookConfig, type WebhookDelivery,
 } from './webhooks';
 import { webhookFailureArg, type AutomationChange } from './history';
-import { webhookSendsFor, isDestructive } from './presets';
+import { webhookSendsFor, isDestructive, campaignSendsFor } from './presets';
 
 const TICK_ALARM = 'crm-campaign-tick';
 const WATCHDOG_ALARM = 'crm-campaign-watchdog';
@@ -2191,6 +2191,39 @@ async function applyAutomationActionsInner(
       await noteAutomationMessaged(automation.id, mp.recipients.map((r) => r.threadId));
     }
   }
+  // "Send their next flow message" steps (tracker.ts): one campaign per flow
+  // step, from the same pre-edit snapshot as the edits — which is also where
+  // stepsFor recorded each send. Pressed buttons queue these themselves.
+  const flowSteps = automation.steps.filter((st) => st.kind === 'trackerSendNext');
+  if (flowSteps.length) {
+    const convs = ids.map((id) => store.conversations[id]).filter((c): c is Conversation => !!c);
+    for (const send of campaignSendsFor({ ...asPreset, steps: flowSteps }, convs, store)) {
+      if (!send.recipients.length) continue;
+      const res = await startCampaign({
+        template: send.template,
+        recipients: send.recipients,
+        dryRun: send.dryRun,
+        skipIfUnread: false,
+        sendAs: 'profile',
+        automationId: automation.id,
+        name: `${automation.name} (flow message)`,
+        workspace: ws,
+        source: {
+          parts: [{
+            title: `Action “${automation.name}” · next message in a conversation flow`,
+            criteria: ['Contacts whose turn it was at the same flow step'],
+            count: send.recipients.length,
+            matched: ids.length,
+          }],
+        },
+        skipAlreadyQueued: true,
+      });
+      if (!res.success) continue;
+      out.messaged = (out.messaged || 0) + (res.queued ?? send.recipients.length);
+      for (const r of send.recipients) touch(r.threadId);
+    }
+  }
+
   return out;
 }
 

@@ -54,6 +54,13 @@ export const ICON_TAGS =
   '<path d="M2 7.3V2.6c0-.4.3-.7.7-.7h4.7c.2 0 .4.1.5.2l6 6c.3.3.3.8 0 1.1l-4.7 4.7c-.3.3-.8.3-1.1 0l-6-6a.7.7 0 0 1-.2-.5Z" stroke-linejoin="round" />' +
   '<circle cx="5.2" cy="5.2" r="1.1" />';
 
+/** Conversation flows (beta) — three connected steps. */
+export const ICON_FLOWS =
+  '<rect x="1.5" y="2" width="5" height="4" rx="1" />' +
+  '<rect x="9.5" y="2" width="5" height="4" rx="1" />' +
+  '<rect x="9.5" y="10" width="5" height="4" rx="1" />' +
+  '<path d="M6.5 4h3M12 6v4" stroke-linecap="round" />';
+
 /** Settings — a gear, simplified so it survives 16px. */
 export const ICON_SETTINGS =
   '<circle cx="8" cy="8" r="2.2" />' +

@@ -39,7 +39,9 @@ import { stageEditsFor, isNoOpStageEdit, removeFromFunnelEdits, type FunnelView 
 import { isDriveConfigured, getDriveStatus, getDriveAuthState, connectDrive, disconnectDrive, getAuthRedirectUri, readStore as driveReadStore, writeStore as driveWriteStore, DriveStatus, DriveAuthState } from '../drive';
 import { isOnline as isDeviceOnline, LEASE_TTL_MS, type DeviceInfo, type DeviceOverview } from '../devices';
 import { isDisconnected, getSyncHealth, type SyncStatusView, type SendHoldReason } from '../syncHealth';
-import { AppShell, type NavItem } from '../ui/AppShell';
+import { AppShell, type NavItem, type NavGroup } from '../ui/AppShell';
+import { TrackerPanel } from './TrackerPanel';
+import { readTrackers, BETA_PREF } from '../tracker';
 import { WorkspaceSwitcher, WorkspaceNoticeBanner } from './TeamSettings';
 import {
   Banner, Button, Card, Chip, EmptyState, Input, Option, Pager, SectionTitle, Select, Stack, Text, Toggle,
@@ -48,7 +50,7 @@ import {
   color, fontSize, fontWeight, radius, space,
 } from '../ui/primitives';
 import { elevation, layer } from '../ui/tokens';
-import { ICON_DASHBOARD, ICON_CONTACTS, ICON_TASKS, ICON_CAMPAIGNS, ICON_AUTOMATIONS, ICON_TAGS, ICON_SETTINGS } from '../ui/icons';
+import { ICON_DASHBOARD, ICON_CONTACTS, ICON_TASKS, ICON_CAMPAIGNS, ICON_AUTOMATIONS, ICON_TAGS, ICON_SETTINGS, ICON_FLOWS } from '../ui/icons';
 import { AutomationsPanel } from './AutomationsPanel';
 import { MessageTemplatesPanel } from './MessageTemplates';
 import { readActions, readActionButtons, readAutomations } from '../automations';
@@ -113,7 +115,7 @@ import { PRODUCT_NAME, PRODUCT_SLUG } from '../product';
  * absorbed the old Fields tab: both define the shape of a contact rather than
  * being places you work.
  */
-type Route = 'dashboard' | 'contacts' | 'tasks' | 'campaigns' | 'automations' | 'tags' | 'settings';
+type Route = 'dashboard' | 'contacts' | 'tasks' | 'campaigns' | 'automations' | 'tags' | 'settings' | 'tracker';
 
 /** Sub-views inside Campaigns. */
 type CampaignView = 'compose' | 'upcoming' | 'active' | 'past' | 'templates';
@@ -336,6 +338,10 @@ export default function DashboardApp() {
   // Contacts written here that a read hasn't confirmed yet. See pendingEdits.ts.
   const pendingEditsRef = useRef<PendingEdits>(new Map());
   const [route, setRoute] = useState<Route>('contacts');
+  // Beta features (Settings → Behavior), synced across the user's computers.
+  const [betaOn] = useSyncedPref<boolean>(BETA_PREF, false);
+  // Beta switched off (here or on another computer) while on a beta page.
+  useEffect(() => { if (!betaOn && route === 'tracker') setRoute('contacts'); }, [betaOn, route]);
   const [campaignView, setCampaignView] = useState<CampaignView>('compose');
   const [schemaView, setSchemaView] = useState<SchemaView>('tags');
   const [railCollapsed, setRailCollapsed] = useSyncedPref<boolean>('railCollapsed', false);
@@ -2255,6 +2261,14 @@ export default function DashboardApp() {
     go('contacts');
   };
 
+  // A contact card on the Conversation flows page: open them in Contacts.
+  const openContactById = (id: string) => {
+    const conv = store.conversations[id];
+    if (!conv) return;
+    setSelectedConv(conv);
+    go('contacts');
+  };
+
   const messageFromTasks = (ids: string[], what: string) => {
     setComposeSeed({
       threadIds: ids,
@@ -2310,6 +2324,7 @@ export default function DashboardApp() {
         },
         onCancel: () => setDetailAction(null),
       }}
+      mutate={mutateStore}
       onSetFunnelHidden={(groupId, hidden) => void mutateStore([{ op: 'setFunnelHidden', conversationId: conv.id, groupId, hidden }])}
       onRemoveFromFunnel={(groupId) => void mutateStore(removeFromFunnelEdits(conv, groupId, store.tags, store.tagGroups))}
       onCreateTag={(name, tagColor) => {
@@ -2375,6 +2390,13 @@ export default function DashboardApp() {
     { id: 'tags', label: 'Tags & fields', icon: ICON_TAGS, count: totalTags + fieldDefs.length },
   ];
 
+  // Beta features get their own labelled group, below the finished ones, and
+  // only while beta features are switched on (Settings → Behavior).
+  const BETA_NAV: NavGroup<Route>[] = betaOn ? [{
+    label: 'Beta',
+    items: [{ id: 'tracker', label: 'Conversation flows', icon: ICON_FLOWS, count: readTrackers(store).length || undefined }],
+  }] : [];
+
   const FOOTER_NAV: NavItem<Route>[] = [
     { id: 'settings', label: 'Settings', icon: ICON_SETTINGS },
   ];
@@ -2387,6 +2409,7 @@ export default function DashboardApp() {
     automations: 'Actions',
     tags: 'Tags & fields',
     settings: 'Settings',
+    tracker: 'Conversation flows',
   };
 
   // The counts that used to occupy four stat tiles above the workspace. They
@@ -2412,6 +2435,7 @@ export default function DashboardApp() {
     <SearchSectionsContext.Provider value={searchSections}>
     <AppShell<Route>
       nav={NAV}
+      navGroups={BETA_NAV}
       footerNav={FOOTER_NAV}
       navExtra={{ campaigns: <QueuePreview campaigns={campaigns} queue={queue} onOpen={() => go('campaigns', 'active')} /> }}
       activeId={route}
@@ -2421,7 +2445,7 @@ export default function DashboardApp() {
       title={ROUTE_TITLE[route]}
       meta={contactsMeta || undefined}
       actions={<><WorkspaceSwitcher /><Text size="small" tone="muted">v{chrome.runtime.getManifest().version}</Text></>}
-      contentScroll={route !== 'contacts' && route !== 'tasks'}
+      contentScroll={route !== 'contacts' && route !== 'tasks' && route !== 'tracker'}
       drawerOpen={drawerOpen}
       onDrawerOpenChange={setDrawerOpen}
       notificationCount={unseenFailures.length + (holdReason ? 1 : 0)}
@@ -3047,6 +3071,10 @@ export default function DashboardApp() {
         )}
 
         {/* Automations — saved jobs that tag contacts from what Messenger shows. */}
+        {route === 'tracker' && betaOn && (
+          <TrackerPanel store={store} mutate={mutateStore} onOpenContact={openContactById} />
+        )}
+
         {route === 'automations' && (
           <AutomationsPanel
             store={store}

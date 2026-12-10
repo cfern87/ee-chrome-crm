@@ -21,6 +21,7 @@
 //     (changed/removed shards) versus the last synced snapshot, so tagging one
 //     person costs a single write.
 
+import type { ContactTrack } from './tracker';
 import { recordHistory, actorKey, ACTOR_SETTING_PREFIX } from './history';
 import { memberChatUrl } from './contacts';
 import { readStore as driveReadStore, writeStore as driveWriteStore, mergeStores } from './drive';
@@ -399,6 +400,11 @@ export interface Conversation {
   // them is shown their own (contacts.memberChatUrl). `chatUrl` above stays as
   // the first one captured, the fallback for older records.
   memberChats?: Record<string, MemberChat>;
+  // Conversation tracker (beta, tracker.ts): this contact's place in each flow
+  // they're in, keyed by flow id — the step, when they got there, and a capped
+  // log of sends and answers. Absent = in no flow. Edited only through the
+  // tracker mutations.
+  trackers?: Record<string, ContactTrack>;
 }
 
 /** One team member's chat with a contact (Conversation.memberChats). */

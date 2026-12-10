@@ -27,6 +27,10 @@ import { funnelStages } from '../funnel';
 import { emptyQuery, newCondition, type QueryGroup } from '../search';
 import { readActions } from '../automations';
 import { DraftInput, sendBg } from './shared';
+import { useSyncedPref } from '../ui/prefs';
+import {
+  readTrackers, trackerById, layoutOrder, responsesFrom, BETA_PREF, OUTCOMES, OUTCOME_LABEL, OUTCOME_SYMBOL,
+} from '../tracker';
 import { isValidWebhookUrl } from '../webhooks';
 import { ensureHostPermission, TEST_PERMISSION_NOTE } from './WebhookSettings';
 import { QueryEditor } from './SearchBuilder';
@@ -52,11 +56,19 @@ const STEP_LABELS: Record<PresetStepKind, string> = {
   unarchive: 'Unarchive contact',
   runAction: 'Run another action',
   deleteContact: 'Delete contact',
+  trackerPlace: 'Place in conversation flow',
+  trackerRespond: 'Log a flow response',
+  trackerSendNext: 'Send their next flow message',
+  trackerRemove: 'Remove from conversation flow',
 };
+
+/** Conversation-tracker steps: offered only while beta features are on. */
+const TRACKER_KINDS: PresetStepKind[] = ['trackerPlace', 'trackerRespond', 'trackerSendNext', 'trackerRemove'];
 
 const STEP_ORDER: PresetStepKind[] = [
   'addTag', 'removeTag', 'setFunnelStage', 'advanceFunnel', 'removeFromFunnel', 'appendName', 'prependName', 'setField', 'addTask', 'completeTasks',
   'addToCampaign', 'sendWebhook', 'runAction', 'archive', 'unarchive', 'deleteContact',
+  ...TRACKER_KINDS,
 ];
 
 /** How many past campaigns "Use a recent campaign's message" offers. */
@@ -129,6 +141,12 @@ function blankStep(kind: PresetStepKind, store: Store): PresetStep {
       return { kind, url: '' };
     case 'runAction':
       return { kind, actionId: '' };
+    case 'trackerPlace':
+    case 'trackerSendNext':
+    case 'trackerRemove':
+      return { kind, trackerId: readTrackers(store)[0]?.id || '' };
+    case 'trackerRespond':
+      return { kind, trackerId: readTrackers(store)[0]?.id || '', outcome: 'yes' };
     default:
       return { kind } as PresetStep;
   }
@@ -345,7 +363,9 @@ export function StepListEditor({ steps, store, onChange, emptyText, title = 'Act
   /** 0 where a Save button reads the steps: a delayed condition would miss it. */
   conditionSaveMs?: number;
 }) {
-  const kinds = STEP_ORDER.filter((k) => !hideKinds.includes(k));
+  const [beta] = useSyncedPref<boolean>(BETA_PREF, false);
+  const hasTrackers = readTrackers(store).length > 0;
+  const kinds = STEP_ORDER.filter((k) => !hideKinds.includes(k) && (beta || !TRACKER_KINDS.includes(k)));
   const tags = Object.values(store.tags).sort((a, b) => a.name.localeCompare(b.name));
   const fields = Object.values(store.fieldDefs).sort((a, b) => a.order - b.order);
   const hasFunnels = funnelStages(store.tags, store.tagGroups).length > 0;
@@ -394,8 +414,8 @@ export function StepListEditor({ steps, store, onChange, emptyText, title = 'Act
         >
           <option value="">+ Add an action…</option>
           {kinds.map((k) => (
-            <option key={k} value={k} disabled={((k === 'setFunnelStage' || k === 'advanceFunnel') && !hasFunnels) || (k === 'removeFromFunnel' && !hasGroups)}>
-              {STEP_LABELS[k]}
+            <option key={k} value={k} disabled={((k === 'setFunnelStage' || k === 'advanceFunnel') && !hasFunnels) || (k === 'removeFromFunnel' && !hasGroups) || (TRACKER_KINDS.includes(k) && !hasTrackers)}>
+              {STEP_LABELS[k]}{TRACKER_KINDS.includes(k) ? (hasTrackers ? ' (beta)' : ' (no flows yet)') : ''}
               {(k === 'setFunnelStage' || k === 'advanceFunnel') && !hasFunnels ? ' (no funnels yet)' : ''}
               {k === 'removeFromFunnel' && !hasGroups ? ' (no tag groups yet)' : ''}
             </option>
@@ -641,6 +661,10 @@ function StepRow({ step, store, kinds, tags, fields, onChange, onRemove, onMove,
         );
       })()}
 
+      {(step.kind === 'trackerPlace' || step.kind === 'trackerRespond' || step.kind === 'trackerSendNext' || step.kind === 'trackerRemove') && (
+        <TrackerStepFields step={step} store={store} onChange={onChange} />
+      )}
+
       <div style={{ marginLeft: 'auto', display: 'flex', gap: space.xxs }}>
         {!step.when && (
           <Button
@@ -674,6 +698,82 @@ function StepRow({ step, store, kinds, tags, fields, onChange, onRemove, onMove,
       />
     )}
     </div>
+  );
+}
+
+type TrackerStep = Extract<PresetStep, { kind: 'trackerPlace' | 'trackerRespond' | 'trackerSendNext' | 'trackerRemove' }>;
+
+/** The operands of a conversation-tracker step: which flow, and (by kind) a step, a response or dry run. */
+function TrackerStepFields({ step, store, onChange }: { step: TrackerStep; store: Store; onChange: (next: PresetStep) => void }) {
+  const flows = readTrackers(store);
+  const flow = trackerById(store, step.trackerId);
+  // Every response any step of the flow has, grouped by step — the action
+  // logs one only for contacts actually at that step (see presets.ts).
+  const responses = flow ? layoutOrder(flow).flatMap((n) => responsesFrom(flow, n.id).map((r) => ({ r, step: n.title }))) : [];
+  return (
+    <>
+      <Select
+        value={step.trackerId}
+        aria-label="Conversation flow"
+        onChange={(e) => {
+          const trackerId = e.target.value;
+          if (step.kind === 'trackerPlace') onChange({ kind: 'trackerPlace', trackerId, ...(step.when ? { when: step.when } : {}) });
+          else if (step.kind === 'trackerRespond') onChange({ kind: 'trackerRespond', trackerId, outcome: step.outcome, ...(step.when ? { when: step.when } : {}) });
+          else onChange({ ...step, trackerId });
+        }}
+        style={{ width: 200 }}
+      >
+        {!flow && <option value={step.trackerId}>{flows.length ? 'Choose a flow…' : 'No flows yet'}</option>}
+        {flows.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+      </Select>
+
+      {step.kind === 'trackerPlace' && flow && (
+        <Select
+          value={step.nodeId || ''}
+          aria-label="Starting step"
+          title="Where they start. Someone already in this flow is left where they are."
+          onChange={(e) => onChange({ ...step, ...(e.target.value ? { nodeId: e.target.value } : { nodeId: undefined }) })}
+          style={{ width: 200 }}
+        >
+          <option value="">At the start ({flow.nodes.find((n) => n.id === flow.startNodeId)?.title || 'first step'})</option>
+          {layoutOrder(flow).filter((n) => n.id !== flow.startNodeId).map((n) => <option key={n.id} value={n.id}>At “{n.title}”</option>)}
+        </Select>
+      )}
+
+      {step.kind === 'trackerRespond' && flow && (
+        <Select
+          value={step.responseId ? `r:${step.responseId}` : `o:${step.outcome}`}
+          aria-label="Response to log"
+          title="Logged at whatever step the contact is at. A specific response is only logged for contacts at its step; an outcome uses that step's first response of that kind."
+          onChange={(e) => {
+            const v = e.target.value;
+            if (v.startsWith('o:')) onChange({ kind: 'trackerRespond', trackerId: step.trackerId, outcome: v.slice(2) as typeof step.outcome, ...(step.when ? { when: step.when } : {}) });
+            else {
+              const hit = responses.find((x) => x.r.id === v.slice(2));
+              if (hit) onChange({ ...step, outcome: hit.r.outcome, responseId: hit.r.id });
+            }
+          }}
+          style={{ width: 240 }}
+        >
+          <optgroup label="Any step">
+            {OUTCOMES.map((o) => <option key={o} value={`o:${o}`}>{OUTCOME_SYMBOL[o]} {OUTCOME_LABEL[o]} (their step’s first)</option>)}
+          </optgroup>
+          {responses.length > 0 && (
+            <optgroup label="A specific response">
+              {responses.map(({ r, step: at }) => <option key={r.id} value={`r:${r.id}`}>{OUTCOME_SYMBOL[r.outcome]} {at}: {r.label}</option>)}
+            </optgroup>
+          )}
+        </Select>
+      )}
+
+      {step.kind === 'trackerSendNext' && (
+        <Toggle
+          label="Dry run"
+          checked={!!step.dryRun}
+          onChange={(e) => onChange({ ...step, ...(e.target.checked ? { dryRun: true } : { dryRun: undefined }) })}
+        />
+      )}
+    </>
   );
 }
 
