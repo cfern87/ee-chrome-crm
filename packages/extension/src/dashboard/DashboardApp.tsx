@@ -85,6 +85,7 @@ import { DashboardPanel } from './DashboardPanel';
 import { DASHBOARD_TILE_ORDER_KEY, keepPendingTileOrder, readShortname, readTileOrder, writeTileOrder, type TileOrder } from '../dashboardTiles';
 import { readRatioTiles, saveRatioTile, deleteRatioTile, tilesUsingSearch, type RatioTile } from '../ratioTiles';
 import { PRODUCT_NAME, PRODUCT_SLUG } from '../product';
+import { campaignViewOf, formatHash, isPageChange, parseHash, schemaViewOf, type CampaignView, type Route, type SchemaView, type UrlState } from './urlState';
 
 
 
@@ -115,13 +116,8 @@ import { PRODUCT_NAME, PRODUCT_SLUG } from '../product';
  * absorbed the old Fields tab: both define the shape of a contact rather than
  * being places you work.
  */
-type Route = 'dashboard' | 'contacts' | 'tasks' | 'campaigns' | 'automations' | 'tags' | 'settings' | 'tracker';
-
-/** Sub-views inside Campaigns. */
-type CampaignView = 'compose' | 'upcoming' | 'active' | 'past' | 'templates';
-
-/** Sub-views inside Tags & fields. */
-type SchemaView = 'tags' | 'fields';
+// Route, and the Campaigns / Tags & fields sub-views, live in urlState.ts with
+// the hash that records where you are (so a reload comes back there).
 
 
 // Contact list column. The old layout pinned this at exactly 320px inside a
@@ -337,13 +333,16 @@ export default function DashboardApp() {
   const tileOrderTimerRef = useRef<number | null>(null);
   // Contacts written here that a read hasn't confirmed yet. See pendingEdits.ts.
   const pendingEditsRef = useRef<PendingEdits>(new Map());
-  const [route, setRoute] = useState<Route>('contacts');
+  // Where the URL hash says to start — a reload, or Chrome reloading a tab it
+  // discarded while asleep, comes back to the same place. See urlState.ts.
+  const [initialUrl] = useState<UrlState | null>(() => (typeof window === 'undefined' ? null : parseHash(window.location.hash)));
+  const [route, setRoute] = useState<Route>(initialUrl?.route ?? 'contacts');
   // Beta features (Settings → Behavior), synced across the user's computers.
   const [betaOn] = useSyncedPref<boolean>(BETA_PREF, false);
   // Beta switched off (here or on another computer) while on a beta page.
   useEffect(() => { if (!betaOn && route === 'tracker') setRoute('contacts'); }, [betaOn, route]);
-  const [campaignView, setCampaignView] = useState<CampaignView>('compose');
-  const [schemaView, setSchemaView] = useState<SchemaView>('tags');
+  const [campaignView, setCampaignView] = useState<CampaignView>(campaignViewOf(initialUrl) ?? 'compose');
+  const [schemaView, setSchemaView] = useState<SchemaView>(schemaViewOf(initialUrl) ?? 'tags');
   const [railCollapsed, setRailCollapsed] = useSyncedPref<boolean>('railCollapsed', false);
   // Whether tag lists in the Contacts workspace are split under their group
   // headings. Held here rather than inside either component so the tag filter
@@ -2287,7 +2286,83 @@ export default function DashboardApp() {
     go('contacts');
   };
 
-  const messageFromTasks = (ids: string[], what: string) => {
+  // --- Where you are, in the URL ---
+  //
+  // The page and sub-view are restored straight from the hash (see the route
+  // state above). The saved search and open contact need the store, so they
+  // wait here until a load holds them — the cached first paint if it does, the
+  // real load otherwise — and are dropped once the real load doesn't (deleted,
+  // or another workspace).
+  const pendingUrlRef = useRef<{ search?: string; contact?: string }>({
+    search: initialUrl?.search, contact: initialUrl?.contact,
+  });
+  const [, bumpUrl] = useState(0);
+  /** Show the saved search and contact a hash names (back/forward, or the first load). */
+  const applyUrlItems = (want: { search?: string; contact?: string }, final: boolean) => {
+    const pending: { search?: string; contact?: string } = {};
+    if (want.search !== undefined) {
+      const preset = store.savedSearches[want.search];
+      if (preset) { if (activePresetId !== preset.id) applyPreset(preset, { openBuilder: false }); }
+      else if (!final) pending.search = want.search;
+    }
+    if (want.contact !== undefined) {
+      const conv = store.conversations[want.contact];
+      if (conv) setSelectedConv(conv);
+      else if (!final) pending.contact = want.contact;
+    }
+    const was = pendingUrlRef.current;
+    pendingUrlRef.current = pending;
+    // A ref, so nothing re-renders by itself: without this, the hash written
+    // below would keep naming a search or contact that was just dropped.
+    if (was.search !== pending.search || was.contact !== pending.contact) bumpUrl((n) => n + 1);
+  };
+  useEffect(() => {
+    const want = pendingUrlRef.current;
+    if (want.search === undefined && want.contact === undefined) return;
+    if (loading) return;
+    applyUrlItems(want, realStoreLoadedRef.current);
+  }); // every render: cheap, and it must see the store the moment it lands
+
+  // Write where we are back to the hash. A new page or sub-view is a history
+  // entry, so Back works; a search or contact change replaces the entry.
+  const urlHash = formatHash({
+    route,
+    view: route === 'campaigns' ? campaignView : route === 'tags' ? schemaView : undefined,
+    // Still waiting to restore: keep what the URL asked for, so a reload
+    // before the store arrives doesn't lose it.
+    search: activePresetId ?? pendingUrlRef.current.search,
+    contact: selectedConv?.id ?? pendingUrlRef.current.contact,
+  });
+  useEffect(() => {
+    const cur = window.location.hash;
+    if (cur === urlHash) return;
+    const first = parseHash(cur) === null;
+    if (!first && isPageChange(cur, urlHash)) window.history.pushState(null, '', urlHash);
+    else window.history.replaceState(null, '', urlHash);
+  }, [urlHash]);
+
+  // Back / forward, or a hash typed into the address bar.
+  const onUrlRef = useRef<() => void>(() => {});
+  onUrlRef.current = () => {
+    const s = parseHash(window.location.hash);
+    if (!s) return;
+    setRoute(s.route);
+    const cv = campaignViewOf(s);
+    if (cv) setCampaignView(cv);
+    const sv = schemaViewOf(s);
+    if (sv) setSchemaView(sv);
+    if (s.route !== 'contacts') return;
+    if (!s.search && activePresetId) clearPreset();
+    if (!s.contact && selectedConv) setSelectedConv(null);
+    applyUrlItems({ search: s.search, contact: s.contact }, realStoreLoadedRef.current);
+  };
+  useEffect(() => {
+    const on = () => onUrlRef.current();
+    window.addEventListener('popstate', on);
+    return () => window.removeEventListener('popstate', on);
+  }, []);
+
+  const messageFromTasks =(ids: string[], what: string) => {
     setComposeSeed({
       threadIds: ids,
       origin: { title: 'Selected in Follow-ups', criteria: [`Follow-ups: ${what}`], matched: ids.length },
