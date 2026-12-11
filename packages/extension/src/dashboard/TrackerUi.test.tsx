@@ -102,7 +102,7 @@ describe('contact card', () => {
     const s = makeStore([placeIn(conv('c'), 'f1', 'opener', 1)]);
     act(() => { root.render(<ContactTracker conv={s.conversations.c} store={s} mutate={vi.fn()} />); });
     expect(host.textContent).toContain('Your turn');
-    expect(host.textContent).toContain('Hi {{firstName}}!');
+    expect(host.textContent).toContain('Hi Ada!');
   });
 
   it('logs a known response with one click', () => {

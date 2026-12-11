@@ -23,6 +23,7 @@ import type { Store, Conversation } from './storage';
 import { writeCollection, type SettingsBag, type SettingsCollection } from './settingsMerge';
 import { readTemplates, writeTemplates, templateVersions, currentVersionId, TEMPLATES_KEY, TEMPLATES_DELETED_KEY, type MessageTemplate } from './templates';
 import { filterByQuery, isQueryEmpty, normalizeQuery, type QueryContext, type QueryGroup } from './search';
+import { pickVariation } from './variations';
 
 // ---- Model ------------------------------------------------------------------
 
@@ -49,14 +50,41 @@ export interface TrackerNode {
   id: string;
   kind: NodeKind;
   title: string;
-  /** Message steps: the saved template holding its text and versions. */
+  /**
+   * Message steps: the saved template holding its text and versions. On a
+   * split-tested step this mirrors the first message still being sent, so a
+   * reader that doesn't know `variants` still finds one.
+   */
   templateId?: string;
+  /** A split test: the different messages this step sends. See StepVariant. */
+  variants?: StepVariant[];
   /** Message steps: sending this means they converted (e.g. the booking link). */
   converts?: boolean;
   /** Canvas position set by dragging. Absent = laid out automatically. */
   x?: number;
   y?: number;
 }
+
+/**
+ * One message of a split-tested step. NOT wording variations — {Hey|Hi} inside
+ * a message does that, untracked — but a different message altogether ("help
+ * with a project" against "write a book"), each with its own template, its own
+ * revisions and its own numbers.
+ *
+ * A step that was never split has one implicit variant, FIRST_VARIANT, so the
+ * sends it made before the test started belong to message A.
+ */
+export interface StepVariant {
+  id: string;
+  /** "Message A". */
+  name: string;
+  templateId?: string;
+  /** Not sent to anyone new; its numbers stay. */
+  off?: boolean;
+}
+
+export const FIRST_VARIANT = 'a';
+export const MAX_VARIANTS = 6;
 
 /** One way a contact can answer a step — an arrow on the canvas. */
 export interface TrackerResponse {
@@ -100,13 +128,13 @@ export interface Tracker {
  * item in Chrome Sync mode.
  *   in — placed in the flow at step n
  *   mv — moved to step n by hand
- *   tx — step n's message was sent (version v)
+ *   tx — step n's message was sent (version v; split-test message a, absent = FIRST_VARIANT)
  *   rx — they answered step n with response r (outcome o, label l), and moved to `to`
  */
 export type TrackEvent =
   | { k: 'in'; at: number; n: string }
   | { k: 'mv'; at: number; n: string }
-  | { k: 'tx'; at: number; n: string; v?: string }
+  | { k: 'tx'; at: number; n: string; v?: string; a?: string }
   | { k: 'rx'; at: number; n: string; r?: string; o: Outcome; l?: string; to?: string };
 
 export interface ContactTrack {
@@ -192,11 +220,12 @@ export function normalizeTracker(raw: unknown): Tracker | null {
       continue;
     }
     const kind: NodeKind = NODE_KINDS.has(r.kind as NodeKind) ? (r.kind as NodeKind) : 'message';
+    const message = normalizeMessages(r);
     nodes.push({
       id: r.id,
       kind,
       title: typeof r.title === 'string' && r.title.trim() ? r.title : 'Untitled step',
-      ...(typeof r.templateId === 'string' && r.templateId ? { templateId: r.templateId } : {}),
+      ...message,
       ...(kind === 'message' && r.converts === true ? { converts: true } : {}),
       ...(Number.isFinite(r.x) ? { x: r.x as number } : {}),
       ...(Number.isFinite(r.y) ? { y: r.y as number } : {}),
@@ -241,6 +270,32 @@ export function normalizeTracker(raw: unknown): Tracker | null {
     ...(conditions ? { conditions } : {}),
     ...(legacyGoals.size ? { legacyGoals: [...legacyGoals] } : {}),
   };
+}
+
+/** A step's `templateId` and `variants`, kept in step with each other. */
+function normalizeMessages(r: Record<string, unknown>): Pick<TrackerNode, 'templateId' | 'variants'> {
+  const own = typeof r.templateId === 'string' && r.templateId ? { templateId: r.templateId } : {};
+  if (!Array.isArray(r.variants)) return own;
+  const variants: StepVariant[] = [];
+  for (const raw of r.variants) {
+    if (!raw || typeof raw !== 'object') continue;
+    const v = raw as Record<string, unknown>;
+    if (typeof v.id !== 'string' || !v.id || variants.some((x) => x.id === v.id)) continue;
+    variants.push({
+      id: v.id,
+      name: typeof v.name === 'string' && v.name.trim() ? v.name : `Message ${String.fromCharCode(65 + variants.length)}`,
+      ...(typeof v.templateId === 'string' && v.templateId ? { templateId: v.templateId } : {}),
+      ...(v.off === true ? { off: true } : {}),
+    });
+  }
+  if (!variants.length) return own;
+  // Something has to be sent.
+  if (variants.every((v) => v.off)) delete variants[0].off;
+  const templateId = variants.find((v) => !v.off)!.templateId;
+  const mirror = templateId ? { templateId } : {};
+  // Back to just the original message: an ordinary step again.
+  if (variants.length === 1 && variants[0].id === FIRST_VARIANT) return mirror;
+  return { ...mirror, variants };
 }
 
 export const TRACKER_COLLECTION: SettingsCollection<Tracker> = {
@@ -377,7 +432,7 @@ export function disposableFlowTemplates(settings: SettingsBag | undefined): stri
   const templates = readTemplates({ settings: settings as Store['settings'] });
   const candidates = templates.filter((t) => t.trackerId && templateVersions(t).every((v) => !v.body.trim()));
   if (!candidates.length) return [];
-  const linked = new Set(allTrackersIn(settings).flatMap((t) => t.nodes.map((n) => n.templateId).filter(Boolean) as string[]));
+  const linked = new Set(allTrackersIn(settings).flatMap((t) => t.nodes.flatMap((n) => [n.templateId, ...stepVariants(n).map((v) => v.templateId)]).filter(Boolean) as string[]));
   // Everything in settings except the template list itself and the flows
   // (checked precisely above), as text: a cheap, complete reference scan.
   const { [TEMPLATES_KEY]: _t, [TEMPLATES_DELETED_KEY]: _d, [TRACKERS_KEY]: _f, ...rest } = (settings || {}) as Record<string, unknown>;
@@ -426,10 +481,140 @@ export function messageSteps(tracker: Tracker): TrackerNode[] {
   return order.filter((n) => n.kind === 'message');
 }
 
-/** The template behind a message step, when it still exists. */
-export function stepTemplate(store: Pick<Store, 'settings'>, node: TrackerNode | undefined): MessageTemplate | undefined {
-  if (!node?.templateId) return undefined;
-  return readTemplates(store).find((t) => t.id === node.templateId);
+/**
+ * The template behind a message step, when it still exists: the one for
+ * `variantId` on a split-tested step, otherwise the first still being sent.
+ */
+export function stepTemplate(store: Pick<Store, 'settings'>, node: TrackerNode | undefined, variantId?: string): MessageTemplate | undefined {
+  const id = variantId && node ? stepVariants(node).find((v) => v.id === variantId)?.templateId : node?.templateId;
+  return id ? readTemplates(store).find((t) => t.id === id) : undefined;
+}
+
+// ---- Split tests --------------------------------------------------------------
+
+/** The messages a step sends: its split test's, or the one implicit variant. */
+export function stepVariants(node: TrackerNode): StepVariant[] {
+  if (node.variants?.length) return node.variants;
+  return [{ id: FIRST_VARIANT, name: 'Message A', ...(node.templateId ? { templateId: node.templateId } : {}) }];
+}
+
+export function isSplit(node: TrackerNode): boolean {
+  return stepVariants(node).length > 1;
+}
+
+/** A variant's name, for people. Undefined on a step with one message — there is nothing to tell apart. */
+export function variantName(node: TrackerNode | undefined, variantId: string | undefined): string | undefined {
+  if (!node || !isSplit(node)) return undefined;
+  return stepVariants(node).find((v) => v.id === (variantId || FIRST_VARIANT))?.name ?? 'Removed message';
+}
+
+/** `node` with one variant changed. Goes through normalizeTracker on save, which keeps templateId in step. */
+export function patchVariant(node: TrackerNode, variantId: string, patch: Partial<StepVariant>): TrackerNode {
+  if (!node.variants?.length) return 'templateId' in patch ? { ...node, templateId: patch.templateId } : node;
+  return { ...node, variants: node.variants.map((v) => (v.id === variantId ? { ...v, ...patch } : v)) };
+}
+
+/** `node` with one more message to test, empty until its text is saved. */
+export function addVariant(node: TrackerNode, now = Date.now()): { node: TrackerNode; id: string } {
+  const all = stepVariants(node);
+  const used = new Set(all.map((v) => v.name));
+  let name = '';
+  for (let i = 0; !name; i++) { const n = `Message ${String.fromCharCode(65 + i)}`; if (!used.has(n)) name = n; }
+  const id = rid('sv', now);
+  return { node: { ...node, variants: [...all, { id, name }] }, id };
+}
+
+export function removeVariant(node: TrackerNode, variantId: string): TrackerNode {
+  const left = stepVariants(node).filter((v) => v.id !== variantId);
+  return left.length ? { ...node, variants: left } : node;
+}
+
+/** FNV-1a with a final mix, so ids that differ in one character land far apart. */
+function hash32(s: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193);
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
+/**
+ * Which of a step's messages this contact gets. Worked out from their id, not
+ * rolled, because it is asked several times for one send — the campaign that
+ * sends it, the record of it, the panel's preview, on any computer — and every
+ * answer has to be the same one. Over many contacts it is an even split.
+ *
+ * Each message gets a score per contact and the highest wins, so adding or
+ * turning off a message only moves the contacts that message wins or loses.
+ * Someone already sent one of them at this step keeps it. Messages with no
+ * text yet are passed over.
+ */
+export function chooseVariant(store: Pick<Store, 'settings'>, node: TrackerNode, conv: Pick<Conversation, 'id' | 'trackers'>, trackerId: string): StepVariant {
+  const on = stepVariants(node).filter((v) => !v.off);
+  if (on.length < 2) return on[0] || stepVariants(node)[0];
+  const templates = new Map(readTemplates(store).map((t) => [t.id, t]));
+  const ready = on.filter((v) => v.templateId && templates.get(v.templateId)?.body.trim());
+  if (ready.length < 2) return ready[0] || on[0];
+  const log = conv.trackers?.[trackerId]?.log || [];
+  for (let i = log.length - 1; i >= 0; i--) {
+    const e = log[i];
+    if (e.k !== 'tx' || e.n !== node.id) continue;
+    const had = ready.find((v) => v.id === (e.a || FIRST_VARIANT));
+    if (had) return had;
+    break;
+  }
+  const score = (v: StepVariant) => hash32(`${conv.id}|${node.id}|${v.id}`);
+  return ready.reduce((best, v) => (score(v) > score(best) ? v : best));
+}
+
+/** One step's message for one contact: which of its messages, which version, and the text. */
+export interface StepMessage {
+  nodeId: string;
+  /** Absent for a step's original message (FIRST_VARIANT), which is also how it's logged. */
+  variantId?: string;
+  versionId: string;
+  /** Still with its {{tokens}} and {a|b}. */
+  body: string;
+}
+
+export function stepMessageFor(store: Pick<Store, 'settings'>, tracker: Tracker, nodeId: string, conv: Pick<Conversation, 'id' | 'trackers'>): StepMessage | null {
+  const node = nodeById(tracker, nodeId);
+  if (!node || node.kind !== 'message') return null;
+  const variant = chooseVariant(store, node, conv, tracker.id);
+  const tpl = stepTemplate(store, node, variant.id);
+  if (!tpl || !tpl.body.trim()) return null;
+  return { nodeId, ...(variant.id !== FIRST_VARIANT ? { variantId: variant.id } : {}), versionId: currentVersionId(tpl), body: tpl.body };
+}
+
+/** Sends each message needs before a split test is worth reading. */
+export const MIN_SPLIT_SENDS = 30;
+
+export interface SplitVerdict {
+  /** early — a message has fewer than MIN_SPLIT_SENDS sends; close — no real difference yet; ahead — `leader` is. */
+  state: 'early' | 'close' | 'ahead';
+  leader?: StepVariant;
+}
+
+/**
+ * How a step's split test stands, by positive answers per person sent. "Ahead"
+ * takes a difference chance would produce less than about 1 time in 20
+ * (two-proportion z-test of the best two), so three replies against two is
+ * never called a winner. Null when fewer than two messages are being sent.
+ */
+export function splitVerdict(node: TrackerNode, stat: StepStat | undefined): SplitVerdict | null {
+  const on = stepVariants(node).filter((v) => !v.off);
+  if (on.length < 2) return null;
+  const rows = on.map((v) => {
+    const s = stat?.variants.find((x) => x.variantId === v.id);
+    return { v, sent: s?.sent || 0, yes: s?.yes || 0 };
+  });
+  if (rows.some((r) => r.sent < MIN_SPLIT_SENDS)) return { state: 'early' };
+  rows.sort((a, b) => b.yes / b.sent - a.yes / a.sent);
+  const [a, b] = rows;
+  const pooled = (a.yes + b.yes) / (a.sent + b.sent);
+  const se = Math.sqrt(pooled * (1 - pooled) * (1 / a.sent + 1 / b.sent));
+  const z = se > 0 ? (a.yes / a.sent - b.yes / b.sent) / se : 0;
+  return z >= 1.96 ? { state: 'ahead', leader: a.v } : { state: 'close' };
 }
 
 // ---- Layout -----------------------------------------------------------------
@@ -520,11 +705,12 @@ export function moveTo(conv: Conversation, trackerId: string, nodeId: string, no
 }
 
 /**
- * Step `nodeId`'s message went out (version `versionId`). Sending a step's
+ * Step `nodeId`'s message went out (version `versionId`, and `variantId` on a
+ * split-tested step). Sending a step's
  * message also means that's where they are now, so a send at another step
  * moves them there.
  */
-export function recordSent(conv: Conversation, trackerId: string, nodeId: string, versionId: string | undefined, now: number, converts = false): Conversation {
+export function recordSent(conv: Conversation, trackerId: string, nodeId: string, versionId: string | undefined, now: number, converts = false, variantId?: string): Conversation {
   const cur = trackOf(conv, trackerId);
   if (!cur) return conv;
   const moved = cur.node !== nodeId;
@@ -533,7 +719,7 @@ export function recordSent(conv: Conversation, trackerId: string, nodeId: string
     ...(converts && !cur.converted ? { converted: now } : {}),
     node: nodeId,
     since: moved ? now : cur.since,
-    log: [...cur.log, { k: 'tx', at: now, n: nodeId, ...(versionId ? { v: versionId } : {}) }],
+    log: [...cur.log, { k: 'tx', at: now, n: nodeId, ...(versionId ? { v: versionId } : {}), ...(variantId && variantId !== FIRST_VARIANT ? { a: variantId } : {}) }],
   }, now);
 }
 
@@ -721,11 +907,25 @@ export interface ResponseStat {
 
 export interface VersionStat {
   versionId: string;
+  /** The split-test message this is a version of. Version ids are only unique within one. */
+  variantId: string;
   sent: number;
   replied: number;
   yes: number;
   no: number;
   exception: number;
+}
+
+/** One message of a split-tested step. Every step has at least FIRST_VARIANT once something was sent. */
+export interface VariantStat {
+  variantId: string;
+  sent: number;
+  replied: number;
+  yes: number;
+  no: number;
+  exception: number;
+  /** People who converted after it, where it was the last message of this step they'd had. */
+  convertedAfter: number;
 }
 
 export interface StepStat {
@@ -745,6 +945,7 @@ export interface StepStat {
   convertedAfter: number;
   responses: ResponseStat[];
   versions: VersionStat[];
+  variants: VariantStat[];
 }
 
 export interface FlowStats {
@@ -767,7 +968,7 @@ export function flowStats(tracker: Tracker, convs: Conversation[]): FlowStats {
   const step = (id: string): StepStat => {
     let s = steps.get(id);
     if (!s) {
-      s = { nodeId: id, now: 0, reached: 0, sent: 0, replied: 0, yes: 0, no: 0, exception: 0, convertedAfter: 0, responses: [], versions: [] };
+      s = { nodeId: id, now: 0, reached: 0, sent: 0, replied: 0, yes: 0, no: 0, exception: 0, convertedAfter: 0, responses: [], versions: [], variants: [] };
       steps.set(id, s);
     }
     return s;
@@ -793,10 +994,12 @@ export function flowStats(tracker: Tracker, convs: Conversation[]): FlowStats {
     const reached = new Map<string, number>(); // node → first time reached
     const sent = new Set<string>();
     const replied = new Map<string, Outcome>(); // node → their first answer's outcome
-    const versionSent = new Map<string, string>(); // `${node}|${version}` seen
-    const versionReplied = new Set<string>();
+    // Sends seen, by node + split-test message + version; and by node + message.
+    const versionSent = new Map<string, { n: string; a: string; v: string; replied?: Outcome }>();
+    const variantSent = new Map<string, { n: string; a: string; replied?: Outcome }>();
     const gave = new Set<string>(); // response keys counted for this contact
-    const lastVersion = new Map<string, string>(); // node → version last sent
+    const lastKeys = new Map<string, { version: string; variant: string }>(); // node → what was last sent
+    const convertedOn = new Map<string, string>(); // node → the message last sent before they converted
 
     const reach = (n: string | undefined, at: number) => { if (n && !reached.has(n)) reached.set(n, at); };
     for (const e of track.log) {
@@ -805,15 +1008,22 @@ export function flowStats(tracker: Tracker, convs: Conversation[]): FlowStats {
         reach(e.n, e.at);
         sent.add(e.n);
         const v = e.v || 'v1';
-        lastVersion.set(e.n, v);
-        versionSent.set(`${e.n}|${v}`, v);
+        const a = e.a || FIRST_VARIANT;
+        const keys = { version: `${e.n}|${a}|${v}`, variant: `${e.n}|${a}` };
+        lastKeys.set(e.n, keys);
+        if (!versionSent.has(keys.version)) versionSent.set(keys.version, { n: e.n, a, v });
+        if (!variantSent.has(keys.variant)) variantSent.set(keys.variant, { n: e.n, a });
+        if (goalAt !== Infinity && e.at <= goalAt) convertedOn.set(e.n, keys.variant);
       } else if (e.k === 'rx') {
         reach(e.n, e.at);
         reach(e.to, e.at);
         if (!replied.has(e.n)) {
           replied.set(e.n, e.o);
-          const v = lastVersion.get(e.n);
-          if (v) versionReplied.add(`${e.n}|${v}|${e.o}`);
+          const keys = lastKeys.get(e.n);
+          if (keys) {
+            versionSent.get(keys.version)!.replied = e.o;
+            variantSent.get(keys.variant)!.replied = e.o;
+          }
         }
         const key = e.r && tracker.responses.some((r) => r.id === e.r) ? e.r : `${e.n}|${e.o}|${(e.l || '').toLowerCase()}`;
         if (!gave.has(key)) {
@@ -842,15 +1052,20 @@ export function flowStats(tracker: Tracker, convs: Conversation[]): FlowStats {
       s.replied++;
       s[o]++;
     }
-    for (const [key, v] of versionSent) {
-      const n = key.slice(0, key.lastIndexOf('|'));
+    for (const { n, a, v, replied: o } of versionSent.values()) {
       const s = step(n);
-      let vs = s.versions.find((x) => x.versionId === v);
-      if (!vs) { vs = { versionId: v, sent: 0, replied: 0, yes: 0, no: 0, exception: 0 }; s.versions.push(vs); }
+      let vs = s.versions.find((x) => x.versionId === v && x.variantId === a);
+      if (!vs) { vs = { versionId: v, variantId: a, sent: 0, replied: 0, yes: 0, no: 0, exception: 0 }; s.versions.push(vs); }
       vs.sent++;
-      for (const o of OUTCOMES) {
-        if (versionReplied.has(`${n}|${v}|${o}`)) { vs.replied++; vs[o]++; }
-      }
+      if (o) { vs.replied++; vs[o]++; }
+    }
+    for (const [key, { n, a, replied: o }] of variantSent) {
+      const s = step(n);
+      let vs = s.variants.find((x) => x.variantId === a);
+      if (!vs) { vs = { variantId: a, sent: 0, replied: 0, yes: 0, no: 0, exception: 0, convertedAfter: 0 }; s.variants.push(vs); }
+      vs.sent++;
+      if (o) { vs.replied++; vs[o]++; }
+      if (convertedOn.get(n) === key) vs.convertedAfter++;
     }
   }
 
@@ -907,14 +1122,19 @@ export function describeNewResponse(tracker: Tracker, r: Pick<TrackerResponse, '
 }
 
 /**
- * A message as this contact will read it: {{firstName}} / {{name}} filled in,
- * the same way campaigns render them (campaigns.renderTemplate — repeated here
+ * A message as this contact will read it: one of each {a|b} picked, then
+ * {{firstName}} / {{name}} filled in, the same way campaigns render them (campaigns.renderTemplate — repeated here
  * so the content script doesn't pull in the campaign engine). Unknown tokens
  * are left as they are, so a mistake is visible before it's sent.
+ *
+ * `seed` (contact + step + version) fixes which {a|b} options are picked: the
+ * panel redraws constantly, and what is put in the message box has to be the
+ * text that was on screen. Different contacts still get different wording.
  */
-export function renderForContact(template: string, name: string): string {
+export function renderForContact(template: string, name: string, seed = name): string {
   const first = (name || '').trim().split(/\s+/)[0] || '';
-  return template
+  let i = 0;
+  return pickVariation(template, () => hash32(`${seed}|${i++}`) / 2 ** 32)
     .replace(/\{\{\s*firstName\s*\}\}/gi, first)
     .replace(/\{\{\s*name\s*\}\}/gi, (name || '').trim());
 }

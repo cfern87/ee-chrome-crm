@@ -16,10 +16,11 @@ import type { Mutation } from '../mutations';
 import {
   readTrackers, newTracker, salesStarter, newNodeId, newResponseId, newStepTemplate, flowStats, layoutOrder,
   autoPositions, responsesFrom, nodeById, stepTemplate, contactsIn, trackStatus, lastResponse, lastSentHere,
+  stepVariants, isSplit, patchVariant, addVariant, removeVariant, splitVerdict, MAX_VARIANTS, MIN_SPLIT_SENDS,
   responseShare, deleteNode, versionIndexLabel, percent, conversionsToConfirm, convertedAt, CARD_W,
   OUTCOMES, OUTCOME_LABEL, OUTCOME_SYMBOL, STATUS_LABEL,
   type Tracker, type TrackerNode, type TrackerResponse, type Outcome, type FlowStats, type StepStat, type TrackStatus, type NodeKind,
-  type ConversionToConfirm,
+  type ConversionToConfirm, type StepVariant, type VariantStat,
 } from '../tracker';
 import { describeQuery, emptyQuery, isQueryEmpty, filterByQuery, type QueryContext, type QueryGroup } from '../search';
 import { QueryEditor } from './SearchBuilder';
@@ -29,6 +30,7 @@ import {
 import { Banner, Button, Card, EmptyState, Input, Select, Stack, Text, Textarea, color, radius, space } from '../ui/primitives';
 import { DraftInput, SubNav, formatRelativeTime } from './shared';
 import { useSyncedPref } from '../ui/prefs';
+import { countVariations, variationIssue, VARIATION_COUNT_CAP } from '../variations';
 
 type Mutate = (m: Mutation[]) => Promise<unknown>;
 type View = 'flow' | 'people' | 'insights';
@@ -313,8 +315,10 @@ function FlowBuilder({ store, tracker, stats, ctx, toConfirm, focusNode, onOpenC
   // "N to confirm" opens the Conversion panel: nothing selected.
   useEffect(() => { if (focusNode) setSelected(null); }, [focusNode]);
 
-  /** What a message card previews: its template's current text. */
-  const bodyOf = (n: TrackerNode) => stepTemplate(store, n)?.body || '';
+  /** What a message card previews: its template's current text — every message's, on a split test. */
+  const bodyOf = (n: TrackerNode) => (isSplit(n)
+    ? stepVariants(n).map((v) => `${v.name}${v.off ? ' (off)' : ''}: ${stepTemplate(store, n, v.id)?.body || 'no text yet'}`).join('\n\n')
+    : stepTemplate(store, n)?.body || '');
   const heightOf = (n: TrackerNode) => cardHeight(tracker, n, bodyOf);
   const auto = useMemo(() => autoPositions(tracker, heightOf),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -437,6 +441,7 @@ function FlowBuilder({ store, tracker, stats, ctx, toConfirm, focusNode, onOpenC
                   tracker={tracker}
                   node={n}
                   tpl={stepTemplate(store, n)}
+                  body={bodyOf(n)}
                   stat={stats.steps.get(n.id)}
                   height={heightOf(n)}
                   selected={selected === n.id}
@@ -481,10 +486,11 @@ function FlowBuilder({ store, tracker, stats, ctx, toConfirm, focusNode, onOpenC
   );
 }
 
-function NodeCard({ tracker, node, tpl, stat, height, selected, dragging, style, onSelect, onPointerDown, onShowPeople }: {
+function NodeCard({ tracker, node, tpl, body, stat, height, selected, dragging, style, onSelect, onPointerDown, onShowPeople }: {
   tracker: Tracker;
   node: TrackerNode;
   tpl: MessageTemplate | undefined;
+  body: string;
   stat: StepStat | undefined;
   height: number;
   selected: boolean;
@@ -497,7 +503,8 @@ function NodeCard({ tracker, node, tpl, stat, height, selected, dragging, style,
   const isStart = tracker.startNodeId === node.id;
   const accent = node.kind === 'exit' ? color.text.muted : color.accent.base;
   const responses = node.kind === 'message' ? responsesFrom(tracker, node.id) : [];
-  const versions = tpl ? templateVersions(tpl).length : 0;
+  const split = node.kind === 'message' && isSplit(node);
+  const versions = tpl && !split ? templateVersions(tpl).length : 0;
   return (
     <div
       role="button"
@@ -521,16 +528,17 @@ function NodeCard({ tracker, node, tpl, stat, height, selected, dragging, style,
         <Text size="body" weight="semibold" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{node.title}</Text>
         {isStart && <Pill fg={color.accent.base} bg={color.accent.subtle}>Start</Pill>}
         {node.converts && <Pill fg={color.success.base} bg={color.success.subtle} title="Sending this means they converted">{CONVERTS} Converts</Pill>}
+        {split && <Pill fg={color.special.base} bg={color.special.subtle} title="Split test: each person gets one of these messages">A/B</Pill>}
         {versions > 1 && tpl && <Pill fg={color.text.secondary} bg={color.surface.sunken} title={`${versions} versions`}>{versionIndexLabel(tpl, currentVersionId(tpl))}</Pill>}
       </div>
       {node.kind === 'message' && (
-        <div style={{ height: previewHeight(tpl?.body || ''), padding: '4px 10px', boxSizing: 'border-box' }}>
+        <div style={{ height: previewHeight(body), padding: '4px 10px', boxSizing: 'border-box' }}>
           <div data-testid="step-preview" style={{
-            fontSize: 12, lineHeight: `${PREVIEW_LINE_H}px`, color: tpl?.body ? color.text.secondary : color.text.muted, fontStyle: tpl?.body ? undefined : 'italic',
+            fontSize: 12, lineHeight: `${PREVIEW_LINE_H}px`, color: body ? color.text.secondary : color.text.muted, fontStyle: body ? undefined : 'italic',
             whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', overflow: 'hidden',
             background: color.surface.sunken, borderRadius: radius.sm, padding: '2px 6px', height: '100%', boxSizing: 'border-box',
           }}>
-            {tpl?.body || 'No message yet — write it in the panel on the right'}
+            {body || 'No message yet — write it in the panel on the right'}
           </div>
         </div>
       )}
@@ -583,9 +591,18 @@ function StepInspector({ store, tracker, node, stat, save, mutate, onSelect }: {
   onSelect: (id: string | null) => void;
 }) {
   const templates = readTemplates(store);
-  const tpl = stepTemplate(store, node);
+  const split = isSplit(node);
+  const [variantId, setVariantId] = useState(() => (stepVariants(node).find((v) => !v.off) || stepVariants(node)[0]).id);
+  const variant = stepVariants(node).find((v) => v.id === variantId) || stepVariants(node)[0];
+  const tpl = stepTemplate(store, node, variant.id);
   const [deleting, setDeleting] = useState(false);
-  const putNode = (patch: Partial<TrackerNode>) => save({ ...tracker, nodes: tracker.nodes.map((n) => (n.id === node.id ? { ...n, ...patch } : n)) });
+  const replaceNode = (next: TrackerNode, made?: MessageTemplate[]) => save({ ...tracker, nodes: tracker.nodes.map((n) => (n.id === node.id ? next : n)) }, made);
+  const putNode = (patch: Partial<TrackerNode>) => replaceNode({ ...node, ...patch });
+  const splitTest = () => {
+    const added = addVariant(node);
+    void replaceNode(added.node);
+    setVariantId(added.id);
+  };
   const responses = responsesFrom(tracker, node.id);
   const others = layoutOrder(tracker).filter((n) => n.id !== node.id);
 
@@ -628,19 +645,34 @@ function StepInspector({ store, tracker, node, stat, save, mutate, onSelect }: {
         </label>
       )}
 
+      {node.kind === 'message' && split && (
+        <SplitTestSection node={node} stat={stat} selected={variant.id} onSelect={setVariantId} onAdd={splitTest} onChange={(next) => void replaceNode(next)} />
+      )}
+
       {node.kind === 'message' && (
         <MessageEditor
-          key={tpl?.id || 'none'}
+          key={`${variant.id}-${tpl?.id || 'none'}`}
+          title={split ? variant.name : 'Message'}
+          variantId={variant.id}
           tpl={tpl}
           templates={templates}
           stat={stat}
-          onLink={(templateId) => void putNode({ templateId })}
+          onLink={(templateId) => void replaceNode(patchVariant(node, variant.id, { templateId }))}
           onCreate={(body) => {
-            const t = newStepTemplate(tracker.id, `${tracker.name} · ${node.title}`, body, templates.length);
-            void save({ ...tracker, nodes: tracker.nodes.map((n) => (n.id === node.id ? { ...n, templateId: t.id } : n)) }, [t]);
+            const t = newStepTemplate(tracker.id, `${tracker.name} · ${node.title}${split ? ` · ${variant.name}` : ''}`, body, templates.length);
+            void replaceNode(patchVariant(node, variant.id, { templateId: t.id }), [t]);
           }}
           onSaveTemplate={(t) => void mutate([{ op: 'templateSave', template: t }])}
         />
+      )}
+
+      {node.kind === 'message' && !split && tpl?.body.trim() && (
+        <div style={{ marginTop: space.sm }}>
+          <Button size="sm" onClick={splitTest}>Split test another message</Button>
+          <Text as="div" size="micro" tone="muted" style={{ marginTop: 4 }}>
+            Send some people a completely different message here and see which one gets more yeses. Each message is tracked separately.
+          </Text>
+        </div>
       )}
 
       {node.kind === 'message' && (
@@ -834,7 +866,7 @@ function ConversionPanel({ store, tracker, stats, ctx, toConfirm, onOpenContact,
         <Stack gap="sm">
           <Text size="small" tone="secondary" leading="relaxed">Each <strong>message card</strong> is one statement you send. Its rows are the answers people give — <span style={{ color: OUTCOME_COLOR.yes.fg }}>✓ positive</span>, <span style={{ color: OUTCOME_COLOR.no.fg }}>✗ negative</span> or <span style={{ color: OUTCOME_COLOR.exception.fg }}>⚠ an exception</span> such as an objection — each wired to what you say next. <strong>Exit</strong> cards end a conversation.</Text>
           <Text size="small" tone="secondary" leading="relaxed">“{CONVERTS} %” on a card is how many people who reached it went on to convert.</Text>
-          <Text size="small" tone="secondary" leading="relaxed">Put people in a flow from their contact page, the Messenger panel, or an action’s <em>Place in conversation flow</em> step. Log their answers in the panel, right under the funnels.</Text>
+          <Text size="small" tone="secondary" leading="relaxed">Put people in a flow from their contact page, the Messenger panel, or an action: <em>Enroll in conversation flow</em> adds them and sends the first message, <em>Place in conversation flow</em> only adds them. Log their answers in the panel, right under the funnels.</Text>
         </Stack>
       </Section>
     </div>
@@ -851,8 +883,96 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
   );
 }
 
+/**
+ * A split-tested step's messages side by side: their numbers, which are being
+ * sent, and whether one is really ahead. The one selected here is the one the
+ * editor below changes. A message that has gone out can be turned off but not
+ * removed, so its numbers are never lost.
+ */
+function SplitTestSection({ node, stat, selected, onSelect, onAdd, onChange }: {
+  node: TrackerNode;
+  stat: StepStat | undefined;
+  selected: string;
+  onSelect: (id: string) => void;
+  onAdd: () => void;
+  onChange: (next: TrackerNode) => void;
+}) {
+  const variants = stepVariants(node);
+  const on = variants.filter((v) => !v.off);
+  const verdict = splitVerdict(node, stat);
+  const only = (id: string) => onChange({ ...node, variants: variants.map((v) => ({ ...v, off: v.id !== id || undefined })) });
+  return (
+    <Section title="Split test" hint="Each person gets one of these, split evenly, and keeps the same one. Select a message to edit it below.">
+      <Stack gap="xs">
+        {variants.map((v) => {
+          const s = stat?.variants.find((x) => x.variantId === v.id);
+          const active = v.id === selected;
+          return (
+            <div key={v.id} style={{ border: `1px solid ${active ? color.accent.base : color.border.subtle}`, borderRadius: radius.sm, padding: space.xs, opacity: v.off ? 0.75 : 1 }}>
+              <Stack direction="row" gap="xs" align="center">
+                <DraftInput value={v.name} aria-label={`Name of ${v.name}`} onCommit={(name) => name.trim() && onChange(patchVariant(node, v.id, { name: name.trim() }))} style={{ flex: 1, minWidth: 0 }} />
+                {!active && <Button size="sm" variant="link" onClick={() => onSelect(v.id)}>Edit</Button>}
+                {active && <Pill fg={color.accent.base} bg={color.accent.subtle}>Editing</Pill>}
+              </Stack>
+              <VariantNumbers s={s} />
+              <Stack direction="row" gap="xs" align="center" wrap>
+                <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={!v.off}
+                    disabled={!v.off && on.length === 1}
+                    onChange={(e) => onChange(patchVariant(node, v.id, { off: !e.target.checked || undefined }))}
+                  />
+                  Sending
+                </label>
+                {!v.off && on.length > 1 && <Button size="sm" variant="link" onClick={() => only(v.id)} title="Turns the others off. Their numbers stay.">Send only this one</Button>}
+                {!s?.sent && <Button size="sm" variant="link" onClick={() => onChange(removeVariant(node, v.id))} title="Nobody has been sent this one">Remove</Button>}
+              </Stack>
+            </div>
+          );
+        })}
+        {verdict && <Text as="div" size="small" tone={verdict.state === 'ahead' ? 'success' : 'secondary'}>{verdictText(verdict)}</Text>}
+        {variants.length < MAX_VARIANTS && <div><Button size="sm" onClick={onAdd}>+ Another message</Button></div>}
+      </Stack>
+    </Section>
+  );
+}
+
+function verdictText(v: NonNullable<ReturnType<typeof splitVerdict>>): string {
+  if (v.state === 'early') return `Too early to compare — each message needs about ${MIN_SPLIT_SENDS} sends.`;
+  if (v.state === 'close') return 'No clear difference yet. The gap could still be chance.';
+  return `“${v.leader!.name}” is ahead on positive answers, by more than chance would explain.`;
+}
+
+/** One message's results, all as shares of the people it was sent to. */
+function VariantNumbers({ s }: { s: VariantStat | undefined }) {
+  if (!s?.sent) return <Text as="div" size="micro" tone="muted" style={{ margin: '4px 0' }}>Not sent yet</Text>;
+  return (
+    <Text as="div" size="micro" tone="secondary" style={{ margin: '4px 0' }}>
+      {s.sent} sent · {percent(s.replied, s.sent)}% replied · <span style={{ color: OUTCOME_COLOR.yes.fg }}>✓ {percent(s.yes, s.sent)}%</span> · <span style={{ color: OUTCOME_COLOR.no.fg }}>✗ {percent(s.no, s.sent)}%</span> · <span style={{ color: OUTCOME_COLOR.exception.fg }}>⚠ {percent(s.exception, s.sent)}%</span> · {CONVERTS} {percent(s.convertedAfter, s.sent)}%
+    </Text>
+  );
+}
+
+/** Under a message box: the {a|b} and {{firstName}} syntax, what this text makes of it, or what's wrong with it. */
+function SyntaxHint({ text }: { text: string }) {
+  const issue = variationIssue(text);
+  const count = issue ? 1 : countVariations(text);
+  return (
+    <Text as="div" size="micro" tone={issue ? 'danger' : 'muted'}>
+      {issue || <>
+        <code>{'{Hey|Hi}'}</code> picks one at random for each person; <code>{'{{firstName}}'}</code> is their name.
+        {count > 1 && ` This text has ${count >= VARIATION_COUNT_CAP ? `${VARIATION_COUNT_CAP.toLocaleString()}+` : count.toLocaleString()} wordings.`}
+      </>}
+    </Text>
+  );
+}
+
 /** The step's message: its text, its versions (with stats), and "Create revision". */
-function MessageEditor({ tpl, templates, stat, onLink, onCreate, onSaveTemplate }: {
+function MessageEditor({ title, variantId, tpl, templates, stat, onLink, onCreate, onSaveTemplate }: {
+  title: string;
+  /** Whose versions `stat` is read for — version ids repeat between a split test's messages. */
+  variantId: string;
   tpl: MessageTemplate | undefined;
   templates: MessageTemplate[];
   stat: StepStat | undefined;
@@ -868,9 +988,10 @@ function MessageEditor({ tpl, templates, stat, onLink, onCreate, onSaveTemplate 
 
   if (!tpl) {
     return (
-      <Section title="Message" hint="The template this step sends.">
+      <Section title={title} hint="The template this step sends.">
         <Stack gap="xs">
           <Textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} placeholder="Hi {{firstName}}…" aria-label="Message text" />
+          <SyntaxHint text={text} />
           <Stack direction="row" gap="xs">
             <Button size="sm" variant="primary" disabled={!text.trim()} onClick={() => onCreate(text)}>Save as this step’s message</Button>
             <Select value="" aria-label="Use a saved template" onChange={(e) => { if (e.target.value) onLink(e.target.value); }} style={{ flex: 1 }}>
@@ -885,12 +1006,13 @@ function MessageEditor({ tpl, templates, stat, onLink, onCreate, onSaveTemplate 
 
   const versions = templateVersions(tpl);
   const current = currentVersionId(tpl);
-  const vstat = (id: string) => stat?.versions.find((v) => v.versionId === id);
+  const vstat = (id: string) => stat?.versions.find((v) => v.versionId === id && v.variantId === variantId);
 
   return (
-    <Section title="Message" hint={`Template “${tpl.name}”. Edits fix the current version; a revision adds a new one and keeps the old one’s history.`}>
+    <Section title={title} hint={`Template “${tpl.name}”. Edits fix the current version; a revision adds a new one and keeps the old one’s history.`}>
       <Stack gap="xs">
         <Textarea value={text} onChange={(e) => setText(e.target.value)} rows={5} aria-label="Current version text" />
+        <SyntaxHint text={text} />
         <Stack direction="row" gap="xs" align="center" wrap>
           <Button size="sm" disabled={text === tpl.body} onClick={() => onSaveTemplate(editCurrentVersion(tpl, text))}>Save edit to {versionIndexLabel(tpl, current)}</Button>
           <Button size="sm" variant="primary" onClick={() => { setRevising(true); setRevText(tpl.body); setRevNote(''); }}>Create revision</Button>
@@ -902,6 +1024,7 @@ function MessageEditor({ tpl, templates, stat, onLink, onCreate, onSaveTemplate 
           <div style={{ background: color.surface.sunken, borderRadius: radius.sm, padding: space.sm }}>
             <Text size="small" weight="semibold">New version v{versions.length + 1}</Text>
             <Textarea value={revText} onChange={(e) => setRevText(e.target.value)} rows={4} aria-label="Revision text" style={{ marginTop: 4 }} />
+            <SyntaxHint text={revText} />
             <Input value={revNote} onChange={(e) => setRevNote(e.target.value)} placeholder="What changed? (optional — e.g. shorter, softer ask)" aria-label="Revision note" style={{ marginTop: 4, width: '100%' }} />
             <Stack direction="row" gap="xs" style={{ marginTop: 6 }}>
               <Button size="sm" variant="primary" disabled={!revText.trim() || revText === tpl.body} onClick={() => { onSaveTemplate(createRevision(tpl, revText, revNote)); setRevising(false); }}>
@@ -962,7 +1085,7 @@ function PeopleBoard({ tracker, convs, focus, onClearFocus, onOpenContact }: {
   if (!people.length) {
     return (
       <div style={{ padding: space.xl, maxWidth: 700 }}>
-        <EmptyState title="Nobody is in this flow yet" hint="Open a contact and press “Add to flow”, use the Messenger panel, or add a “Place in conversation flow” step to an action." />
+        <EmptyState title="Nobody is in this flow yet" hint="Open a contact and press “Add to flow”, use the Messenger panel, or add an “Enroll in conversation flow” step to an action." />
       </div>
     );
   }
@@ -1063,10 +1186,23 @@ function Insights({ store, tracker, stats }: { store: Store; tracker: Tracker; s
           <tbody>
             {steps.map((n) => {
               const s = stats.steps.get(n.id);
-              const tpl = stepTemplate(store, n);
               const msg = n.kind === 'message';
+              const split = msg && isSplit(n);
+              const versionCell = (v: StepVariant) => {
+                const tpl = stepTemplate(store, n, v.id);
+                const list = s?.versions.filter((x) => x.variantId === v.id) || [];
+                return tpl && list.length
+                  ? list.map((x) => (
+                    <span key={x.versionId} style={{ marginRight: 8 }} title={`${x.sent} sent, ${x.replied} replied, ${x.yes} positive`}>
+                      <strong>{versionIndexLabel(tpl, x.versionId)}</strong> ✓{percent(x.yes, x.sent)}%
+                    </span>
+                  ))
+                  : '—';
+              };
+              const verdict = split ? splitVerdict(n, s) : null;
               return (
-                <tr key={n.id}>
+                <React.Fragment key={n.id}>
+                <tr>
                   <td style={{ ...td, fontWeight: 600 }}>{KIND_SYMBOL[n.kind]} {n.title}</td>
                   <td style={td}>{s?.now || 0}</td>
                   <td style={td}>{msg ? s?.sent || 0 : '—'}</td>
@@ -1076,15 +1212,26 @@ function Insights({ store, tracker, stats }: { store: Store; tracker: Tracker; s
                   <td style={{ ...td, color: OUTCOME_COLOR.exception.fg }}>{msg ? `${percent(s?.exception || 0, s?.replied || 0)}%` : '—'}</td>
                   <td style={{ ...td, color: color.success.base }}>{percent(s?.convertedAfter || 0, s?.reached || 0)}% <Text size="micro" tone="muted">of {s?.reached || 0}</Text></td>
                   <td style={td}>
-                    {msg && tpl && (s?.versions.length || 0) > 0
-                      ? s!.versions.map((v) => (
-                        <span key={v.versionId} style={{ marginRight: 8 }} title={`${v.sent} sent, ${v.replied} replied, ${v.yes} positive`}>
-                          <strong>{versionIndexLabel(tpl, v.versionId)}</strong> ✓{percent(v.yes, v.sent)}%
-                        </span>
-                      ))
-                      : '—'}
+                    {split ? <Text size="micro" tone="muted">{verdict ? verdictText(verdict) : 'Split test, one message being sent'}</Text> : msg ? versionCell(stepVariants(n)[0]) : '—'}
                   </td>
                 </tr>
+                {split && stepVariants(n).map((v) => {
+                  const r = s?.variants.find((x) => x.variantId === v.id);
+                  return (
+                    <tr key={v.id} style={{ background: color.surface.sunken }}>
+                      <td style={{ ...td, paddingLeft: 28 }}>↳ {v.name}{v.off && <Text size="micro" tone="muted"> (off)</Text>}</td>
+                      <td style={td}>—</td>
+                      <td style={td}>{r?.sent || 0}</td>
+                      <td style={td}>{percent(r?.replied || 0, r?.sent || 0)}%</td>
+                      <td style={{ ...td, color: OUTCOME_COLOR.yes.fg }}>{percent(r?.yes || 0, r?.replied || 0)}%</td>
+                      <td style={{ ...td, color: OUTCOME_COLOR.no.fg }}>{percent(r?.no || 0, r?.replied || 0)}%</td>
+                      <td style={{ ...td, color: OUTCOME_COLOR.exception.fg }}>{percent(r?.exception || 0, r?.replied || 0)}%</td>
+                      <td style={{ ...td, color: color.success.base }}>{percent(r?.convertedAfter || 0, r?.sent || 0)}% <Text size="micro" tone="muted">of {r?.sent || 0}</Text></td>
+                      <td style={td}>{versionCell(v)}</td>
+                    </tr>
+                  );
+                })}
+                </React.Fragment>
               );
             })}
           </tbody>

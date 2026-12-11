@@ -35,6 +35,7 @@ import { PRODUCT_NAME, WORKER_NOT_LOADED } from './product';
 import { readableFill, chipOutline, ON_DARK } from './ui/contrast';
 import { escapeHtml, safeColor, cssAttrValue } from './escape';
 import {
+  stepVariants, isSplit, chooseVariant, FIRST_VARIANT,
   readTrackers, nodeById, responsesFrom, downstreamMessages, layoutOrder, stepTemplate, trackStatus, lastSentHere,
   newResponseId, newNodeId, describeNewResponse, renderForContact, conversionsToConfirm, BETA_PREF,
   OUTCOMES, OUTCOME_LABEL, OUTCOME_SYMBOL, STATUS_LABEL,
@@ -1607,7 +1608,7 @@ let quickTagNotice: { text: string; error: boolean; until: number } | null = nul
 /** Which flow's response chooser is open, and the "add it to the flow" draft. */
 let trackerUi: { trackerId: string; outcome: Outcome; adding: boolean; confirming: boolean; label: string; to: string; newTitle: string; converts: boolean } | null = null;
 /** The step / version picked to send next, per flow (otherwise the proposal). */
-const trackerPick = new Map<string, { nodeId: string; versionId?: string }>();
+const trackerPick = new Map<string, { nodeId: string; variantId?: string; versionId?: string }>();
 /** Flow chosen in "Add to flow". */
 let trackerAddFlow = '';
 let trackerNotice: string | null = null;
@@ -1617,12 +1618,26 @@ let trackerRemoveArmed: string | null = null;
  * actually sends from this thread (handleSendFrom) — not on insert, since they
  * may rewrite it or not send it at all. Dropped after 30 minutes.
  */
-let pendingTrackerSend: { threadId: string; trackerId: string; nodeId: string; versionId?: string; at: number } | null = null;
+let pendingTrackerSend: { threadId: string; trackerId: string; nodeId: string; variantId?: string; versionId?: string; at: number } | null = null;
 const PENDING_TRACKER_SEND_MS = 30 * 60 * 1000;
 
 async function betaOn(): Promise<boolean> {
   await panelPrefs.ready();
   return panelPrefs.current(BETA_PREF) === true;
+}
+
+/**
+ * The message a flow card shows for a step: on a split-tested step the one that
+ * is this contact's unless another was picked, rendered with its {a|b} chosen.
+ */
+function trackerMessage(store: Store, tracker: Tracker, conv: Conversation, nodeId: string, pick?: { variantId?: string; versionId?: string }) {
+  const node = nodeById(tracker, nodeId);
+  if (!node) return null;
+  const variantId = stepVariants(node).find((v) => v.id === pick?.variantId)?.id ?? chooseVariant(store, node, conv, tracker.id).id;
+  const tpl = stepTemplate(store, node, variantId);
+  const versionId = !tpl ? undefined : templateVersions(tpl).some((v) => v.id === pick?.versionId) ? pick!.versionId! : currentVersionId(tpl);
+  const body = tpl ? renderForContact(versionBody(tpl, versionId), conv.participantName, `${conv.id}|${nodeId}|${variantId}|${versionId}`) : '';
+  return { node, variantId, tpl, versionId, body };
 }
 
 /** The step a flow proposes sending next: theirs when it's their turn, else the first step one answer away. */
@@ -1663,10 +1678,9 @@ function trackerSectionHtml(conv: Conversation, store: Store): string {
     // What to send next.
     const pick = trackerPick.get(tracker.id);
     const stepId = pick && nodeById(tracker, pick.nodeId) ? pick.nodeId : proposedStep(tracker, track.node, status === 'yourTurn');
-    const step = nodeById(tracker, stepId);
-    const tpl = stepTemplate(store, step);
-    const versionId = tpl ? (pick?.versionId && templateVersions(tpl).some((v) => v.id === pick.versionId) ? pick.versionId : currentVersionId(tpl)) : undefined;
-    const body = tpl ? renderForContact(versionBody(tpl, versionId), conv.participantName) : '';
+    const shown = trackerMessage(store, tracker, conv, stepId, pick);
+    const { tpl, versionId } = shown || {};
+    const body = shown?.body || '';
     const downstream = downstreamMessages(tracker, track.node);
     const allSteps = layoutOrder(tracker).filter((n) => n.kind === 'message');
     const opt = (n: TrackerNode, label: string) => `<option value="${escapeHtml(n.id)}"${n.id === stepId ? ' selected' : ''}>${escapeHtml(label)}</option>`;
@@ -1679,12 +1693,16 @@ function trackerSectionHtml(conv: Conversation, store: Store): string {
     const versionSelect = tpl && versions.length > 1
       ? `<select class="fb-crm-tracker__select fb-crm-tracker__select--narrow" data-tracker-version="${tid}" aria-label="Version">${versions.map((v) => `<option value="${escapeHtml(v.id)}"${v.id === versionId ? ' selected' : ''}>${escapeHtml(versionLabel(tpl, v.id))}${v.id === currentVersionId(tpl) ? ' ✓' : ''}</option>`).join('')}</select>`
       : '';
+    const variantSelect = shown && isSplit(shown.node)
+      ? `<select class="fb-crm-tracker__select fb-crm-tracker__select--variant" data-tracker-variant="${tid}" aria-label="Split test message" title="This step is a split test. Theirs is picked for you; change it only if you need to.">${stepVariants(shown.node).map((v) => `<option value="${escapeHtml(v.id)}"${v.id === shown.variantId ? ' selected' : ''}>${escapeHtml(v.name)}${v.off ? ' (off)' : ''}</option>`).join('')}</select>`
+      : '';
     const pending = pendingTrackerSend && pendingTrackerSend.trackerId === tracker.id && pendingTrackerSend.threadId === threadKeyOf(conv);
     const next = `
       <div class="fb-crm-tracker__next">
         <div class="fb-crm-tracker__row">
           <span class="fb-crm-tracker__label">${status === 'yourTurn' ? 'Send next' : 'Send'}</span>
           <select class="fb-crm-tracker__select" data-tracker-step="${tid}" aria-label="Message to send">${stepOptions}</select>
+          ${variantSelect}
           ${versionSelect}
         </div>
         <div class="fb-crm-tracker__msg${body ? '' : ' fb-crm-tracker__msg--empty'}">${body ? escapeHtml(body) : 'No message for this step yet — write it on the dashboard’s Conversation flows page.'}</div>
@@ -1885,24 +1903,34 @@ function wirePanelTracker(conv: Conversation, store: Store): void {
     trackerPick.set(sel.dataset.trackerStep!, { nodeId: sel.value });
     redraw();
   }));
+  const shownPick = (id: string) => ({
+    nodeId: root.querySelector<HTMLSelectElement>(`[data-tracker-step="${cssAttrValue(id)}"]`)?.value || '',
+    variantId: root.querySelector<HTMLSelectElement>(`[data-tracker-variant="${cssAttrValue(id)}"]`)?.value,
+    versionId: root.querySelector<HTMLSelectElement>(`[data-tracker-version="${cssAttrValue(id)}"]`)?.value,
+  });
+  root.querySelectorAll<HTMLSelectElement>('[data-tracker-variant]').forEach((sel) => sel.addEventListener('change', () => {
+    const id = sel.dataset.trackerVariant!;
+    trackerPick.set(id, { ...shownPick(id), versionId: undefined });
+    redraw();
+  }));
   root.querySelectorAll<HTMLSelectElement>('[data-tracker-version]').forEach((sel) => sel.addEventListener('change', () => {
     const id = sel.dataset.trackerVersion!;
-    const stepSel = root.querySelector<HTMLSelectElement>(`[data-tracker-step="${cssAttrValue(id)}"]`);
-    trackerPick.set(id, { nodeId: stepSel?.value || '', versionId: sel.value });
+    trackerPick.set(id, shownPick(id));
     redraw();
   }));
 
-  /** The step + version currently shown as "send next" in a flow's card. */
-  const shownSend = (trackerId: string): { tracker: Tracker; nodeId: string; versionId?: string; body: string } | null => {
+  /** The step, message and version currently shown as "send next" in a flow's card. */
+  const shownSend = (trackerId: string): { tracker: Tracker; nodeId: string; variantId?: string; versionId?: string; body: string } | null => {
     const tracker = flowById(trackerId);
     const track = conv.trackers?.[trackerId];
     if (!tracker || !track) return null;
-    const stepSel = root.querySelector<HTMLSelectElement>(`[data-tracker-step="${cssAttrValue(trackerId)}"]`);
-    const nodeId = stepSel?.value || track.node;
-    const tpl = stepTemplate(store, nodeById(tracker, nodeId));
-    const verSel = root.querySelector<HTMLSelectElement>(`[data-tracker-version="${cssAttrValue(trackerId)}"]`);
-    const versionId = tpl ? (verSel?.value || currentVersionId(tpl)) : undefined;
-    return { tracker, nodeId, versionId, body: tpl ? renderForContact(versionBody(tpl, versionId), conv.participantName) : '' };
+    const pick = shownPick(trackerId);
+    const nodeId = pick.nodeId || track.node;
+    const shown = trackerMessage(store, tracker, conv, nodeId, pick);
+    return {
+      tracker, nodeId, versionId: shown?.versionId, body: shown?.body || '',
+      ...(shown && shown.variantId !== FIRST_VARIANT ? { variantId: shown.variantId } : {}),
+    };
   };
 
   root.querySelectorAll<HTMLElement>('[data-tracker-insert]').forEach((btn) => btn.addEventListener('click', () => void panelAction(async () => {
@@ -1926,7 +1954,7 @@ function wirePanelTracker(conv: Conversation, store: Store): void {
       await renderPanel();
       return;
     }
-    pendingTrackerSend = { threadId: threadKeyOf(conv), trackerId: send.tracker.id, nodeId: send.nodeId, versionId: send.versionId, at: Date.now() };
+    pendingTrackerSend = { threadId: threadKeyOf(conv), trackerId: send.tracker.id, nodeId: send.nodeId, variantId: send.variantId, versionId: send.versionId, at: Date.now() };
     trackerNotice = null;
     await renderPanel();
   })));
@@ -1936,7 +1964,7 @@ function wirePanelTracker(conv: Conversation, store: Store): void {
     if (!send) return;
     if (pendingTrackerSend?.trackerId === send.tracker.id) pendingTrackerSend = null;
     trackerPick.delete(send.tracker.id);
-    void write([{ op: 'trackerSent', conversationId: conv.id, trackerId: send.tracker.id, nodeId: send.nodeId, ...(send.versionId ? { versionId: send.versionId } : {}) }],
+    void write([{ op: 'trackerSent', conversationId: conv.id, trackerId: send.tracker.id, nodeId: send.nodeId, ...(send.versionId ? { versionId: send.versionId } : {}), ...(send.variantId ? { variantId: send.variantId } : {}) }],
       `Recorded “${nodeById(send.tracker, send.nodeId)?.title}” as sent.`);
   }));
 
@@ -2052,7 +2080,7 @@ function notePendingTrackerSend(threadId: string): void {
     const store = await getStore();
     const id = Object.values(store.conversations).find((c) => threadKeyOf(c) === p.threadId || c.id.toLowerCase() === p.threadId)?.id;
     if (!id) return;
-    await mutate([{ op: 'trackerSent', conversationId: id, trackerId: p.trackerId, nodeId: p.nodeId, ...(p.versionId ? { versionId: p.versionId } : {}) }]);
+    await mutate([{ op: 'trackerSent', conversationId: id, trackerId: p.trackerId, nodeId: p.nodeId, ...(p.versionId ? { versionId: p.versionId } : {}), ...(p.variantId ? { variantId: p.variantId } : {}) }]);
     trackerPick.delete(p.trackerId);
     trackerNotice = 'Sent — recorded in the flow.';
     await renderPanel();

@@ -164,12 +164,13 @@ export type Mutation =
   //   trackerPlace — put them in a flow at a step (left alone if already in
   //                  it, unless `restart`)
   //   trackerSent  — a step's message went out, as version `versionId`
+  //                  (and message `variantId` of a split-tested step)
   //   trackerRespond — they answered `nodeId`; a `responseId` from the flow
   //                  decides where they go next (read from the flow when this
   //                  is applied, so a just-edited arrow is honoured)
   //   trackerMove / trackerRemove — by hand
   | { op: 'trackerPlace'; conversationId: string; trackerId: string; nodeId?: string; restart?: boolean }
-  | { op: 'trackerSent'; conversationId: string; trackerId: string; nodeId: string; versionId?: string }
+  | { op: 'trackerSent'; conversationId: string; trackerId: string; nodeId: string; versionId?: string; variantId?: string }
   | { op: 'trackerRespond'; conversationId: string; trackerId: string; nodeId: string; responseId?: string; outcome: Outcome; label?: string }
   | { op: 'trackerMove'; conversationId: string; trackerId: string; nodeId: string }
   | { op: 'trackerRemove'; conversationId: string; trackerId: string }
@@ -926,7 +927,7 @@ function applyOne(store: Store, m: Mutation, now: number): MutationOutcome {
       } else if (m.op === 'trackerSent') {
         // A step marked "sending this means they converted" converts them here.
         const node = nodeById(tracker!, m.nodeId);
-        if (node) updated = recordSent(conv, m.trackerId, m.nodeId, m.versionId, now, !!node.converts);
+        if (node) updated = recordSent(conv, m.trackerId, m.nodeId, m.versionId, now, !!node.converts, m.variantId);
       } else if (m.op === 'trackerRespond') {
         const def = m.responseId ? tracker!.responses.find((r) => r.id === m.responseId) : undefined;
         updated = recordResponse(conv, m.trackerId, {

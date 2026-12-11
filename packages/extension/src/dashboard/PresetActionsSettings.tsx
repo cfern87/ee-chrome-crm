@@ -29,7 +29,7 @@ import { readActions } from '../automations';
 import { DraftInput, sendBg } from './shared';
 import { useSyncedPref } from '../ui/prefs';
 import {
-  readTrackers, trackerById, layoutOrder, responsesFrom, BETA_PREF, OUTCOMES, OUTCOME_LABEL, OUTCOME_SYMBOL,
+  readTrackers, trackerById, layoutOrder, responsesFrom, nodeById, stepVariants, stepTemplate, BETA_PREF, OUTCOMES, OUTCOME_LABEL, OUTCOME_SYMBOL,
 } from '../tracker';
 import { isValidWebhookUrl } from '../webhooks';
 import { ensureHostPermission, TEST_PERMISSION_NOTE } from './WebhookSettings';
@@ -56,14 +56,15 @@ const STEP_LABELS: Record<PresetStepKind, string> = {
   unarchive: 'Unarchive contact',
   runAction: 'Run another action',
   deleteContact: 'Delete contact',
-  trackerPlace: 'Place in conversation flow',
+  trackerEnroll: 'Enroll in conversation flow (sends first message)',
+  trackerPlace: 'Place in conversation flow (no message)',
   trackerRespond: 'Log a flow response',
   trackerSendNext: 'Send their next flow message',
   trackerRemove: 'Remove from conversation flow',
 };
 
 /** Conversation-tracker steps: offered only while beta features are on. */
-const TRACKER_KINDS: PresetStepKind[] = ['trackerPlace', 'trackerRespond', 'trackerSendNext', 'trackerRemove'];
+const TRACKER_KINDS: PresetStepKind[] = ['trackerEnroll', 'trackerPlace', 'trackerRespond', 'trackerSendNext', 'trackerRemove'];
 
 const STEP_ORDER: PresetStepKind[] = [
   'addTag', 'removeTag', 'setFunnelStage', 'advanceFunnel', 'removeFromFunnel', 'appendName', 'prependName', 'setField', 'addTask', 'completeTasks',
@@ -141,6 +142,7 @@ function blankStep(kind: PresetStepKind, store: Store): PresetStep {
       return { kind, url: '' };
     case 'runAction':
       return { kind, actionId: '' };
+    case 'trackerEnroll':
     case 'trackerPlace':
     case 'trackerSendNext':
     case 'trackerRemove':
@@ -661,7 +663,7 @@ function StepRow({ step, store, kinds, tags, fields, onChange, onRemove, onMove,
         );
       })()}
 
-      {(step.kind === 'trackerPlace' || step.kind === 'trackerRespond' || step.kind === 'trackerSendNext' || step.kind === 'trackerRemove') && (
+      {(step.kind === 'trackerEnroll' || step.kind === 'trackerPlace' || step.kind === 'trackerRespond' || step.kind === 'trackerSendNext' || step.kind === 'trackerRemove') && (
         <TrackerStepFields step={step} store={store} onChange={onChange} />
       )}
 
@@ -684,6 +686,7 @@ function StepRow({ step, store, kinds, tags, fields, onChange, onRemove, onMove,
     {step.kind === 'addToCampaign' && (
       <CampaignStepEditor step={step} store={store} onChange={onChange} />
     )}
+    {step.kind === 'trackerEnroll' && <EnrollNote trackerId={step.trackerId} store={store} />}
     {step.when && (
       <StepCondition
         key={step.when.id}
@@ -701,7 +704,27 @@ function StepRow({ step, store, kinds, tags, fields, onChange, onRemove, onMove,
   );
 }
 
-type TrackerStep = Extract<PresetStep, { kind: 'trackerPlace' | 'trackerRespond' | 'trackerSendNext' | 'trackerRemove' }>;
+/** What enrolling will send, or why it won't send anything yet. */
+function EnrollNote({ trackerId, store }: { trackerId: string; store: Store }) {
+  const flow = trackerById(store, trackerId);
+  const start = flow && nodeById(flow, flow.startNodeId);
+  if (!flow || !start) return null;
+  const on = stepVariants(start).filter((v) => !v.off);
+  const bodies = on.map((v) => stepTemplate(store, start, v.id)?.body.trim() || '').filter(Boolean);
+  const first = bodies[0]?.split('\n')[0] || '';
+  return (
+    <Text as="div" size="micro" tone={bodies.length ? 'muted' : 'warning'} style={{ marginTop: space.xxs }}>
+      {start.kind !== 'message' || !bodies.length
+        ? `Nobody will be enrolled: “${start.title}”, where this flow starts, has no message yet. Write it on the Conversation flows page.`
+        : <>
+          Sends “{start.title}”{bodies.length > 1 ? ` — a split test of ${bodies.length} messages, each person gets one` : `: “${first.length > 70 ? `${first.slice(0, 70)}…` : first}”`}.
+          {' '}Anyone already in this flow, or with no chat link, is skipped.
+        </>}
+    </Text>
+  );
+}
+
+type TrackerStep = Extract<PresetStep, { kind: 'trackerEnroll' | 'trackerPlace' | 'trackerRespond' | 'trackerSendNext' | 'trackerRemove' }>;
 
 /** The operands of a conversation-tracker step: which flow, and (by kind) a step, a response or dry run. */
 function TrackerStepFields({ step, store, onChange }: { step: TrackerStep; store: Store; onChange: (next: PresetStep) => void }) {
@@ -766,7 +789,7 @@ function TrackerStepFields({ step, store, onChange }: { step: TrackerStep; store
         </Select>
       )}
 
-      {step.kind === 'trackerSendNext' && (
+      {(step.kind === 'trackerSendNext' || step.kind === 'trackerEnroll') && (
         <Toggle
           label="Dry run"
           checked={!!step.dryRun}

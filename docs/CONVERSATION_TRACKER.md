@@ -189,3 +189,39 @@ concept stays and the card goes:
   (any of them); their ids go to `Tracker.legacyGoals` so people who reached
   one under v1 still count, shown on the People board as "Converted
   (finished)". Exit cards stay — "not a fit" really is an end point.
+
+## v1.5.220 (2026-12-11): enroll, split tests, {a|b}
+
+**Enroll in conversation flow** (action step `trackerEnroll`) puts someone at
+the flow's start *and* sends its first message. "Place in flow" followed by
+"Send their next flow message" never did this in one action: every step reads
+the contact as they were when the action started, so the second step saw
+someone who wasn't in the flow. Enrolling is all or nothing. Anyone already in
+the flow, with no chat link, or where the opener has no text is left alone, so
+a repeated run never messages anyone twice.
+
+**Split tests.** A message step can send several different messages
+(`TrackerNode.variants`, up to 6), each its own template with its own
+revisions. Responses are shared: the step is still one question in the flow.
+
+* Who gets which is worked out from the contact's id (`chooseVariant`), not
+  rolled, because the campaign, the record of the send and the panel preview
+  each ask separately and must agree, on any computer. It is an even split, and
+  adding or stopping a message doesn't reshuffle the others.
+* A send records its message in `tx.a`. Absent means message A, so sends from
+  before the split count for A. Version ids repeat between templates, so
+  version stats are keyed by message too.
+* Per message: sent, replied, ✓ / ✗ / ⚠, converted after. If someone was sent
+  two, the answer and the conversion go to the one they had last.
+* `splitVerdict` stays "too early" until each message has 30 sends, and only
+  names a leader on positive answers when the gap is beyond chance (z ≥ 1.96).
+* A message that has gone out can be turned off, not removed.
+
+**{a|b}** already worked in flow messages sent by actions; the Messenger panel
+typed the braces literally. `renderForContact` now picks the wording, seeded so
+redraws don't change it and what is inserted is what was shown. The contact
+card shows, copies and sends the rendered text too. The flow editor explains
+the syntax and flags mistakes.
+
+Not built: different follow-up steps per split-test message; a per-run limit
+on enroll (a run queues everyone who matches, at the normal sending pace).

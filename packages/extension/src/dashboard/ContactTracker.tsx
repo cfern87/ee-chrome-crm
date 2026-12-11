@@ -8,7 +8,7 @@ import type { Store, Conversation } from '../storage';
 import type { Mutation } from '../mutations';
 import {
   readTrackers, layoutOrder, responsesFrom, downstreamMessages, nodeById, stepTemplate, trackStatus, lastSentHere,
-  newResponseId, newNodeId, describeNewResponse, convertedAt,
+  newResponseId, newNodeId, describeNewResponse, convertedAt, chooseVariant, stepVariants, isSplit, variantName, renderForContact, FIRST_VARIANT,
   OUTCOMES, OUTCOME_LABEL, OUTCOME_SYMBOL,
   type Tracker, type ContactTrack, type Outcome, type TrackerNode, type TrackerResponse, type TrackEvent,
 } from '../tracker';
@@ -322,13 +322,20 @@ function NextMessage({ conv, store, tracker, track, mutate, onNotice }: {
   const initial = status === 'yourTurn' ? track.node : downstream[0]?.node.id || track.node;
   const [stepId, setStepId] = useState(initial);
   const step = nodeById(tracker, stepId);
-  const tpl = stepTemplate(store, step);
-  const [versionId, setVersionId] = useState<string>(tpl ? currentVersionId(tpl) : '');
+  // On a split-tested step: the message that is theirs, unless another is picked.
+  const [pickedVariant, setPickedVariant] = useState('');
+  const variantId = !step ? FIRST_VARIANT
+    : stepVariants(step).some((v) => v.id === pickedVariant) ? pickedVariant : chooseVariant(store, step, conv, tracker.id).id;
+  const tpl = stepTemplate(store, step, variantId);
+  const [pickedVersion, setPickedVersion] = useState('');
+  const versionId = !tpl ? '' : templateVersions(tpl).some((v) => v.id === pickedVersion) ? pickedVersion : currentVersionId(tpl);
   const [sending, setSending] = useState(false);
-  const body = tpl ? versionBody(tpl, versionId) : '';
+  // What they'll read, {a|b} already picked: what's shown is what Send and Copy use.
+  const body = tpl ? renderForContact(versionBody(tpl, versionId), conv.participantName, `${conv.id}|${stepId}|${variantId}|${versionId}`) : '';
   const versions = tpl ? templateVersions(tpl) : [];
 
-  const recordSent = () => mutate([{ op: 'trackerSent', conversationId: conv.id, trackerId: tracker.id, nodeId: stepId, ...(versionId ? { versionId } : {}) }]);
+  const which = variantName(step, variantId);
+  const recordSent = () => mutate([{ op: 'trackerSent', conversationId: conv.id, trackerId: tracker.id, nodeId: stepId, ...(versionId ? { versionId } : {}), ...(variantId !== FIRST_VARIANT ? { variantId } : {}) }]);
   const sendNow = async () => {
     if (!conv.chatUrl || !body.trim()) return;
     setSending(true);
@@ -338,14 +345,14 @@ function NextMessage({ conv, store, tracker, track, mutate, onNotice }: {
         workspace: store.workspace || 'personal',
         template: body,
         recipients: [{ threadId: conv.id, participantName: conv.participantName, chatUrl: conv.chatUrl }],
-        name: `${tracker.name} · ${step?.title || 'message'}`,
+        name: `${tracker.name} · ${step?.title || 'message'}${which ? ` (${which})` : ''}`,
         skipAlreadyQueued: true,
       },
     });
     setSending(false);
     if (res?.success) {
       await recordSent();
-      onNotice(`Queued “${step?.title}” (${tpl ? versionLabel(tpl, versionId) : ''}) — it sends with your usual pacing, and is recorded as sent.`);
+      onNotice(`Queued “${step?.title}” (${which ? `${which}, ` : ''}${tpl ? versionLabel(tpl, versionId) : ''}) — it sends with your usual pacing, and is recorded as sent.`);
     } else {
       onNotice(`Not sent: ${res?.error || 'the background is not responding'}`);
     }
@@ -357,7 +364,7 @@ function NextMessage({ conv, store, tracker, track, mutate, onNotice }: {
         <Text size="micro" weight="bold" tone="muted" style={{ textTransform: 'uppercase', letterSpacing: 0.5 }}>
           {status === 'yourTurn' ? 'Send next' : 'Send'}
         </Text>
-        <Select value={stepId} aria-label="Message to send" onChange={(e) => { setStepId(e.target.value); const t = stepTemplate(store, nodeById(tracker, e.target.value)); setVersionId(t ? currentVersionId(t) : ''); }} style={{ flex: 1, minWidth: 160 }}>
+        <Select value={stepId} aria-label="Message to send" onChange={(e) => { setStepId(e.target.value); setPickedVariant(''); setPickedVersion(''); }} style={{ flex: 1, minWidth: 160 }}>
           {nodeById(tracker, track.node)?.kind === 'message' && <optgroup label="This step"><option value={track.node}>{nodeById(tracker, track.node)?.title}</option></optgroup>}
           {downstream.length > 0 && (
             <optgroup label="Next in the flow">
@@ -370,8 +377,13 @@ function NextMessage({ conv, store, tracker, track, mutate, onNotice }: {
             {all.filter((n) => n.id !== track.node && !downstream.some((d) => d.node.id === n.id)).map((n) => <option key={n.id} value={n.id}>{n.title}</option>)}
           </optgroup>
         </Select>
+        {step && isSplit(step) && (
+          <Select value={variantId} aria-label="Split test message" title="This step is a split test. Theirs is picked for you; change it only if you need to." onChange={(e) => { setPickedVariant(e.target.value); setPickedVersion(''); }} style={{ width: 130 }}>
+            {stepVariants(step).map((v) => <option key={v.id} value={v.id}>{v.name}{v.off ? ' (off)' : ''}</option>)}
+          </Select>
+        )}
         {versions.length > 1 && tpl && (
-          <Select value={versionId} aria-label="Version" onChange={(e) => setVersionId(e.target.value)} style={{ width: 110 }}>
+          <Select value={versionId} aria-label="Version" onChange={(e) => setPickedVersion(e.target.value)} style={{ width: 110 }}>
             {versions.map((v) => <option key={v.id} value={v.id}>{versionLabel(tpl, v.id)}{v.id === currentVersionId(tpl) ? ' (current)' : ''}</option>)}
           </Select>
         )}
@@ -398,8 +410,10 @@ function TrackHistory({ tracker, track, store }: { tracker: Tracker; track: Cont
     if (e.k === 'in') return <>Added at {title(e.n)}</>;
     if (e.k === 'mv') return <>Moved to {title(e.n)}</>;
     if (e.k === 'tx') {
-      const tpl = stepTemplate(store, nodeById(tracker, e.n));
-      return <>Sent {title(e.n)}{tpl && e.v ? ` (${versionLabel(tpl, e.v)})` : ''}</>;
+      const at = nodeById(tracker, e.n);
+      const tpl = stepTemplate(store, at, e.a || FIRST_VARIANT);
+      const detail = [variantName(at, e.a), tpl && e.v ? versionLabel(tpl, e.v) : ''].filter(Boolean).join(', ');
+      return <>Sent {title(e.n)}{detail ? ` (${detail})` : ''}</>;
     }
     return <><span style={{ color: OUTCOME_COLOR[e.o].fg, fontWeight: 600 }}>{OUTCOME_SYMBOL[e.o]} {e.l || OUTCOME_LABEL[e.o]}</span> to {title(e.n)}{e.to ? ` → ${title(e.to)}` : ''}</>;
   };

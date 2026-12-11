@@ -1599,6 +1599,7 @@ select.fb-crm-field-input { cursor: pointer; }
   border: 1px solid #7e8693; border-radius: 6px; background: #fff; color: #1c1e21;
 }
 .fb-crm-tracker__select--narrow { flex: 0 0 auto; width: 62px; }
+.fb-crm-tracker__select--variant { flex: 0 1 auto; width: 110px; }
 .fb-crm-tracker__msg {
   font-size: 12px; line-height: 1.4; color: #1c1e21; white-space: pre-wrap; overflow-wrap: anywhere;
   margin-top: 6px; /* the whole message, never clipped — it's what you're about to send */

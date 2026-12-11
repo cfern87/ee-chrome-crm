@@ -154,7 +154,7 @@ import {
   type WebhookEvent, type PendingEvent, type WebhookConfig, type WebhookDelivery,
 } from './webhooks';
 import { webhookFailureArg, type AutomationChange } from './history';
-import { webhookSendsFor, isDestructive, campaignSendsFor } from './presets';
+import { webhookSendsFor, isDestructive, campaignSendsFor, isFlowSend } from './presets';
 
 const TICK_ALARM = 'crm-campaign-tick';
 const WATCHDOG_ALARM = 'crm-campaign-watchdog';
@@ -2191,10 +2191,10 @@ async function applyAutomationActionsInner(
       await noteAutomationMessaged(automation.id, mp.recipients.map((r) => r.threadId));
     }
   }
-  // "Send their next flow message" steps (tracker.ts): one campaign per flow
-  // step, from the same pre-edit snapshot as the edits — which is also where
+  // "Enroll in flow" and "Send their next flow message" steps (tracker.ts): one
+  // campaign per flow message, from the same pre-edit snapshot as the edits — which is also where
   // stepsFor recorded each send. Pressed buttons queue these themselves.
-  const flowSteps = automation.steps.filter((st) => st.kind === 'trackerSendNext');
+  const flowSteps = automation.steps.filter(isFlowSend);
   if (flowSteps.length) {
     const convs = ids.map((id) => store.conversations[id]).filter((c): c is Conversation => !!c);
     for (const send of campaignSendsFor({ ...asPreset, steps: flowSteps }, convs, store)) {
@@ -2206,12 +2206,12 @@ async function applyAutomationActionsInner(
         skipIfUnread: false,
         sendAs: 'profile',
         automationId: automation.id,
-        name: `${automation.name} (flow message)`,
+        name: `${automation.name} — ${send.flowMessage || 'flow message'}`,
         workspace: ws,
         source: {
           parts: [{
-            title: `Action “${automation.name}” · next message in a conversation flow`,
-            criteria: ['Contacts whose turn it was at the same flow step'],
+            title: `Action “${automation.name}” · ${send.flowMessage || 'a conversation flow message'}`,
+            criteria: ['Contacts this flow message was due to'],
             count: send.recipients.length,
             matched: ids.length,
           }],

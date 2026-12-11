@@ -39,7 +39,7 @@ import { matchesQuery, normalizeQuery, isQueryEmpty, describeQuery, type QueryGr
 import { isExclusiveFunnel, isFunnelHiddenFor } from './funnel';
 import { tagDisplayOrder } from './tagGrouping';
 import { resolveMessage, templateName, readTemplates, currentVersionId } from './templates';
-import { trackerById, responsesFrom, trackStatus, stepTemplate, nodeById, OUTCOME_LABEL, type Outcome } from './tracker';
+import { trackerById, responsesFrom, trackStatus, stepMessageFor, stepVariants, variantName, nodeById, OUTCOME_LABEL, FIRST_VARIANT, type Outcome, type StepMessage } from './tracker';
 import type { SendAsMode } from './campaigns';
 
 /**
@@ -114,6 +114,13 @@ type PresetStepBody =
   | { kind: 'runAction'; actionId: string }
   | { kind: 'deleteContact' }
   // Conversation tracker (beta, tracker.ts).
+  //   trackerEnroll  — put the contact at the start of a flow AND send them its
+  //                    first message, as a campaign, recorded as sent. All or
+  //                    nothing: someone already in the flow, or who can't be
+  //                    messaged (no chat link, opener not written), is left
+  //                    alone, so running it twice never messages anyone twice.
+  //                    Place + "send next" can't do this in one action: both
+  //                    read the contact as they were when it was pressed.
   //   trackerPlace   — put the contact in a flow at `nodeId` (the flow's start
   //                    when absent); someone already in it is left where they are.
   //   trackerRespond — log an answer at the step they're at: `responseId` when
@@ -123,6 +130,7 @@ type PresetStepBody =
   //                    step that hasn't gone out yet) with that step's current
   //                    version, as a campaign — and record the send.
   //   trackerRemove  — take them out of the flow.
+  | { kind: 'trackerEnroll'; trackerId: string; dryRun?: boolean }
   | { kind: 'trackerPlace'; trackerId: string; nodeId?: string }
   | { kind: 'trackerRespond'; trackerId: string; outcome: Outcome; responseId?: string }
   | { kind: 'trackerSendNext'; trackerId: string; dryRun?: boolean }
@@ -156,7 +164,12 @@ export function isDestructive(p: PresetAction): boolean {
 
 /** Presets that message people. These also take a confirmation click — a sent message can't be taken back either. */
 export function sendsMessages(p: PresetAction): boolean {
-  return p.steps.some((s) => (s.kind === 'addToCampaign' && (!!s.template.trim() || !!s.templateId)) || s.kind === 'trackerSendNext');
+  return p.steps.some((s) => (s.kind === 'addToCampaign' && (!!s.template.trim() || !!s.templateId)) || isFlowSend(s));
+}
+
+/** Steps that send a conversation flow's message: they queue campaigns AND record the send on the contact. */
+export function isFlowSend(s: PresetStep): s is Extract<PresetStep, { kind: 'trackerEnroll' | 'trackerSendNext' }> {
+  return s.kind === 'trackerEnroll' || s.kind === 'trackerSendNext';
 }
 
 /** Does pressing this preset need the armed second click? */
@@ -319,9 +332,10 @@ function normalizeStepBody(raw: unknown): PresetStepBody | null {
           ...(typeof o.responseId === 'string' && o.responseId ? { responseId: o.responseId } : {}),
         }
         : null;
+    case 'trackerEnroll':
     case 'trackerSendNext':
       return typeof o.trackerId === 'string' && o.trackerId
-        ? { kind: 'trackerSendNext', trackerId: o.trackerId, ...(o.dryRun === true ? { dryRun: true } : {}) }
+        ? { kind: o.kind, trackerId: o.trackerId, ...(o.dryRun === true ? { dryRun: true } : {}) }
         : null;
     case 'trackerRemove':
       return typeof o.trackerId === 'string' && o.trackerId ? { kind: 'trackerRemove', trackerId: o.trackerId } : null;
@@ -433,6 +447,8 @@ export function stepsFor(preset: PresetAction, conv: Conversation, store: Store,
   // The tags the contact holds as the steps run, so a funnel step sees a stage
   // an earlier step in this same preset added.
   const held = new Set(conv.tags);
+  /** Flows an earlier step enrolled them in, so two such steps don't send twice. */
+  const enrolled = new Set<string>();
 
   const flushTags = () => {
     if (pendingAdds.length) { out.push({ op: 'addTags', conversationId: id, tagIds: pendingAdds }); pendingAdds = []; }
@@ -591,7 +607,7 @@ export function stepsFor(preset: PresetAction, conv: Conversation, store: Store,
         if (step.dryRun || !step.templateId || !conv.chatUrl) break;
         for (const hit of trackerStepsUsing(store, conv, step.templateId)) {
           flushTags();
-          out.push({ op: 'trackerSent', conversationId: id, trackerId: hit.trackerId, nodeId: hit.nodeId, versionId: hit.versionId });
+          out.push({ op: 'trackerSent', conversationId: id, trackerId: hit.trackerId, nodeId: hit.nodeId, versionId: hit.versionId, ...(hit.variantId ? { variantId: hit.variantId } : {}) });
         }
         break;
       }
@@ -619,12 +635,21 @@ export function stepsFor(preset: PresetAction, conv: Conversation, store: Store,
         break;
       }
 
+      case 'trackerEnroll':
       case 'trackerSendNext': {
         if (step.dryRun) break;
-        const next = trackerNextSend(store, conv, step.trackerId);
+        const next = flowSendFor(step, store, conv);
         if (!next) break;
         flushTags();
-        out.push({ op: 'trackerSent', conversationId: id, trackerId: step.trackerId, nodeId: next.nodeId, versionId: next.versionId });
+        if (step.kind === 'trackerEnroll') {
+          if (enrolled.has(step.trackerId)) break;
+          enrolled.add(step.trackerId);
+          out.push({ op: 'trackerPlace', conversationId: id, trackerId: step.trackerId, nodeId: next.nodeId });
+        }
+        out.push({
+          op: 'trackerSent', conversationId: id, trackerId: step.trackerId, nodeId: next.nodeId, versionId: next.versionId,
+          ...(next.variantId ? { variantId: next.variantId } : {}),
+        });
         break;
       }
 
@@ -668,6 +693,8 @@ export interface PresetCampaignSend {
   noChatLink: number;
   /** The step's "only if" condition, for the campaign's record of who it went to. */
   when?: QueryGroup;
+  /** A flow's message: "Sales · Opener (Message B)", so a split test's campaigns can be told apart. */
+  flowMessage?: string;
 }
 
 /**
@@ -686,9 +713,10 @@ export function campaignSendsFor(
   const ctx: QueryContext = { now, tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs, history: store.history, savedSearches: store.savedSearches };
   const out: PresetCampaignSend[] = [];
   if (preset.blocked) return out;
+  const enrolled = new Set<string>();
   for (const step of preset.steps) {
-    if (step.kind === 'trackerSendNext') {
-      out.push(...trackerCampaignSends(step, convs, store, ctx));
+    if (isFlowSend(step)) {
+      out.push(...trackerCampaignSends(step, convs, store, ctx, enrolled));
       continue;
     }
     if (step.kind !== 'addToCampaign') continue;
@@ -718,32 +746,60 @@ export function campaignSendsFor(
 }
 
 /**
- * "Send their next flow message": one campaign per step, since everyone at the
- * same step gets the same message. Only contacts whose turn it is.
+ * "Enroll" and "Send their next flow message": one campaign per message, so a
+ * split-tested step starts one for each of its messages.
  */
 function trackerCampaignSends(
-  step: Extract<PresetStep, { kind: 'trackerSendNext' }>, convs: Conversation[], store: Store, ctx: QueryContext,
+  step: Extract<PresetStep, { kind: 'trackerEnroll' | 'trackerSendNext' }>, convs: Conversation[], store: Store, ctx: QueryContext,
+  /** `flow|contact` pairs an earlier enroll step of this press took, as in stepsFor. */
+  enrolled: Set<string>,
 ): PresetCampaignSend[] {
-  const byNode = new Map<string, PresetCampaignSend>();
+  const byMessage = new Map<string, PresetCampaignSend>();
+  const tracker = trackerById(store, step.trackerId);
   const seen = new Set<string>();
   for (const conv of convs) {
     if (seen.has(conv.id)) continue;
     seen.add(conv.id);
     if (step.when && !matchesQuery(conv, step.when, ctx)) continue;
-    const next = trackerNextSend(store, conv, step.trackerId, true);
+    const next = flowSendFor(step, store, conv, true);
     if (!next) continue;
-    let send = byNode.get(next.nodeId);
+    if (step.kind === 'trackerEnroll' && !step.dryRun) {
+      const key = `${step.trackerId}|${conv.id}`;
+      if (enrolled.has(key)) continue;
+      enrolled.add(key);
+    }
+    const key = `${next.nodeId}|${next.variantId || FIRST_VARIANT}`;
+    let send = byMessage.get(key);
     if (!send) {
+      const node = tracker && nodeById(tracker, next.nodeId);
+      const which = variantName(node || undefined, next.variantId);
       send = {
         template: next.body, skipIfUnread: false, dryRun: !!step.dryRun, sendAs: 'profile',
         recipients: [], noChatLink: 0, ...(step.when ? { when: step.when } : {}),
+        flowMessage: `${tracker?.name} · ${node?.title}${which ? ` (${which})` : ''}`,
       };
-      byNode.set(next.nodeId, send);
+      byMessage.set(key, send);
     }
     if (!conv.chatUrl) { send.noChatLink++; continue; }
     send.recipients.push({ threadId: conv.id, participantName: conv.participantName, chatUrl: conv.chatUrl });
   }
-  return [...byNode.values()].filter((s) => s.recipients.length || s.noChatLink);
+  return [...byMessage.values()].filter((s) => s.recipients.length || s.noChatLink);
+}
+
+/** What a flow-sending step sends this contact, if anything. */
+function flowSendFor(
+  step: Extract<PresetStep, { kind: 'trackerEnroll' | 'trackerSendNext' }>, store: Store, conv: Conversation, ignoreChatLink = false,
+): StepMessage | null {
+  return step.kind === 'trackerEnroll'
+    ? trackerEnrollSend(store, conv, step.trackerId, ignoreChatLink)
+    : trackerNextSend(store, conv, step.trackerId, ignoreChatLink);
+}
+
+/** The first message of a flow this contact isn't in yet. Null when they are, or it has no text. */
+export function trackerEnrollSend(store: Store, conv: Conversation, trackerId: string, ignoreChatLink = false): StepMessage | null {
+  const tracker = trackerById(store, trackerId);
+  if (!tracker || conv.trackers?.[trackerId] || (!conv.chatUrl && !ignoreChatLink)) return null;
+  return stepMessageFor(store, tracker, tracker.startNodeId, conv);
 }
 
 /**
@@ -754,26 +810,26 @@ function trackerCampaignSends(
  */
 export function trackerNextSend(
   store: Store, conv: Conversation, trackerId: string, ignoreChatLink = false,
-): { nodeId: string; versionId: string; body: string } | null {
+): StepMessage | null {
   const tracker = trackerById(store, trackerId);
   const track = conv.trackers?.[trackerId];
   if (!tracker || !track || (!conv.chatUrl && !ignoreChatLink)) return null;
   if (trackStatus(tracker, track) !== 'yourTurn') return null;
-  const tpl = stepTemplate(store, nodeById(tracker, track.node));
-  if (!tpl || !tpl.body.trim()) return null;
-  return { nodeId: track.node, versionId: currentVersionId(tpl), body: tpl.body };
+  return stepMessageFor(store, tracker, track.node, conv);
 }
 
 /** The flow steps (in flows this contact is in) whose message is template `templateId`. */
-function trackerStepsUsing(store: Store, conv: Conversation, templateId: string): { trackerId: string; nodeId: string; versionId: string }[] {
+function trackerStepsUsing(store: Store, conv: Conversation, templateId: string): { trackerId: string; nodeId: string; versionId: string; variantId?: string }[] {
   if (!conv.trackers) return [];
   const tpl = readTemplates(store).find((t) => t.id === templateId);
   if (!tpl) return [];
-  const out: { trackerId: string; nodeId: string; versionId: string }[] = [];
+  const out: { trackerId: string; nodeId: string; versionId: string; variantId?: string }[] = [];
   for (const trackerId of Object.keys(conv.trackers)) {
     const tracker = trackerById(store, trackerId);
-    const node = tracker?.nodes.find((n) => n.templateId === templateId);
-    if (node) out.push({ trackerId, nodeId: node.id, versionId: currentVersionId(tpl) });
+    const node = tracker?.nodes.find((n) => stepVariants(n).some((v) => v.templateId === templateId));
+    if (!node) continue;
+    const variantId = stepVariants(node).find((v) => v.templateId === templateId)!.id;
+    out.push({ trackerId, nodeId: node.id, versionId: currentVersionId(tpl), ...(variantId !== FIRST_VARIANT ? { variantId } : {}) });
   }
   return out;
 }
@@ -849,6 +905,8 @@ export function describePreset(preset: PresetAction, store: Store): string {
         if (!first) return 'add to campaign (no message yet)';
         return `add to campaign "${first.length > 40 ? `${first.slice(0, 40)}…` : first}"${s.dryRun ? ' (dry run)' : ''}`;
       }
+      case 'trackerEnroll':
+        return `enroll in flow “${trackerById(store, s.trackerId)?.name || 'deleted flow'}” and send its first message${s.dryRun ? ' (dry run)' : ''}`;
       case 'trackerPlace': {
         const t = trackerById(store, s.trackerId);
         const at = t && s.nodeId ? nodeById(t, s.nodeId)?.title : undefined;
