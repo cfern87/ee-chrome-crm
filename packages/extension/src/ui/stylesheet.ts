@@ -148,6 +148,9 @@ function componentRules(): string {
   transition: border-color var(--crm-motion-fast);
 }
 
+/* Full-width fields in the flow editor's narrow side panel: padding included, or they run past its edge. */
+.crm-flow-panel :is(.crm-input, .crm-select, .crm-textarea) { box-sizing: border-box; }
+
 .crm-textarea { min-height: 84px; line-height: var(--crm-leading-normal); resize: vertical; }
 .crm-select { cursor: pointer; }
 

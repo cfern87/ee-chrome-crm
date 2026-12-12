@@ -221,6 +221,9 @@ describe('flow page', () => {
     const s = makeStore([a]);
     const mutate = vi.fn(async (_m: Mutation[]) => s);
     act(() => { root.render(<TrackerPanel store={s} mutate={mutate} onOpenContact={() => {}} />); });
+    // On the canvas its own Conversion button says it; on the other views the title bar does, and leads here.
+    expect(button('🏁 Conversion · 1 to confirm')).toBeDefined();
+    click(button('People'));
     click(button('🏁 1 to confirm'));
     expect(host.textContent).toContain('They give a converting answer');
     expect(host.textContent).toContain('Already booked');

@@ -17,7 +17,7 @@ import {
   readTrackers, newTracker, salesStarter, newNodeId, newResponseId, newStepTemplate, flowStats, layoutOrder,
   autoPositions, responsesFrom, nodeById, stepTemplate, contactsIn, trackStatus, lastResponse, lastSentHere,
   stepVariants, isSplit, patchVariant, addVariant, removeVariant, splitVerdict, MAX_VARIANTS, MIN_SPLIT_SENDS,
-  responseShare, deleteNode, versionIndexLabel, percent, conversionsToConfirm, convertedAt, CARD_W,
+  responseShare, deleteNode, linkResponse, versionIndexLabel, percent, conversionsToConfirm, convertedAt, CARD_W,
   OUTCOMES, OUTCOME_LABEL, OUTCOME_SYMBOL, STATUS_LABEL,
   type Tracker, type TrackerNode, type TrackerResponse, type Outcome, type FlowStats, type StepStat, type TrackStatus, type NodeKind,
   type ConversionToConfirm, type StepVariant, type VariantStat,
@@ -27,7 +27,7 @@ import { QueryEditor } from './SearchBuilder';
 import {
   readTemplates, templateVersions, currentVersionId, createRevision, useVersion, editCurrentVersion, type MessageTemplate,
 } from '../templates';
-import { Banner, Button, Card, EmptyState, Input, Select, Stack, Text, Textarea, color, radius, space } from '../ui/primitives';
+import { Banner, Button, Card, EmptyState, IconButton, Input, Select, Stack, Text, Textarea, color, radius, space } from '../ui/primitives';
 import { DraftInput, SubNav, formatRelativeTime } from './shared';
 import { useSyncedPref } from '../ui/prefs';
 import { countVariations, variationIssue, VARIATION_COUNT_CAP } from '../variations';
@@ -136,7 +136,6 @@ export function TrackerPanel({ store, mutate, onOpenContact }: {
       <FlowToolbar
         tracker={tracker}
         trackers={trackers}
-        stats={stats!}
         toConfirm={toConfirm.length}
         onShowConfirm={() => { setView('flow'); setFocusNode(`conversion:${Date.now()}`); }}
         view={view}
@@ -181,10 +180,14 @@ function BetaNote() {
 
 // ---- Toolbar ------------------------------------------------------------------
 
-function FlowToolbar({ tracker, trackers, stats, toConfirm, onShowConfirm, view, onView, onSelect, onCreate, onRename, onDelete }: {
+/**
+ * One line: which flow, and which view of it. No numbers here — they are on
+ * the cards and in Insights, and repeating them pushed this bar onto a second
+ * line. "To confirm" shows on the other views only; the canvas has its own.
+ */
+function FlowToolbar({ tracker, trackers, toConfirm, onShowConfirm, view, onView, onSelect, onCreate, onRename, onDelete }: {
   tracker: Tracker;
   trackers: Tracker[];
-  stats: FlowStats;
   toConfirm: number;
   onShowConfirm: () => void;
   view: View;
@@ -195,47 +198,64 @@ function FlowToolbar({ tracker, trackers, stats, toConfirm, onShowConfirm, view,
   onDelete: () => void;
 }) {
   const [armed, setArmed] = useState(false);
-  useEffect(() => setArmed(false), [tracker.id]);
+  /** The name being typed; null when not renaming. */
+  const [name, setName] = useState<string | null>(null);
+  useEffect(() => { setArmed(false); setName(null); }, [tracker.id]);
+  const commitName = () => {
+    if (name === null) return;
+    if (name.trim() && name.trim() !== tracker.name) onRename(name.trim());
+    setName(null);
+  };
   return (
     <div style={{
-      display: 'flex', alignItems: 'center', gap: space.sm, flexWrap: 'wrap',
-      padding: `${space.sm}px ${space.lg}px`, background: color.surface.raised, borderBottom: `1px solid ${color.border.subtle}`,
+      display: 'flex', alignItems: 'center', gap: space.xs, whiteSpace: 'nowrap',
+      padding: `${space.xs}px ${space.lg}px`, background: color.surface.raised, borderBottom: `1px solid ${color.border.subtle}`,
     }}>
       <Pill fg={color.special.base} bg={color.special.subtle} title="Beta feature">BETA</Pill>
-      <Select value={tracker.id} aria-label="Flow" onChange={(e) => onSelect(e.target.value)} style={{ width: 200 }}>
-        {trackers.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-      </Select>
-      <DraftInput value={tracker.name} aria-label="Flow name" onCommit={(v) => v.trim() && onRename(v.trim())} style={{ width: 200 }} />
-      <Select
-        value=""
-        aria-label="New flow"
-        onChange={(e) => { if (e.target.value) onCreate(e.target.value === 'starter'); e.target.value = ''; }}
-        style={{ width: 130 }}
-      >
-        <option value="">+ New flow…</option>
-        <option value="blank">Blank</option>
-        <option value="starter">Sales starter</option>
-      </Select>
       {armed ? (
         <>
-          <Text size="small" tone="danger">Delete “{tracker.name}”? Contacts leave it; its messages stay as templates.</Text>
+          <Text size="small" tone="danger" style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>Delete “{tracker.name}”? Contacts leave it; its messages stay as templates.</Text>
           <Button size="sm" variant="danger-solid" onClick={onDelete}>Delete flow</Button>
           <Button size="sm" variant="ghost" onClick={() => setArmed(false)}>Keep</Button>
         </>
+      ) : name !== null ? (
+        <Input
+          autoFocus
+          value={name}
+          aria-label="Flow name"
+          onChange={(e) => setName(e.target.value)}
+          onBlur={commitName}
+          onKeyDown={(e) => { if (e.key === 'Enter') commitName(); if (e.key === 'Escape') setName(null); }}
+          style={{ width: 240, minWidth: 0 }}
+        />
       ) : (
-        <Button size="sm" variant="ghost" onClick={() => setArmed(true)} title="Delete this flow">Delete</Button>
+        <>
+          <Select
+            value={tracker.id}
+            aria-label="Flow"
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v.startsWith('new:')) onCreate(v === 'new:starter'); else onSelect(v);
+            }}
+            style={{ width: 240, minWidth: 0, fontWeight: 600 }}
+          >
+            {trackers.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            <optgroup label="New flow">
+              <option value="new:blank">＋ Blank flow</option>
+              <option value="new:starter">＋ Sales starter</option>
+            </optgroup>
+          </Select>
+          <IconButton label="Rename this flow" onClick={() => setName(tracker.name)}>✎</IconButton>
+          <IconButton label="Delete this flow" onClick={() => setArmed(true)}>🗑</IconButton>
+        </>
       )}
 
-      <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: space.md }}>
-        {toConfirm > 0 && (
+      <div style={{ marginLeft: 'auto', flexShrink: 0, display: 'flex', alignItems: 'center', gap: space.sm }}>
+        {toConfirm > 0 && view !== 'flow' && (
           <Button size="sm" variant="secondary" onClick={onShowConfirm} title="People who match “also converted when…” — confirm they converted">
             🏁 {toConfirm} to confirm
           </Button>
         )}
-        <Text size="small" tone="muted">
-          {stats.entered} in flow · {stats.yourTurn} your turn · {stats.waiting} waiting ·{' '}
-          <span style={{ color: color.success.base, fontWeight: 600 }}>{stats.converted} converted ({percent(stats.converted, stats.entered)}%)</span>
-        </Text>
         <SubNav<View>
           label="Flow views"
           current={view}
@@ -289,12 +309,26 @@ function previewHeight(body: string): number {
 /**
  * A card's height, fixed by its contents so the arrows can be anchored to the
  * response rows without measuring the DOM: header, the full message, stats,
- * one row per response. Exit cards are just a header and stats.
+ * one row per response, and the "new answer" row. Exit cards are just a
+ * header and stats.
  */
 function cardHeight(tracker: Tracker, n: TrackerNode, body: (n: TrackerNode) => string): number {
   if (n.kind !== 'message') return HEADER_H + STATS_H;
-  return HEADER_H + previewHeight(body(n)) + STATS_H + responsesFrom(tracker, n.id).length * ROW_H;
+  return HEADER_H + previewHeight(body(n)) + STATS_H + (responsesFrom(tracker, n.id).length + 1) * ROW_H;
 }
+
+/**
+ * Linking by drag. Every answer row on a card ends in a dot: drag it to a card
+ * and that answer leads there. The last row's dot makes a new answer. An
+ * answer with no next step, dropped on empty canvas, gets a new message there;
+ * one that already leads somewhere is left alone, so a missed drop can't undo
+ * a link. The step panel's "then →" list does the same without a mouse.
+ */
+interface LinkDrag { from: string; responseId?: string; startX: number; startY: number; x: number; y: number; moved: boolean; outside: boolean }
+/** A new answer waiting for its kind: where it leads (a step, a new one at x/y, or nowhere yet). */
+interface PendingAnswer { from: string; to?: string; create?: boolean; x: number; y: number }
+
+const NEW_ANSWER_LABEL: Record<Outcome, string> = { yes: 'Yes', no: 'No', exception: 'New objection' };
 
 function FlowBuilder({ store, tracker, stats, ctx, toConfirm, focusNode, onOpenContact, save, mutate, onShowPeople }: {
   store: Store;
@@ -310,8 +344,15 @@ function FlowBuilder({ store, tracker, stats, ctx, toConfirm, focusNode, onOpenC
 }) {
   const [selected, setSelected] = useState<string | null>(tracker.startNodeId);
   const [drag, setDrag] = useState<{ id: string; dx: number; dy: number; x: number; y: number } | null>(null);
+  const [link, setLink] = useState<LinkDrag | null>(null);
+  const [pending, setPending] = useState<PendingAnswer | null>(null);
+  /** The response whose arrow was clicked, and where: it shows an Unlink button there (a long arrow's middle can be out of view). */
+  const [arrow, setArrow] = useState<{ id: string; x: number; y: number } | null>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
-  const templates = readTemplates(store);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const pickerRef = useRef<HTMLDivElement>(null);
+  // Dropped near an edge, the answer picker would be cut off: scroll to it.
+  useEffect(() => { if (pending) pickerRef.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); }, [pending]);
   // "N to confirm" opens the Conversion panel: nothing selected.
   useEffect(() => { if (focusNode) setSelected(null); }, [focusNode]);
 
@@ -347,6 +388,86 @@ function FlowBuilder({ store, tracker, stats, ctx, toConfirm, focusNode, onOpenC
     setSelected(node.id);
   };
 
+  // Escape drops whatever is in hand: a link being dragged, the answer picker, a picked arrow.
+  const busy = !!(link || pending || arrow);
+  useEffect(() => {
+    if (!busy) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { setLink(null); setPending(null); setArrow(null); } };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [busy]);
+
+  /** Where cards are shown now, saved onto them, so a new link can't reshuffle the auto layout under the pointer. */
+  const pinned = () => tracker.nodes.map((n) => ({ ...n, ...pos(n) }));
+  const newMessageAt = (x: number, y: number, title = 'Next message'): TrackerNode =>
+    ({ id: newNodeId(), kind: 'message', title, x: Math.max(0, Math.round(x)), y: Math.max(0, Math.round(y - HEADER_H / 2)) });
+  /** The step under a canvas point; the one drawn on top wins. */
+  const stepAt = (x: number, y: number) => [...tracker.nodes].reverse().find((n) => {
+    const p = pos(n);
+    return x >= p.x && x <= p.x + CARD_W && y >= p.y && y <= p.y + heightOf(n);
+  });
+  const linkTarget = link?.moved && !link.outside ? stepAt(link.x, link.y) : undefined;
+
+  const startLink = (e: React.PointerEvent, from: string, responseId?: string) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    const rect = canvasRef.current!.getBoundingClientRect();
+    const x = e.clientX - rect.left, y = e.clientY - rect.top;
+    setPending(null);
+    setArrow(null);
+    setLink({ from, responseId, startX: x, startY: y, x, y, moved: false, outside: false });
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+  };
+  const moveLink = (e: React.PointerEvent, l: LinkDrag) => {
+    const view = scrollRef.current!.getBoundingClientRect();
+    const outside = e.clientX < view.left || e.clientX > view.right || e.clientY < view.top || e.clientY > view.bottom;
+    // Near an edge, bring more of the canvas into view.
+    const edge = 36, step = 14;
+    scrollRef.current!.scrollLeft += e.clientX > view.right - edge ? step : e.clientX < view.left + edge ? -step : 0;
+    scrollRef.current!.scrollTop += e.clientY > view.bottom - edge ? step : e.clientY < view.top + edge ? -step : 0;
+    const rect = canvasRef.current!.getBoundingClientRect();
+    const x = e.clientX - rect.left, y = e.clientY - rect.top;
+    setLink({ ...l, x, y, outside, moved: l.moved || Math.hypot(x - l.startX, y - l.startY) > 4 });
+  };
+  const dropLink = (l: LinkDrag) => {
+    setLink(null);
+    const at = { x: l.x, y: l.y };
+    if (!l.moved) {
+      // A click: on "new answer" it asks what kind; on an answer it opens the step.
+      setSelected(l.from);
+      if (!l.responseId) setPending({ from: l.from, ...at });
+      return;
+    }
+    if (l.outside) return;
+    const target = stepAt(l.x, l.y);
+    if (target?.id === l.from) return;
+    if (!l.responseId) {
+      setPending({ from: l.from, ...(target ? { to: target.id } : { create: true }), ...at });
+      return;
+    }
+    if (target) {
+      const next = linkResponse(tracker, l.responseId, target.id);
+      if (next !== tracker) void save({ ...next, nodes: pinned() });
+      return;
+    }
+    const r = tracker.responses.find((x) => x.id === l.responseId);
+    if (!r || r.to) return;
+    const made = newMessageAt(l.x, l.y, r.outcome === 'exception' ? `Answer: ${r.label}` : undefined);
+    void save({ ...linkResponse({ ...tracker, nodes: [...pinned(), made] }, r.id, made.id) });
+    setSelected(made.id);
+  };
+  const addAnswer = (p: PendingAnswer, outcome: Outcome) => {
+    const made = p.create ? newMessageAt(p.x, p.y) : undefined;
+    const to = made?.id ?? p.to;
+    void save({
+      ...tracker,
+      nodes: to ? [...pinned(), ...(made ? [made] : [])] : tracker.nodes,
+      responses: [...tracker.responses, { id: newResponseId(), from: p.from, outcome, label: NEW_ANSWER_LABEL[outcome], ...(to ? { to } : {}) }],
+    });
+    setPending(null);
+    setSelected(p.from);
+  };
+
   const onPointerDown = (e: React.PointerEvent, n: TrackerNode) => {
     if ((e.target as HTMLElement).closest('button, select, input')) return;
     const p = pos(n);
@@ -355,11 +476,13 @@ function FlowBuilder({ store, tracker, stats, ctx, toConfirm, focusNode, onOpenC
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   };
   const onPointerMove = (e: React.PointerEvent) => {
+    if (link) { moveLink(e, link); return; }
     if (!drag) return;
     const rect = canvasRef.current!.getBoundingClientRect();
     setDrag({ ...drag, x: Math.max(0, Math.round(e.clientX - rect.left - drag.dx)), y: Math.max(0, Math.round(e.clientY - rect.top - drag.dy)) });
   };
   const onPointerUp = () => {
+    if (link) { dropLink(link); return; }
     if (!drag) return;
     const n = nodeById(tracker, drag.id);
     // A click that wobbled a pixel is a click, not a move worth saving.
@@ -374,6 +497,17 @@ function FlowBuilder({ store, tracker, stats, ctx, toConfirm, focusNode, onOpenC
 
   const edges: { r: TrackerResponse; i: number }[] = [];
   for (const n of tracker.nodes) responsesFrom(tracker, n.id).forEach((r, i) => edges.push({ r, i }));
+
+  /** Where an answer's arrow leaves its card; past the last answer is the "new answer" row. */
+  const rowPoint = (n: TrackerNode, i: number) => {
+    const p = pos(n);
+    return { x: p.x + CARD_W, y: p.y + HEADER_H + previewHeight(bodyOf(n)) + STATS_H + i * ROW_H + ROW_H / 2 };
+  };
+  const curve = (x1: number, y1: number, x2: number, y2: number) => {
+    const bend = Math.max(60, Math.abs(x2 - x1) / 2);
+    return `M${x1} ${y1} C${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`;
+  };
+  const picked = edges.find(({ r }) => r.id === arrow?.id);
 
   const sel = selected ? nodeById(tracker, selected) : undefined;
   const manual = tracker.nodes.some((n) => n.x !== undefined);
@@ -392,14 +526,15 @@ function FlowBuilder({ store, tracker, stats, ctx, toConfirm, focusNode, onOpenC
               Tidy layout
             </Button>
           )}
-          <Text size="micro" tone="muted" style={{ marginLeft: 'auto' }}>Drag cards to arrange · click a card to edit it</Text>
+          <Text size="micro" tone="muted" style={{ marginLeft: 'auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>Drag a dot ● to a card to link them · click an arrow to unlink · drag cards to arrange</Text>
         </div>
-        <div style={{ flex: 1, minHeight: 0, overflow: 'auto', background: `radial-gradient(${color.border.subtle} 1px, transparent 1px) 0 0 / 18px 18px, ${color.surface.page}` }}>
+        <div ref={scrollRef} style={{ flex: 1, minHeight: 0, overflow: 'auto', background: `radial-gradient(${color.border.subtle} 1px, transparent 1px) 0 0 / 18px 18px, ${color.surface.page}` }}>
           <div
             ref={canvasRef}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
-            onClick={(e) => { if (e.target === e.currentTarget) setSelected(null); }}
+            onPointerCancel={() => { setDrag(null); setLink(null); }}
+            onClick={(e) => { if (e.target === e.currentTarget) { setSelected(null); setPending(null); setArrow(null); } }}
             style={{ position: 'relative', width, height, margin: PAD }}
           >
             <svg width={width} height={height} style={{ position: 'absolute', inset: 0, pointerEvents: 'none', overflow: 'visible' }}>
@@ -414,22 +549,40 @@ function FlowBuilder({ store, tracker, stats, ctx, toConfirm, focusNode, onOpenC
                 const from = nodeById(tracker, r.from);
                 const to = nodeById(tracker, r.to);
                 if (!from || !to) return null;
-                const a = pos(from), b = pos(to);
-                const x1 = a.x + CARD_W, y1 = a.y + HEADER_H + previewHeight(bodyOf(from)) + STATS_H + i * ROW_H + ROW_H / 2;
-                const x2 = b.x, y2 = b.y + HEADER_H / 2;
-                const bend = Math.max(60, Math.abs(x2 - x1) / 2);
-                const active = selected === r.from || selected === r.to;
+                const a = rowPoint(from, i), b = pos(to);
+                const d = curve(a.x, a.y, b.x - 2, b.y + HEADER_H / 2);
+                const active = arrow?.id === r.id || selected === r.from || selected === r.to;
+                // The arrow being re-drawn from its dot is the one in hand.
+                const faded = link?.responseId === r.id && link.moved;
                 return (
-                  <path
-                    key={r.id}
-                    d={`M${x1} ${y1} C${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2 - 2} ${y2}`}
-                    fill="none"
-                    stroke={OUTCOME_COLOR[r.outcome].fg}
-                    strokeWidth={active ? 2.4 : 1.6}
-                    strokeOpacity={active || !selected ? 0.9 : 0.35}
-                    strokeDasharray={r.outcome === 'exception' ? '5 4' : undefined}
-                    markerEnd={`url(#arrow-${r.outcome})`}
-                  />
+                  <g key={r.id}>
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke={OUTCOME_COLOR[r.outcome].fg}
+                      strokeWidth={arrow?.id === r.id ? 3.4 : active ? 2.4 : 1.6}
+                      strokeOpacity={faded ? 0.15 : active || !selected ? 0.9 : 0.35}
+                      strokeDasharray={r.outcome === 'exception' ? '5 4' : undefined}
+                      markerEnd={`url(#arrow-${r.outcome})`}
+                    />
+                    {/* A wide invisible twin, so a thin arrow can be clicked. */}
+                    <path
+                      data-testid={`arrow-${r.id}`}
+                      d={d}
+                      fill="none"
+                      stroke="transparent"
+                      strokeWidth={14}
+                      style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const rect = canvasRef.current!.getBoundingClientRect();
+                        setPending(null);
+                        setArrow(arrow?.id === r.id ? null : { id: r.id, x: e.clientX - rect.left, y: e.clientY - rect.top });
+                      }}
+                    >
+                      <title>{`${r.label} → ${to.title}. Click to unlink.`}</title>
+                    </path>
+                  </g>
                 );
               })}
             </svg>
@@ -446,17 +599,55 @@ function FlowBuilder({ store, tracker, stats, ctx, toConfirm, focusNode, onOpenC
                   height={heightOf(n)}
                   selected={selected === n.id}
                   dragging={drag?.id === n.id}
+                  dropTarget={!!link && linkTarget?.id === n.id && n.id !== link.from}
+                  onLinkStart={(e, responseId) => startLink(e, n.id, responseId)}
                   style={{ left: p.x, top: p.y }}
-                  onSelect={() => setSelected(n.id)}
+                  onSelect={() => { setSelected(n.id); setPending(null); setArrow(null); }}
                   onPointerDown={(e) => onPointerDown(e, n)}
                   onShowPeople={() => onShowPeople(n.id)}
                 />
               );
             })}
+            {link?.moved && (() => {
+              const from = nodeById(tracker, link.from);
+              if (!from) return null;
+              const list = responsesFrom(tracker, from.id);
+              const i = link.responseId ? list.findIndex((r) => r.id === link.responseId) : list.length;
+              const a = rowPoint(from, Math.max(0, i));
+              return (
+                <svg width={width} height={height} style={{ position: 'absolute', inset: 0, pointerEvents: 'none', overflow: 'visible' }}>
+                  <path d={curve(a.x, a.y, link.x, link.y)} fill="none" stroke={list[i] ? OUTCOME_COLOR[list[i].outcome].fg : color.accent.base} strokeWidth={2.4} strokeDasharray="6 4" />
+                  <circle cx={link.x} cy={link.y} r={5} fill={color.accent.base} />
+                </svg>
+              );
+            })()}
+            {arrow && picked && nodeById(tracker, picked.r.to) && !link && (
+              <div style={{ position: 'absolute', left: arrow.x, top: arrow.y, transform: 'translate(-50%, -50%)' }}>
+                <Button size="sm" variant="danger-solid" onClick={() => { setArrow(null); void save({ ...linkResponse(tracker, picked.r.id, undefined), nodes: pinned() }); }}>✕ Unlink</Button>
+              </div>
+            )}
+            {pending && (
+              <div
+                ref={pickerRef}
+                role="dialog"
+                aria-label="What kind of answer is this?"
+                style={{ position: 'absolute', left: pending.x, top: pending.y + 8, background: color.surface.raised, border: `1px solid ${color.border.subtle}`, borderRadius: radius.md, boxShadow: '0 8px 24px rgba(16,24,40,.2)', padding: space.sm, whiteSpace: 'nowrap' }}
+              >
+                <Text as="div" size="small" weight="semibold" style={{ marginBottom: space.xs }}>
+                  {pending.create ? 'New message after which answer?' : pending.to ? `Which answer leads to “${nodeById(tracker, pending.to)?.title}”?` : 'What kind of answer?'}
+                </Text>
+                <Stack direction="row" gap="xs">
+                  {OUTCOMES.map((o) => (
+                    <Button key={o} size="sm" onClick={() => addAnswer(pending, o)} style={{ color: OUTCOME_COLOR[o].fg }}>{OUTCOME_SYMBOL[o]} {OUTCOME_LABEL[o]}</Button>
+                  ))}
+                  <Button size="sm" variant="ghost" onClick={() => setPending(null)}>Cancel</Button>
+                </Stack>
+              </div>
+            )}
           </div>
         </div>
       </div>
-      <div style={{ borderLeft: `1px solid ${color.border.subtle}`, background: color.surface.raised, overflowY: 'auto', minHeight: 0 }}>
+      <div className="crm-flow-panel" style={{ borderLeft: `1px solid ${color.border.subtle}`, background: color.surface.raised, overflowY: 'auto', minHeight: 0 }}>
         {sel ? (
           <StepInspector
             key={sel.id}
@@ -486,7 +677,22 @@ function FlowBuilder({ store, tracker, stats, ctx, toConfirm, focusNode, onOpenC
   );
 }
 
-function NodeCard({ tracker, node, tpl, body, stat, height, selected, dragging, style, onSelect, onPointerDown, onShowPeople }: {
+/** The dot at the end of an answer row. Filled = it leads somewhere. */
+function LinkDot({ label, fg, linked, onStart }: { label: string; fg: string; linked: boolean; onStart: (e: React.PointerEvent) => void }) {
+  return (
+    <span
+      title={label}
+      data-link-dot={label}
+      onPointerDown={onStart}
+      onClick={(e) => e.stopPropagation()}
+      style={{ alignSelf: 'stretch', width: 24, marginRight: -10, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'crosshair', touchAction: 'none' }}
+    >
+      <span style={{ width: 10, height: 10, boxSizing: 'border-box', borderRadius: '50%', border: `2px solid ${fg}`, background: linked ? fg : color.surface.raised }} />
+    </span>
+  );
+}
+
+function NodeCard({ tracker, node, tpl, body, stat, height, selected, dragging, dropTarget, style, onSelect, onPointerDown, onLinkStart, onShowPeople }: {
   tracker: Tracker;
   node: TrackerNode;
   tpl: MessageTemplate | undefined;
@@ -495,9 +701,13 @@ function NodeCard({ tracker, node, tpl, body, stat, height, selected, dragging, 
   height: number;
   selected: boolean;
   dragging: boolean;
+  /** A link is being dragged over this card. */
+  dropTarget: boolean;
   style: React.CSSProperties;
   onSelect: () => void;
   onPointerDown: (e: React.PointerEvent) => void;
+  /** Without a response: the "new answer" dot. */
+  onLinkStart: (e: React.PointerEvent, responseId?: string) => void;
   onShowPeople: () => void;
 }) {
   const isStart = tracker.startNodeId === node.id;
@@ -517,8 +727,8 @@ function NodeCard({ tracker, node, tpl, body, stat, height, selected, dragging, 
       style={{
         position: 'absolute', width: CARD_W, height,
         background: color.surface.raised, borderRadius: radius.md,
-        border: `1px solid ${selected ? accent : color.border.subtle}`,
-        boxShadow: selected ? `0 0 0 3px ${color.accent.subtle}, 0 4px 14px rgba(16,24,40,.12)` : dragging ? '0 8px 24px rgba(16,24,40,.2)' : '0 1px 3px rgba(16,24,40,.08)',
+        border: `1px solid ${dropTarget ? color.accent.base : selected ? accent : color.border.subtle}`,
+        boxShadow: dropTarget ? `0 0 0 4px ${color.accent.base}` : selected ? `0 0 0 3px ${color.accent.subtle}, 0 4px 14px rgba(16,24,40,.12)` : dragging ? '0 8px 24px rgba(16,24,40,.2)' : '0 1px 3px rgba(16,24,40,.08)',
         cursor: dragging ? 'grabbing' : 'grab', userSelect: 'none', overflow: 'hidden',
         ...style,
       }}
@@ -538,11 +748,11 @@ function NodeCard({ tracker, node, tpl, body, stat, height, selected, dragging, 
             whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', overflow: 'hidden',
             background: color.surface.sunken, borderRadius: radius.sm, padding: '2px 6px', height: '100%', boxSizing: 'border-box',
           }}>
-            {body || 'No message yet — write it in the panel on the right'}
+            {body || 'No message yet — select to write it'}
           </div>
         </div>
       )}
-      <div style={{ height: STATS_H, display: 'flex', alignItems: 'center', gap: 8, padding: '0 10px', fontSize: 11, color: color.text.muted, borderBottom: responses.length ? `1px solid ${color.border.subtle}` : undefined }}>
+      <div style={{ height: STATS_H, display: 'flex', alignItems: 'center', gap: 8, padding: '0 10px', fontSize: 11, color: color.text.muted, borderBottom: node.kind === 'message' ? `1px solid ${color.border.subtle}` : undefined }}>
         <button
           type="button"
           onClick={(e) => { e.stopPropagation(); onShowPeople(); }}
@@ -570,11 +780,27 @@ function NodeCard({ tracker, node, tpl, body, stat, height, selected, dragging, 
             <span aria-label={OUTCOME_LABEL[r.outcome]} style={{ color: c.fg, fontWeight: 700, width: 12 }}>{OUTCOME_SYMBOL[r.outcome]}</span>
             <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: color.text.primary }} title={`${r.label}${r.converts ? ' — counts as converted' : ''}${target ? ` → ${target.title}` : r.converts ? '' : ' (no next step yet)'}`}>{r.label}</span>
             {r.converts && <span title="Counts as converted" aria-label="Counts as converted">{CONVERTS}</span>}
-            {!target && !r.converts && <span title="No next step yet" style={{ color: color.warning.base }}>…</span>}
             <span style={{ color: c.fg, fontWeight: 600, fontSize: 11 }} title={`${share.count} of ${stat?.replied || 0} answers`}>{share.pct}%</span>
+            <LinkDot
+              label={target ? `Leads to “${target.title}”. Drag to another card to change it.` : 'No next step yet. Drag to a card to link it, or to empty space for a new message.'}
+              fg={target || r.converts ? c.fg : color.warning.base}
+              linked={!!target}
+              onStart={(e) => onLinkStart(e, r.id)}
+            />
           </div>
         );
       })}
+      {node.kind === 'message' && (
+        <div
+          onPointerDown={(e) => onLinkStart(e)}
+          onClick={(e) => e.stopPropagation()}
+          title="Drag to a card to link it, or to empty space for a new message. Click to add an answer."
+          style={{ height: ROW_H, display: 'flex', alignItems: 'center', gap: 6, padding: '0 10px', fontSize: 12, boxSizing: 'border-box', color: color.accent.base, cursor: 'crosshair', touchAction: 'none' }}
+        >
+          <span style={{ flex: 1 }}>+ New answer</span>
+          <LinkDot label="Drag to a card to link a new answer" fg={color.accent.base} linked={false} onStart={(e) => onLinkStart(e)} />
+        </div>
+      )}
     </div>
   );
 }
@@ -653,6 +879,9 @@ function StepInspector({ store, tracker, node, stat, save, mutate, onSelect }: {
         <MessageEditor
           key={`${variant.id}-${tpl?.id || 'none'}`}
           title={split ? variant.name : 'Message'}
+          action={split ? undefined : (
+            <Button size="sm" onClick={splitTest} title="Send some people a completely different message here and see which one gets more yeses. Each message is tracked separately.">A/B split test</Button>
+          )}
           variantId={variant.id}
           tpl={tpl}
           templates={templates}
@@ -664,15 +893,6 @@ function StepInspector({ store, tracker, node, stat, save, mutate, onSelect }: {
           }}
           onSaveTemplate={(t) => void mutate([{ op: 'templateSave', template: t }])}
         />
-      )}
-
-      {node.kind === 'message' && !split && tpl?.body.trim() && (
-        <div style={{ marginTop: space.sm }}>
-          <Button size="sm" onClick={splitTest}>Split test another message</Button>
-          <Text as="div" size="micro" tone="muted" style={{ marginTop: 4 }}>
-            Send some people a completely different message here and see which one gets more yeses. Each message is tracked separately.
-          </Text>
-        </div>
       )}
 
       {node.kind === 'message' && (
@@ -865,6 +1085,8 @@ function ConversionPanel({ store, tracker, stats, ctx, toConfirm, onOpenContact,
       <Section title="How this works">
         <Stack gap="sm">
           <Text size="small" tone="secondary" leading="relaxed">Each <strong>message card</strong> is one statement you send. Its rows are the answers people give — <span style={{ color: OUTCOME_COLOR.yes.fg }}>✓ positive</span>, <span style={{ color: OUTCOME_COLOR.no.fg }}>✗ negative</span> or <span style={{ color: OUTCOME_COLOR.exception.fg }}>⚠ an exception</span> such as an objection — each wired to what you say next. <strong>Exit</strong> cards end a conversation.</Text>
+          <Text size="small" tone="secondary" leading="relaxed"><strong>Link messages</strong> by dragging the dot at the end of an answer to another card, or to empty space for a new message. Click an arrow to unlink it.</Text>
+          <Text size="small" tone="secondary" leading="relaxed"><strong>Split test</strong> a message: select its card, press <em>A/B split test</em> and write the other message. People are split evenly and each message keeps its own numbers.</Text>
           <Text size="small" tone="secondary" leading="relaxed">“{CONVERTS} %” on a card is how many people who reached it went on to convert.</Text>
           <Text size="small" tone="secondary" leading="relaxed">Put people in a flow from their contact page, the Messenger panel, or an action: <em>Enroll in conversation flow</em> adds them and sends the first message, <em>Place in conversation flow</em> only adds them. Log their answers in the panel, right under the funnels.</Text>
         </Stack>
@@ -873,10 +1095,13 @@ function ConversionPanel({ store, tracker, stats, ctx, toConfirm, onOpenContact,
   );
 }
 
-function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
+function Section({ title, hint, action, children }: { title: string; hint?: string; action?: React.ReactNode; children: React.ReactNode }) {
   return (
     <div style={{ marginTop: space.lg, paddingTop: space.md, borderTop: `1px solid ${color.border.subtle}` }}>
-      <Text as="div" size="body" weight="bold">{title}</Text>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.xs }}>
+        <Text size="body" weight="bold">{title}</Text>
+        {action}
+      </div>
       {hint && <Text as="div" size="micro" tone="muted" style={{ marginBottom: space.xs }}>{hint}</Text>}
       <div style={{ marginTop: space.xs }}>{children}</div>
     </div>
@@ -969,8 +1194,10 @@ function SyntaxHint({ text }: { text: string }) {
 }
 
 /** The step's message: its text, its versions (with stats), and "Create revision". */
-function MessageEditor({ title, variantId, tpl, templates, stat, onLink, onCreate, onSaveTemplate }: {
+function MessageEditor({ title, action, variantId, tpl, templates, stat, onLink, onCreate, onSaveTemplate }: {
   title: string;
+  /** Beside the title: starts a split test on a step that has none. */
+  action?: React.ReactNode;
   /** Whose versions `stat` is read for — version ids repeat between a split test's messages. */
   variantId: string;
   tpl: MessageTemplate | undefined;
@@ -988,7 +1215,7 @@ function MessageEditor({ title, variantId, tpl, templates, stat, onLink, onCreat
 
   if (!tpl) {
     return (
-      <Section title={title} hint="The template this step sends.">
+      <Section title={title} action={action} hint="The template this step sends.">
         <Stack gap="xs">
           <Textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} placeholder="Hi {{firstName}}…" aria-label="Message text" />
           <SyntaxHint text={text} />
@@ -1009,7 +1236,7 @@ function MessageEditor({ title, variantId, tpl, templates, stat, onLink, onCreat
   const vstat = (id: string) => stat?.versions.find((v) => v.versionId === id && v.variantId === variantId);
 
   return (
-    <Section title={title} hint={`Template “${tpl.name}”. Edits fix the current version; a revision adds a new one and keeps the old one’s history.`}>
+    <Section title={title} action={action} hint={`Template “${tpl.name}”. Edits fix the current version; a revision adds a new one and keeps the old one’s history.`}>
       <Stack gap="xs">
         <Textarea value={text} onChange={(e) => setText(e.target.value)} rows={5} aria-label="Current version text" />
         <SyntaxHint text={text} />
@@ -1168,7 +1395,7 @@ function Insights({ store, tracker, stats }: { store: Store; tracker: Tracker; s
     <div style={{ padding: space.lg, maxWidth: 1100 }}>
       <BetaNote />
       <div style={{ display: 'flex', gap: space.md, flexWrap: 'wrap', marginBottom: space.lg }}>
-        {kpi('In flow', String(stats.entered), `${stats.active} active`)}
+        {kpi('In flow', String(stats.entered), `${stats.waiting} waiting on them`)}
         {kpi('Converted', `${percent(stats.converted, stats.entered)}%`, `${stats.converted} people`, color.success.base)}
         {kpi('Closed', `${percent(stats.lost, stats.entered)}%`, `${stats.lost} people`)}
         {kpi('Reply rate', `${percent(repliedAll, sentAll)}%`, `${repliedAll} answers to ${sentAll} sends`)}

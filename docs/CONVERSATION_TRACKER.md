@@ -225,3 +225,23 @@ the syntax and flags mistakes.
 
 Not built: different follow-up steps per split-test message; a per-run limit
 on enroll (a run queues everyone who matches, at the normal sending pace).
+
+## v1.5.222 (2026-12-12): link by dragging, one-line title bar
+
+**Linking.** Every answer row ends in a dot. Drag it to a card and the answer
+leads there (`linkResponse`). An answer with no next step, dropped on empty
+canvas, gets a new message at that spot. One that already leads somewhere is
+left alone there, so a missed drop can't undo a link; unlinking is clicking the
+arrow and pressing Unlink. The "+ New answer" row at the bottom of a card does
+the same for an answer that doesn't exist yet, and asks whether it is positive,
+negative or an exception, because the statistics depend on it. Linking saves
+every card's shown position, so the auto layout doesn't move cards just after a
+drop; "Tidy layout" goes back to it. The step panel's "then →" list still works
+and is the way to link by keyboard.
+
+**Split test button.** It was under the message editor and only appeared once
+the message was saved, so it wasn't found. It is now beside the "Message"
+heading on every step that isn't split yet.
+
+**Title bar.** Flow picker (with "New flow" inside it), rename, delete and the
+views, on one line. The totals are in Insights only.

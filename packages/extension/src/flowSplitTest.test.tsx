@@ -223,7 +223,7 @@ describe('on screen', () => {
     const mutate = vi.fn(async (_m: Mutation[]) => s);
     await show(<TrackerPanel store={s} mutate={mutate} onOpenContact={() => {}} />, (host) => {
       expect(host.textContent).toContain('{Hey|Hi} picks one at random');
-      press(host, 'Split test another message');
+      press(host, 'A/B split test');
       const saved = (mutate.mock.calls[0][0][0] as Extract<Mutation, { op: 'trackerSave' }>).tracker.nodes[0];
       expect(saved.variants!.map((v) => [v.name, v.templateId])).toEqual([['Message A', 't-project'], ['Message B', undefined]]);
     });

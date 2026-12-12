@@ -1099,6 +1099,17 @@ export function addResponse(tracker: Tracker, response: TrackerResponse): Tracke
   return { ...tracker, responses: [...tracker.responses.filter((r) => r.id !== response.id), response] };
 }
 
+/**
+ * Point a response at a step, or at nothing (`to` undefined = unlink). Returns
+ * the flow unchanged when there is nothing to do, or the link makes no sense:
+ * a step that doesn't exist, or a message leading to itself.
+ */
+export function linkResponse(tracker: Tracker, responseId: string, to: string | undefined): Tracker {
+  const r = tracker.responses.find((x) => x.id === responseId);
+  if (!r || r.to === to || (to !== undefined && (to === r.from || !nodeById(tracker, to)))) return tracker;
+  return { ...tracker, responses: tracker.responses.map((x) => (x.id === responseId ? { ...x, to } : x)) };
+}
+
 /** Delete a step and every response into or out of it. Never the last step. */
 export function deleteNode(tracker: Tracker, nodeId: string): Tracker {
   if (tracker.nodes.length <= 1 || !nodeById(tracker, nodeId)) return tracker;

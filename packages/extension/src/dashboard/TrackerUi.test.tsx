@@ -76,7 +76,10 @@ describe('flow page', () => {
     expect(pitch.textContent).toContain('1 here');
     expect(pitch.textContent).toContain('Too expensive');
     expect(pitch.textContent).toContain('Book it');
-    expect(host.textContent).toContain('1 in flow');
+    // The totals live in Insights only, not in the title bar.
+    expect(host.textContent).not.toContain('waiting on them');
+    click([...host.querySelectorAll('[role="tab"]')].find((t) => t.textContent === 'Insights'));
+    expect(host.textContent).toContain('1 waiting on them');
   });
 
   it('offers the sales starter when there are no flows', () => {
