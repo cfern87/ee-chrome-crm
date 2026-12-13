@@ -28,15 +28,20 @@ afterEach(() => {
   // installs its own.
 });
 
+/** Requests sent to the fake background that it hasn't answered yet. */
+let unanswered = 0;
+
 /** A fake background worker answering the INBOUND_* messages. */
 function fakeBackground(replies: Record<string, unknown>) {
   const sent: Array<{ type: string; payload?: unknown }> = [];
+  unanswered = 0;
   (globalThis as { chrome?: unknown }).chrome = {
     runtime: {
       lastError: undefined,
       sendMessage: (msg: { type: string; payload?: unknown }, cb: (r: unknown) => void) => {
         sent.push(msg);
-        setTimeout(() => cb(replies[msg.type] ?? null), 0);
+        unanswered++;
+        setTimeout(() => { unanswered--; cb(replies[msg.type] ?? null); }, 0);
       },
     },
   };
@@ -57,7 +62,11 @@ async function render(store: Store, updateStore = vi.fn(async (_s: Store) => ({ 
     root!.render(<InboundWebhookSettings store={store} updateStore={updateStore} />);
   });
   // The screen asks the background three things in a row; let them all land.
-  await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+  // A fixed sleep isn't enough on a loaded machine (full suite), so wait until
+  // nothing is left unanswered.
+  do {
+    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+  } while (unanswered > 0);
   return updateStore;
 }
 
