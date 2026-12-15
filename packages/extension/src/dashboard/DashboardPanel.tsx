@@ -35,7 +35,7 @@ import { Button, Chip, EmptyState, Input, SectionTitle, Text, color, radius, spa
 import { previewTags, formatRelativeTime } from './shared';
 import { useSyncedPref } from '../ui/prefs';
 import {
-  readReportConfig, readReportLog, isReportConfigured, formatReportTime, localDay,
+  readReportConfig, readReportLog, isReportConfigured, formatReportTime, localDay, pendingRetry,
 } from '../dailyReport';
 
 /** How many matching contacts the preview lists before it stops. */
@@ -109,6 +109,8 @@ function DailyReportLine({ settings, onConfigure }: { settings: Record<string, u
   const lastRunAt = lastScheduled[0]?.at;
   const lastRun = lastRunAt ? lastScheduled.filter((e) => Math.abs(e.at - lastRunAt) < 60_000) : [];
   const failed = lastRun.some((e) => !e.ok);
+  const retry = pendingRetry(log, localDay(Date.now()));
+  const retryAt = retry ? new Date(retry.nextAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : null;
   const when = lastRunAt
     ? (localDay(lastRunAt) === localDay(Date.now()) ? `today ${new Date(lastRunAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : formatRelativeTime(lastRunAt))
     : null;
@@ -116,7 +118,7 @@ function DailyReportLine({ settings, onConfigure }: { settings: Record<string, u
   return (
     <div data-report-status style={{ fontSize: 12, marginBottom: 14, color: failed ? color.danger.base : color.text.muted }}>
       Daily report · {formatReportTime(cfg.time)} via webhook
-      {when && (failed ? ` · last attempt failed ${when}` : ` · last sent ${when} ✓`)}
+      {when && (failed ? ` · last attempt failed ${when}${retryAt ? `, trying again at ${retryAt}` : ''}` : ` · last sent ${when} ✓`)}
       {' · '}
       <a href="#daily-report" onClick={(e) => { e.preventDefault(); onConfigure(); }} style={{ fontWeight: 600, color: failed ? color.danger.base : color.accent.base }}>
         {failed ? 'View log' : 'Edit'}

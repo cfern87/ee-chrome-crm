@@ -67,13 +67,14 @@ describe('daily report line on the Dashboard', () => {
     let settings = writeReportConfig({}, { enabled: true, time: '08:00', webhookUrl: 'https://x.com/h', webhookSecret: '' });
     settings = appendReportLog(settings, [
       { at: now, channel: 'webhook', ok: false, trigger: 'scheduled', target: 'x', error: 'boom' },
-    ], localDay(now));
+    ], localDay(now), now);
     const open = vi.fn();
     const el = mount(settings, open);
     expect(el.querySelector('[data-report-prompt]')).toBeNull();
     const line = el.querySelector('[data-report-status]')!;
     expect(line.textContent).toContain('8:00 AM via webhook');
     expect(line.textContent).toContain('last attempt failed today');
+    expect(line.textContent).toContain('trying again at');
     click(line.querySelector('a')!);
     expect(open).toHaveBeenCalledTimes(1);
   });

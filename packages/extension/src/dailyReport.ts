@@ -9,7 +9,8 @@
 // checks every few minutes whether today's report is due, and only the SENDING
 // machine (the one holding the sender lease) sends, so two open browsers don't
 // send it twice. If Chrome is closed at the set time, it goes out on the next
-// check after Chrome starts, the same day.
+// check after Chrome starts, the same day. If it can't get through (offline,
+// timeout, 5xx), it tries again through the rest of the day (appendReportLog).
 //
 // Config and log both live in `store.settings` as whole values stamped `at`
 // (settingsMerge.ts stampedKeys): the newest write wins as a whole. The log is
@@ -129,6 +130,18 @@ export interface ReportDelivery {
   target: string;
   /** What was sent, for the expandable row in Settings. */
   payload?: unknown;
+  /** Which try of the day's scheduled report this was, from 1. Set from the second try on. */
+  attempt?: number;
+}
+
+/** A scheduled report that failed for a reason worth trying again, and when to. */
+export interface ReportRetry {
+  /** The local day the report is for; a retry never carries over to the next day. */
+  day: string;
+  /** Tries made so far today. */
+  attempts: number;
+  /** Not before this time. */
+  nextAt: number;
 }
 
 export interface ReportLog {
@@ -136,7 +149,42 @@ export interface ReportLog {
   entries: ReportDelivery[];
   /** Local day ("YYYY-MM-DD") the scheduled report last went out — the dedupe across machines. */
   lastSentDay?: string;
+  /** Set while today's report has failed and will be tried again. Synced with the log. */
+  retry?: ReportRetry;
   at: number;
+}
+
+/**
+ * Minutes to wait after the Nth failed try before the next one: quick at first
+ * (a laptop waking from sleep before its Wi-Fi is back), then hourly until the
+ * day ends.
+ */
+export const REPORT_RETRY_MINUTES = [10, 20, 30, 60] as const;
+
+export function retryDelayMs(failedAttempts: number): number {
+  const i = Math.min(Math.max(failedAttempts, 1), REPORT_RETRY_MINUTES.length) - 1;
+  return REPORT_RETRY_MINUTES[i] * 60_000;
+}
+
+/**
+ * Whether a failed delivery is worth trying again. The receiver answering 4xx
+ * means it got the request and refused it (wrong URL, bad token): trying again
+ * won't change that. Everything else — no network, a timeout, a 5xx, a 408 or a
+ * 429 — can clear up on its own.
+ */
+export function isRetryableFailure(d: ReportDelivery): boolean {
+  if (d.ok) return false;
+  if (d.status === undefined) return true;
+  if (d.status === 408 || d.status === 429) return true;
+  return !(d.status >= 400 && d.status < 500);
+}
+
+function readRetry(raw: unknown): ReportRetry | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  if (typeof o.day !== 'string' || typeof o.attempts !== 'number' || typeof o.nextAt !== 'number') return undefined;
+  if (!Number.isFinite(o.attempts) || !Number.isFinite(o.nextAt)) return undefined;
+  return { day: o.day, attempts: o.attempts, nextAt: o.nextAt };
 }
 
 export function readReportLog(settings: SettingsBag | undefined): ReportLog {
@@ -146,17 +194,32 @@ export function readReportLog(settings: SettingsBag | undefined): ReportLog {
   const entries = Array.isArray(o.entries)
     ? (o.entries.filter((e) => e && typeof e === 'object' && typeof (e as ReportDelivery).at === 'number') as ReportDelivery[])
     : [];
+  const retry = readRetry(o.retry);
   return {
     entries: entries.slice(0, REPORT_LOG_LIMIT),
     ...(typeof o.lastSentDay === 'string' ? { lastSentDay: o.lastSentDay } : {}),
+    ...(retry ? { retry } : {}),
     at: typeof o.at === 'number' && Number.isFinite(o.at) ? o.at : 0,
   };
 }
 
+/** The retry still pending for `day`, if any. One left from an earlier day is spent. */
+export function pendingRetry(log: ReportLog, day: string): ReportRetry | undefined {
+  return log.retry && log.retry.day === day && log.lastSentDay !== day ? log.retry : undefined;
+}
+
 /**
- * `settings` with these deliveries added to the front of the log. A scheduled
- * send also marks `day` as done — even if it failed, so a dead endpoint
- * gets one attempt a day rather than one every five minutes.
+ * `settings` with these deliveries added to the front of the log.
+ *
+ * `day` is set for the scheduled send (a test passes null and changes nothing
+ * about the schedule). The day is marked done when the report got through, or
+ * when the receiver refused it (4xx) — trying again won't help. Any other
+ * failure (offline, timeout, 5xx) schedules another try instead, quickly at
+ * first then hourly, until the day ends: a laptop that wakes before its Wi-Fi
+ * does no longer loses the day's report.
+ *
+ * Retries replace the day's earlier failed entry rather than piling up, so the
+ * ten-entry log still shows ten different days.
  */
 export function appendReportLog(
   settings: SettingsBag | undefined,
@@ -165,9 +228,33 @@ export function appendReportLog(
   now = Date.now(),
 ): SettingsBag {
   const prev = readReportLog(settings);
+  if (!day) {
+    const next: ReportLog = {
+      ...prev,
+      entries: [...deliveries, ...prev.entries].slice(0, REPORT_LOG_LIMIT),
+      at: now,
+    };
+    return { ...(settings || {}), [DAILY_REPORT_LOG_KEY]: next };
+  }
+
+  const earlier = pendingRetry(prev, day);
+  const attempt = (earlier?.attempts ?? 0) + 1;
+  const stamped = attempt > 1 ? deliveries.map((d) => ({ ...d, attempt })) : deliveries;
+  // A retry stands in for the same day's earlier failed tries.
+  const kept = earlier
+    ? prev.entries.filter((e) => !(e.trigger === 'scheduled' && !e.ok && localDay(e.at) === day))
+    : prev.entries;
+  const tryAgain = deliveries.length > 0 && deliveries.some(isRetryableFailure);
+  const nextAt = now + retryDelayMs(attempt);
+  const sameDay = localDay(nextAt) === day;
+
+  const { retry: _spent, lastSentDay: _last, ...rest } = prev;
   const next: ReportLog = {
-    entries: [...deliveries, ...prev.entries].slice(0, REPORT_LOG_LIMIT),
-    ...(day ? { lastSentDay: day } : prev.lastSentDay ? { lastSentDay: prev.lastSentDay } : {}),
+    ...rest,
+    entries: [...stamped, ...kept].slice(0, REPORT_LOG_LIMIT),
+    ...(tryAgain && sameDay
+      ? { ...(prev.lastSentDay ? { lastSentDay: prev.lastSentDay } : {}), retry: { day, attempts: attempt, nextAt } }
+      : { lastSentDay: day }),
     at: now,
   };
   return { ...(settings || {}), [DAILY_REPORT_LOG_KEY]: next };
@@ -195,7 +282,10 @@ export function sendTimeToday(time: string, now: number): number {
 /** Whether the scheduled report should go out now. */
 export function isReportDue(cfg: DailyReportConfig, log: ReportLog, now: number): boolean {
   if (!isReportConfigured(cfg)) return false;
-  if (log.lastSentDay === localDay(now)) return false;
+  const today = localDay(now);
+  if (log.lastSentDay === today) return false;
+  const retry = pendingRetry(log, today);
+  if (retry && now < retry.nextAt) return false;
   return now >= sendTimeToday(cfg.time, now);
 }
 

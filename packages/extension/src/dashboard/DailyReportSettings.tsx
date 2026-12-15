@@ -7,7 +7,7 @@
 import React, { useState } from 'react';
 import type { Store, SaveResult } from '../storage';
 import {
-  readReportConfig, writeReportConfig, readReportLog, reportChannels,
+  readReportConfig, writeReportConfig, readReportLog, reportChannels, pendingRetry, localDay,
   REPORT_LOG_LIMIT, type DailyReportConfig, type ReportDelivery,
 } from '../dailyReport';
 import { isValidWebhookUrl } from '../webhooks';
@@ -24,7 +24,7 @@ function describeDelivery(d: ReportDelivery): string {
   const outcome = d.ok
     ? d.status ? `HTTP ${d.status}` : 'sent'
     : d.error || (d.status ? `HTTP ${d.status}` : 'failed');
-  return `${what}${d.trigger === 'test' ? ' (test)' : ''} · ${outcome}`;
+  return `${what}${d.trigger === 'test' ? ' (test)' : ''}${d.attempt ? ` · try ${d.attempt}` : ''} · ${outcome}`;
 }
 
 function DeliveryLog({ entries }: { entries: ReportDelivery[] }) {
@@ -65,6 +65,7 @@ export function DailyReportSettings({ store, updateStore }: {
 }) {
   const cfg = readReportConfig(store.settings);
   const log = readReportLog(store.settings);
+  const retry = pendingRetry(log, localDay(Date.now()));
   const [urlError, setUrlError] = useState<string | null>(null);
   const [status, setStatus] = useState<{ tone: 'success' | 'danger' | 'info'; msg: string } | null>(null);
   const [testing, setTesting] = useState(false);
@@ -117,7 +118,7 @@ export function DailyReportSettings({ store, updateStore }: {
       <Stack gap="md">
         <FormField
           label="Send at"
-          hint="Your local time. It only goes out while Chrome is open on your sending machine. If Chrome is closed then, it goes out when Chrome next starts that day."
+          hint="Your local time. It only goes out while Chrome is open on your sending machine. If Chrome is closed then, it goes out when Chrome next starts that day. If the webhook can't be reached, it tries again through the rest of the day."
         >
           {(p) => (
             <Input
@@ -152,9 +153,11 @@ export function DailyReportSettings({ store, updateStore }: {
               ? 'Add a webhook URL to send to.'
               : !cfg.enabled
                 ? 'Off. Turn it on to send every day; you can still send a test.'
-                : log.lastSentDay
-                  ? `Last daily send: ${log.lastSentDay}.`
-                  : 'Not sent yet.'}
+                : retry
+                  ? `Today's report didn't get through (try ${retry.attempts}). Trying again at ${new Date(retry.nextAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`
+                  : log.lastSentDay
+                    ? `Last daily send: ${log.lastSentDay}.`
+                    : 'Not sent yet.'}
           </Text>
         </Stack>
         {status && <Banner tone={status.tone} live>{status.msg}</Banner>}
