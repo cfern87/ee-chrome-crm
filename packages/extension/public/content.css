@@ -783,146 +783,156 @@ input[type="date"].fb-crm-field-input:user-invalid { border-color: #d93025; }
 button.fb-crm-funnel__step:hover { filter: brightness(0.94); }
 button.fb-crm-funnel__step:focus-visible { outline: 2px solid #065fd4; outline-offset: -2px; }
 
-/* A one-tag funnel: a read-only row of stage pills, then an always-visible row
-   of Back / Custom / Next. The pills must not look clickable (no pointer, no
-   hover) — they used to be bar segments identical to the clickable bar of a
-   multi-tag funnel, with the controls faded in over them on hover. */
-.fb-crm-funnel-wrap {
-  margin: 0 0 6px;
+/* A one-tag funnel: a card (funnelCard.ts). Display and controls never share a
+   look: the status lines and the track are plain, read-only; the ONE accent
+   button is the only filled thing; Back and All stages are text links. The old
+   stage boxes looked clickable, and the Next button wore the same fill as the
+   current stage. */
+.fb-crm-funnel-card {
+  margin: 0 0 8px;
 }
-/* The readout as a funnel, not a row of tags: square-cornered stage boxes that
-   stretch to fill the row (a pipeline, not scattered chips), joined by a solid
-   chevron connector. Each list item is [chevron][box], so a wrapped row starts
-   with a chevron and reads as a continuation. */
-.fb-crm-funnel__pills {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  row-gap: 4px;
-  list-style: none;
-  margin: 0 0 6px;
-  padding: 0;
-}
-.fb-crm-funnel__unit {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  margin: 0;
-  padding: 0;
-}
-.fb-crm-funnel__stage {
-  flex: 1 1 auto;
-  min-width: 0;
-  box-sizing: border-box;
-  height: 22px;
-  /* Block, not flex: a flex box won't ellipsize its own text. A long name is
-     clipped with "…"; the full name is in the title. */
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: center;
-  border: 1px solid #dadde1;
-  border-radius: 3px;
-  padding: 0 7px;
+.fb-crm-funnel__status {
   font-size: 10px;
   font-weight: 600;
-  line-height: 20px;
   color: #8a8d91;
-  background: #f7f8fa;
-  cursor: default;
 }
-.fb-crm-funnel__stage--passed {
-  border-color: color-mix(in srgb, var(--fb-crm-funnel-accent, #065fd4) 35%, #ffffff);
-  background: color-mix(in srgb, var(--fb-crm-funnel-accent, #065fd4) 16%, #ffffff);
-  color: #1c1e21;
-}
-.fb-crm-funnel__stage--current {
-  border-color: var(--fb-crm-funnel-accent, #065fd4);
-  background: var(--fb-crm-funnel-accent, #065fd4);
-  color: #fff;
+.fb-crm-funnel__current {
+  margin: 1px 0 5px;
+  font-size: 13px;
   font-weight: 700;
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--fb-crm-funnel-accent, #065fd4) 45%, transparent);
+  color: #1c1e21;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
 }
-/* The connector: a filled chevron, grey ahead, accent where travelled. */
-.fb-crm-funnel__chev {
-  flex: 0 0 auto;
-  width: 7px;
-  height: 12px;
-  margin: 0 3px;
-  fill: #ccd0d5;
-}
-.fb-crm-funnel__chev--travelled {
-  fill: var(--fb-crm-funnel-accent, #065fd4);
-}
-.fb-crm-funnel__controls {
+/* Thin progress track, one segment per stage; names are in each segment's title. */
+.fb-crm-funnel__track {
   display: flex;
-  align-items: stretch;
-  gap: 6px;
-  height: 26px;
+  gap: 2px;
+  margin: 0 0 8px;
 }
-
-/* Back and Next: equal halves of nearly the whole bar. */
-.fb-crm-funnel__nav {
+.fb-crm-funnel__seg {
   flex: 1 1 0;
-  min-width: 0;
+  height: 4px;
+  border-radius: 2px;
+  background: #e4e6eb;
+}
+.fb-crm-funnel__seg--passed {
+  background: color-mix(in srgb, var(--fb-crm-funnel-accent, #065fd4) 45%, #ffffff);
+}
+.fb-crm-funnel__seg--current {
+  background: var(--fb-crm-funnel-accent, #065fd4);
+}
+.fb-crm-funnel__primary {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  border: 1px solid #ccd0d5;
+  width: 100%;
+  min-height: 28px;
+  border: none;
   border-radius: 6px;
-  background: #fff;
-  color: #1c1e21;
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 700;
-  padding: 0 6px;
-  cursor: pointer;
-}
-.fb-crm-funnel__nav--forward {
   background: var(--fb-crm-funnel-accent, #065fd4);
-  border-color: var(--fb-crm-funnel-accent, #065fd4);
   color: #fff;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
 }
-.fb-crm-funnel__nav--back { font-weight: 600; color: #65676b; }
-.fb-crm-funnel__nav:hover:not(:disabled) { filter: brightness(0.94); }
-.fb-crm-funnel__nav:disabled { background: #f0f2f5; border-color: #e4e6eb; color: #bcc0c4; cursor: default; }
-.fb-crm-funnel__nav:focus-visible,
-.fb-crm-funnel__custom:focus-visible { outline: 2px solid #065fd4; outline-offset: 1px; }
-.fb-crm-funnel__nav-name {
+.fb-crm-funnel__primary-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  font-weight: 700;
 }
-
-/* The jump: small and quiet next to the two above, still a 20px-high target. */
-.fb-crm-funnel__custom {
-  flex: 0 0 auto;
-  align-self: center;
-  height: 20px;
-  border: none;
-  border-radius: 10px;
-  background: transparent;
-  color: #8a8d91;
-  font-family: inherit;
-  font-size: 10px;
+.fb-crm-funnel__primary:hover { filter: brightness(0.94); }
+.fb-crm-funnel__primary:focus-visible { outline: 2px solid #065fd4; outline-offset: 2px; }
+.fb-crm-funnel__final {
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: #e7f3e8;
+  color: #1e7b34;
+  font-size: 12px;
   font-weight: 600;
-  padding: 0 5px;
-  cursor: pointer;
+  text-align: center;
 }
-.fb-crm-funnel__custom:hover { background: #e4e6eb; color: #1c1e21; }
-
-.fb-crm-funnel__custom-row {
+.fb-crm-funnel__secondary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 5px;
+}
+.fb-crm-funnel__back,
+.fb-crm-funnel__all { color: #65676b; }
+.fb-crm-funnel__undo {
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  margin: 0 0 4px;
+  margin-top: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: #f0f2f5;
   font-size: 11px;
-  color: #65676b;
+  color: #1c1e21;
 }
+/* "All stages": every step as a row; the current one ticked and not a button. */
+.fb-crm-funnel__list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 4px 0;
+  border: 1px solid #e4e6eb;
+  border-radius: 6px;
+}
+.fb-crm-funnel__list-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  box-sizing: border-box;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  font-size: 12px;
+  color: #1c1e21;
+  text-align: left;
+  padding: 4px 8px;
+  overflow-wrap: anywhere;
+}
+button.fb-crm-funnel__list-item { cursor: pointer; }
+button.fb-crm-funnel__list-item:hover { background: #f0f2f5; }
+.fb-crm-funnel__list-item--current { font-weight: 700; }
+.fb-crm-funnel__list-mark {
+  flex: 0 0 12px;
+  color: var(--fb-crm-funnel-accent, #065fd4);
+}
+
+/* The ⋯ menu under a funnel's title row: hide and remove, labelled in words. */
+.fb-crm-funnel__more { font-size: 14px; color: #8a8d91; }
+.fb-crm-funnel__more[aria-expanded="true"] { background: #e4e6eb; color: #1c1e21; }
+.fb-crm-funnel__menu {
+  display: flex;
+  flex-direction: column;
+  margin: 0 0 6px;
+  padding: 3px 0;
+  border: 1px solid #e4e6eb;
+  border-radius: 6px;
+  background: #fff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+}
+.fb-crm-funnel__menu-item {
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  font-size: 12px;
+  color: #1c1e21;
+  text-align: left;
+  padding: 5px 10px;
+  cursor: pointer;
+}
+.fb-crm-funnel__menu-item:hover { background: #f0f2f5; }
+.fb-crm-funnel__menu-item--danger { color: #c62828; }
+.fb-crm-funnel__menu-item--danger:hover { background: #fdecea; }
 
 /* ---- Single-choice groups: one "Group [dropdown]" row each ---- */
 .fb-crm-choices {
@@ -1012,8 +1022,6 @@ button.fb-crm-funnel__step:focus-visible { outline: 2px solid #065fd4; outline-o
 .fb-crm-funnel__icon:hover { background: #f0f2f5; color: #65676b; }
 .fb-crm-funnel__icon:focus-visible { outline: 2px solid #065fd4; outline-offset: -2px; }
 .fb-crm-funnel__icon-svg { width: 13px; height: 13px; }
-.fb-crm-funnel__icon--remove:hover,
-.fb-crm-funnel__icon--remove[aria-expanded="true"] { background: #fdecea; color: #c62828; }
 
 /* Inline "Remove from <funnel>?" confirmation, in place of the bar. */
 .fb-crm-funnel__confirm {
