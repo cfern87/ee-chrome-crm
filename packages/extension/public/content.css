@@ -1598,6 +1598,7 @@ select.fb-crm-field-input { cursor: pointer; }
   border: none; background: none; padding: 0; cursor: pointer; font-family: inherit; white-space: nowrap;
 }
 .fb-crm-tracker__preview-toggle:hover { color: #1c1e21; }
+.fb-crm-tracker__count { font-size: 11px; color: #636a75; margin-left: auto; margin-right: 6px; }
 .fb-crm-tracker__select {
   flex: 1; min-width: 0; font-family: inherit; font-size: 12px; padding: 3px 4px;
   border: 1px solid #7e8693; border-radius: 6px; background: #fff; color: #1c1e21;

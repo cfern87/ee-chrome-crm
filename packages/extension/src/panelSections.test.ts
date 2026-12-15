@@ -29,3 +29,11 @@ describe('flow card message preview', () => {
     expect([...readCollapsedSections(out.store)]).toEqual(['flowPreview']);
   });
 });
+
+describe('conversation flows section', () => {
+  it('collapses account-wide, separately from the card preview', () => {
+    const one = applyMutations(EMPTY_STORE, [{ op: 'setPanelSectionCollapsed', section: 'flows', collapsed: true }]).store;
+    const two = applyMutations(one, [{ op: 'setPanelSectionCollapsed', section: 'flowPreview', collapsed: true }]).store;
+    expect([...readCollapsedSections(two)]).toEqual(['flows', 'flowPreview']);
+  });
+});

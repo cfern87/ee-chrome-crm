@@ -1658,6 +1658,14 @@ function trackerSectionHtml(conv: Conversation, store: Store): string {
   const free = flows.filter((t) => !conv.trackers?.[t.id]);
   if (!free.some((t) => t.id === trackerAddFlow)) trackerAddFlow = free[0]?.id || '';
 
+  // Collapsible like the other panel sections (account-wide). Collapsed, the
+  // title row still says how many flows this contact is in.
+  const beta = '<span class="fb-crm-tracker__beta">BETA</span>';
+  if (collapsedSections.has('flows')) {
+    const count = mine.length ? `<span class="fb-crm-tracker__count">${mine.length} active</span>` : '';
+    return `<div class="fb-crm-tracker fb-crm-tracker--collapsed" aria-label="Conversation flows">${sectionTitleRow('flows', 'Conversation flows', `${count}${beta}`, true)}</div>`;
+  }
+
   const cards = mine.map((tracker) => {
     const track = conv.trackers![tracker.id];
     const node = nodeById(tracker, track.node);
@@ -1736,10 +1744,7 @@ function trackerSectionHtml(conv: Conversation, store: Store): string {
 
   return `
     <div class="fb-crm-tracker" aria-label="Conversation flows">
-      <div class="fb-crm-section-title-row">
-        <span class="fb-crm-section-title">Conversation flows</span>
-        <span class="fb-crm-tracker__beta">BETA</span>
-      </div>
+      ${sectionTitleRow('flows', 'Conversation flows', beta, true)}
       ${cards}
       ${trackerNotice ? `<div class="fb-crm-tracker__notice" role="status">${escapeHtml(trackerNotice)}</div>` : ''}
       ${add}
