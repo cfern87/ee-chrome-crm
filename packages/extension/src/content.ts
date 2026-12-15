@@ -1696,16 +1696,19 @@ function trackerSectionHtml(conv: Conversation, store: Store): string {
     const variantSelect = shown && isSplit(shown.node)
       ? `<select class="fb-crm-tracker__select fb-crm-tracker__select--variant" data-tracker-variant="${tid}" aria-label="Split test message" title="This step is a split test. Theirs is picked for you; change it only if you need to.">${stepVariants(shown.node).map((v) => `<option value="${escapeHtml(v.id)}"${v.id === shown.variantId ? ' selected' : ''}>${escapeHtml(v.name)}${v.off ? ' (off)' : ''}</option>`).join('')}</select>`
       : '';
+    // The preview text can be collapsed (account-wide, like the panel sections) to reach the controls below it.
+    const previewCollapsed = collapsedSections.has('flowPreview');
     const pending = pendingTrackerSend && pendingTrackerSend.trackerId === tracker.id && pendingTrackerSend.threadId === threadKeyOf(conv);
     const next = !offersNextMessage(tracker, track) ? '' : `
       <div class="fb-crm-tracker__next">
         <div class="fb-crm-tracker__row">
-          <span class="fb-crm-tracker__label">${status === 'yourTurn' ? 'Send next' : 'Send'}</span>
+          <button type="button" class="fb-crm-tracker__label fb-crm-tracker__preview-toggle" data-section-toggle="flowPreview" aria-expanded="${!previewCollapsed}"
+            title="${previewCollapsed ? 'Show' : 'Hide'} the message preview on every flow card"><span aria-hidden="true">${previewCollapsed ? '▸' : '▾'}</span> ${status === 'yourTurn' ? 'Send next' : 'Send'}</button>
           <select class="fb-crm-tracker__select" data-tracker-step="${tid}" aria-label="Message to send">${stepOptions}</select>
           ${variantSelect}
           ${versionSelect}
         </div>
-        <div class="fb-crm-tracker__msg${body ? '' : ' fb-crm-tracker__msg--empty'}">${body ? escapeHtml(body) : 'No message for this step yet — write it on the dashboard’s Conversation flows page.'}</div>
+        ${previewCollapsed ? '' : `<div class="fb-crm-tracker__msg${body ? '' : ' fb-crm-tracker__msg--empty'}">${body ? escapeHtml(body) : 'No message for this step yet — write it on the dashboard’s Conversation flows page.'}</div>`}
         <div class="fb-crm-tracker__row">
           <button type="button" class="fb-crm-tracker__btn fb-crm-tracker__btn--primary" data-tracker-insert="${tid}" ${body ? '' : 'disabled'} title="Puts it in the Messenger box to edit and send — recorded as sent when you send it">Put in message box</button>
           <button type="button" class="fb-crm-funnel__link" data-tracker-mark="${tid}" title="You sent it another way — record it as sent">Mark sent</button>

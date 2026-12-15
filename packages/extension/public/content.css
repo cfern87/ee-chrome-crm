@@ -1594,6 +1594,10 @@ select.fb-crm-field-input { cursor: pointer; }
 .fb-crm-tracker__row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
 .fb-crm-tracker__label { font-size: 10px; font-weight: 700; color: #636a75; text-transform: uppercase; letter-spacing: .4px; margin-top: 6px; }
 .fb-crm-tracker__row .fb-crm-tracker__label { margin-top: 0; }
+.fb-crm-tracker__preview-toggle {
+  border: none; background: none; padding: 0; cursor: pointer; font-family: inherit; white-space: nowrap;
+}
+.fb-crm-tracker__preview-toggle:hover { color: #1c1e21; }
 .fb-crm-tracker__select {
   flex: 1; min-width: 0; font-family: inherit; font-size: 12px; padding: 3px 4px;
   border: 1px solid #7e8693; border-radius: 6px; background: #fff; color: #1c1e21;

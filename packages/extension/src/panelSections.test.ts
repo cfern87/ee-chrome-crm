@@ -22,3 +22,10 @@ describe('collapsed panel sections (account-wide)', () => {
     expect([...readCollapsedSections(store)]).toEqual(['addExisting']);
   });
 });
+
+describe('flow card message preview', () => {
+  it('collapses account-wide like the other panel sections', () => {
+    const out = applyMutations(EMPTY_STORE, [{ op: 'setPanelSectionCollapsed', section: 'flowPreview', collapsed: true }]);
+    expect([...readCollapsedSections(out.store)]).toEqual(['flowPreview']);
+  });
+});

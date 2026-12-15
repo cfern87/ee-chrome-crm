@@ -9,8 +9,8 @@ import type { Store } from './storage';
 
 export const PANEL_COLLAPSED_KEY = 'panelCollapsedSections';
 
-/** The panel sections that can be collapsed. */
-export const PANEL_SECTIONS = ['quickActions', 'followUps', 'details', 'tagsOn', 'addExisting', 'createTag'] as const;
+/** The panel sections that can be collapsed. `flowPreview` is the message preview on Conversation flows cards. */
+export const PANEL_SECTIONS = ['quickActions', 'followUps', 'details', 'tagsOn', 'addExisting', 'createTag', 'flowPreview'] as const;
 export type PanelSection = typeof PANEL_SECTIONS[number];
 
 export function readCollapsedSections(store: Pick<Store, 'settings'>): Set<PanelSection> {
