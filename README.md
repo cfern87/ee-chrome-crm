@@ -134,10 +134,13 @@ then hit **Reload** on the extension at `chrome://extensions/`.
 
 Three safeguards make this hard to get wrong:
 
-- **Every `npm run build` bumps the version** (`scripts/bump-version.js`, run
+- **Every `npm run build` on `main` bumps the version** (`scripts/bump-version.js`, run
   from `packages/extension/build.mjs`) — once per build, never on commit.
   `BUMP=minor` or `BUMP=major` for a bigger step; `npm run watch` rebuilds
-  don't bump.
+  don't bump. A build on any other branch keeps the current version: after
+  merging into `main`, build there and commit the bump. `npm run deploy`
+  never bumps; it ships the committed version and refuses one already
+  released from another commit (`scripts/version-policy.mjs`).
 - **`.githooks/post-merge`** rebuilds the extension automatically whenever a pull
   touches `packages/extension` or `packages/shared` (without bumping — it only
   catches `dist/` up with the pulled source). It only runs once `npm install`
@@ -150,7 +153,7 @@ Three safeguards make this hard to get wrong:
   the loaded build predates your latest commits — run `npm run build`.
 
 The version lives in `packages/extension/public/manifest.json` and is bumped by
-`scripts/bump-version.js` on every commit to `main`. That script also mirrors the
+`scripts/bump-version.js` on every build on `main`. That script also mirrors the
 number into the three `package.json` files and into `dist/manifest.json`, so
 every place that records a version moves together.
 

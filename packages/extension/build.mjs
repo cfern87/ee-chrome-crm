@@ -22,6 +22,7 @@ import { resolve, dirname } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { readFileSync, writeFileSync, unlinkSync, mkdirSync, watch as watchDir } from 'fs';
 import { execSync, execFileSync } from 'child_process';
+import { bumpAllowed } from '../../scripts/version-policy.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const r = (p) => resolve(__dirname, p);
@@ -45,9 +46,17 @@ function git(args) {
  * and when SKIP_VERSION_BUMP is set (the post-merge hook's rebuild after a
  * pull, which only catches dist/ up with source and isn't a new build).
  * BUMP=minor|major passes through to scripts/bump-version.js.
+ *
+ * Only on main: a branch or worktree build keeps the current version, and the
+ * bump happens when the work is built on main (scripts/version-policy.mjs,
+ * design system REL-1). npm run deploy never bumps.
  */
 function bumpVersion() {
-  if (process.env.SKIP_VERSION_BUMP) return;
+  const allowed = bumpAllowed(r('../..'));
+  if (!allowed.ok) {
+    if (!process.env.SKIP_VERSION_BUMP) console.log(`  Version not bumped: ${allowed.why}.`);
+    return;
+  }
   execFileSync(process.execPath, [r('../../scripts/bump-version.js')], { stdio: 'inherit' });
 }
 

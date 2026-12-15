@@ -2,16 +2,21 @@
 // Release step: build the extension, produce the Chrome Web Store upload zip at
 // <repo>/dist/<name>-<version>.zip, then upload it and submit it for review
 // (scripts/publish-extension.mjs). `npm run deploy`. On a successful submit it
-// commits the version bump + zip and tags that commit v<version>
-// (scripts/release-tag.mjs) — locally only, nothing is pushed.
+// commits the zip and tags that commit v<version> (scripts/release-tag.mjs) —
+// locally only, nothing is pushed.
+//
+// It ships the COMMITTED version and never bumps it: `npm run build` on main
+// does that, and the bump is committed with the change. It refuses a side
+// branch, uncommitted changes in what ships, and a version already released
+// from another commit (scripts/version-policy.mjs, design system REL-1).
 //
 //   --no-publish   build and zip only (what `npm run package` used to do)
 //   --staged       after approval, hold the release until you click Publish
 //   --skip-tests   don't run the full test suite first (emergency only)
 //
-// Run it deliberately before a submission — NOT from a git hook. Every build
-// bumps the version, so building here, on demand, means the filename always
-// reflects the manifest that actually went into the archive.
+// Run it deliberately before a submission — NOT from a git hook. It builds
+// here, on demand, so the zip always holds the current source and its
+// filename reflects the manifest that actually went into the archive.
 //
 // Two things this script exists to get right, both of which are easy to botch
 // by hand and invisible until the Web Store rejects the upload:
@@ -29,6 +34,7 @@ import { join, dirname, resolve, relative } from 'path';
 import { fileURLToPath } from 'url';
 import { createZip } from './zip.mjs';
 import { commitAndTag } from './release-tag.mjs';
+import { releaseBlockers } from './version-policy.mjs';
 import {
   PROD_EXTENSION_ID, loadCredentials, publish, printSetupHelp, PublishError,
 } from './publish-extension.mjs';
@@ -93,6 +99,18 @@ function fail(message) {
   process.exit(1);
 }
 
+// Before anything else, when this will publish: the committed version may go
+// out only from main, with what ships committed, and only if it hasn't been
+// released from another commit (scripts/version-policy.mjs). The deploy no
+// longer bumps, so a change committed without its bump stops here instead of
+// reaching the store under an old number. --no-publish (zip only) skips this.
+const SHIPPED = ['packages/extension', 'packages/shared', 'scripts'];
+if (shouldPublish) {
+  const committed = JSON.parse(readFileSync(join(extDir, 'public', 'manifest.json'), 'utf8')).version;
+  const reasons = releaseBlockers(root, committed, { paths: SHIPPED });
+  if (reasons.length) fail(`Not deploying v${committed}:\n    - ${reasons.join('\n    - ')}`);
+}
+
 // 0. The FULL test suite must pass before anything is packaged or uploaded —
 //    this is the one place it runs. Feature work runs only the tests it adds or
 //    touches (to save time and tokens); the nightly deploy runs everything, so
@@ -109,9 +127,15 @@ if (!args.has('--skip-tests') && !args.has('--skip-security-tests')) {
   }
 }
 
-// 1. Build. build.mjs pins its own root, so the cwd here doesn't matter.
+// 1. Build at the committed version. A deploy never bumps (scripts/version-
+//    policy.mjs, design system REL-1): the bump was made by `npm run build` on
+//    main and committed with the change. build.mjs pins its own root, so the
+//    cwd here doesn't matter.
 console.log('  Building extension ...\n');
-execFileSync(process.execPath, [join(extDir, 'build.mjs')], { stdio: 'inherit' });
+execFileSync(process.execPath, [join(extDir, 'build.mjs')], {
+  stdio: 'inherit',
+  env: { ...process.env, SKIP_VERSION_BUMP: '1' },
+});
 
 if (!existsSync(join(distDir, 'manifest.json'))) {
   fail(`Build produced no manifest at ${relative(root, join(distDir, 'manifest.json'))}`);
