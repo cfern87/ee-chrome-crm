@@ -107,6 +107,7 @@ import {
   queuePlan,
 } from './campaigns';
 import { readPace, paceToConfig, effectivePace } from './pace';
+import { readSchedule, scheduleDecision, type SendingSchedule } from './sendSchedule';
 import {
   applyHolds, chatTurnHold, contactFacts, DEFAULT_TOUCH_POLICY, dropHeld, lastAutoSends, nextHoldWake, readTouchPolicy, replyTaskTitle,
   sendAnyway, wantTurnCheck, protectionSummary, type ApplyResult, type PolicyContext,
@@ -2950,6 +2951,22 @@ function resumeDue(all: Campaign[], now = Date.now()): boolean {
 }
 
 /**
+ * The Sending schedule from Settings in the campaign's own workspace, read live
+ * like settingsPaceFor. When it can't be read, no schedule (send as before) —
+ * a broken read must not silently stop the queue for good.
+ */
+async function scheduleFor(c: Campaign): Promise<SendingSchedule> {
+  try {
+    const ws = campaignWorkspace(c);
+    if (isTeamWorkspace(ws) && !(await readTeamCache(ws))) return readSchedule(null);
+    return readSchedule(await loadStoreIn(ws));
+  } catch (e) {
+    console.warn('[CRM] could not read the Sending schedule — sending without one', e);
+    return readSchedule(null);
+  }
+}
+
+/**
  * The failures-in-a-row limit from Settings, read live from the campaign's own
  * workspace (like settingsPaceFor). The default when it can't be read.
  */
@@ -3217,6 +3234,7 @@ async function processTick(): Promise<void> {
       // that was already waiting.
       q.nextSendAt = undefined;
       q.inFlight = undefined;
+      q.scheduleWaitUntil = undefined;
       mirrorQueueClock(all, q);
       await saveCampaigns(all);
       await saveQueue(q);
@@ -3231,6 +3249,24 @@ async function processTick(): Promise<void> {
     const camp = pick.campaign;
     const idx = pick.index;
     const r = camp.recipients[idx];
+
+    // Sending schedule (Settings → Behavior): outside the allowed days and
+    // hours nothing goes out — a send at 3am reads as an automated tool to
+    // Facebook. The queue waits rather than failing anyone, re-checking every
+    // few minutes so an edited schedule lands, and starts a few random minutes
+    // after the window opens.
+    const sched = scheduleDecision(await scheduleFor(camp), now, q.scheduleWaitUntil);
+    if (!sched.send) {
+      q.scheduleWaitUntil = sched.until;
+      q.nextSendAt = undefined;
+      q.inFlight = undefined;
+      mirrorQueueClock(all, q);
+      await saveCampaigns(all);
+      await saveQueue(q);
+      scheduleTick(sched.recheckIn ?? 60_000);
+      return;
+    }
+    q.scheduleWaitUntil = undefined;
 
     // Its team can't take the history any more: pause it and say so, before
     // anything goes out (F10). The rest of the queue carries on.
@@ -4075,6 +4111,7 @@ async function watchdog(): Promise<void> {
   const now = Date.now();
   if (q.pausedForBatchUntil && q.pausedForBatchUntil > now) return; // legitimately pausing
   if (q.nextSendAt && q.nextSendAt > now + 5_000) return;           // legitimately waiting
+  if (q.scheduleWaitUntil && q.scheduleWaitUntil > now + 5_000) return; // outside the Sending schedule
 
   // A send that's genuinely in flight can run for minutes; `processing` guards
   // it within one worker lifetime, and this guards across a restart.

@@ -1275,6 +1275,8 @@ export interface QueueState {
   credits?: Record<string, number>;
   nextSendAt?: number;          // when the next message (any campaign) goes out
   pausedForBatchUntil?: number; // set while in a long inter-batch pause
+  /** Outside the Sending schedule (sendSchedule.ts): nothing sends until this. PACING. */
+  scheduleWaitUntil?: number;
   sentSinceBatchPause: number;  // global count toward the next pause
   currentBatchTarget: number;   // randomized threshold for the next pause
   lastCampaignId?: string;      // round-robin cursor
@@ -1328,7 +1330,7 @@ function queueControl(q: QueueState): string {
 
 function queuePacing(q: QueueState): string {
   return JSON.stringify({
-    nextSendAt: q.nextSendAt, pausedForBatchUntil: q.pausedForBatchUntil,
+    nextSendAt: q.nextSendAt, pausedForBatchUntil: q.pausedForBatchUntil, scheduleWaitUntil: q.scheduleWaitUntil,
     sentSinceBatchPause: q.sentSinceBatchPause, currentBatchTarget: q.currentBatchTarget,
     lastCampaignId: q.lastCampaignId, inFlight: q.inFlight, credits: q.credits ?? null,
   });
@@ -1596,7 +1598,7 @@ export function estimateCompletion(all: Campaign[], q: QueueState, now = Date.no
 
   const mean = (a: number, b: number) => (a + b) / 2;
   let t = now;
-  if (!q.paused && !q.inFlight) t = Math.max(t, q.pausedForBatchUntil || 0, q.nextSendAt || 0);
+  if (!q.paused && !q.inFlight) t = Math.max(t, q.pausedForBatchUntil || 0, q.nextSendAt || 0, q.scheduleWaitUntil || 0);
   let sent = q.sentSinceBatchPause || 0;
   let target = q.currentBatchTarget || paceFor(queue[0]).batchSize || DEFAULTS.batchSize;
   let last = q.lastCampaignId;
@@ -1822,6 +1824,7 @@ export function mergeQueueStates(a: QueueState, b: QueueState, senderDeviceId: s
     controlUpdatedAt: control.controlUpdatedAt,
     nextSendAt: pacing.nextSendAt,
     pausedForBatchUntil: pacing.pausedForBatchUntil,
+    ...(pacing.scheduleWaitUntil ? { scheduleWaitUntil: pacing.scheduleWaitUntil } : {}),
     sentSinceBatchPause: pacing.sentSinceBatchPause,
     currentBatchTarget: pacing.currentBatchTarget,
     lastCampaignId: pacing.lastCampaignId,

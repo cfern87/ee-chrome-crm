@@ -1902,11 +1902,23 @@ export function NotificationsDrawer({
  * callers that have that context should read it themselves rather than this
  * function guessing at it.
  */
+/** Waiting for the Sending schedule's next window (Settings → Behavior). */
+export function outsideHours(queue: QueueState): boolean {
+  return !queue.paused && !queue.inFlight && !!queue.scheduleWaitUntil && queue.scheduleWaitUntil > Date.now();
+}
+
+/** "Outside sending hours · resumes in 3h 2m" — the wording every status line uses. */
+function OutsideHoursText({ queue }: { queue: QueueState }) {
+  return <span title="Settings → Behavior → Sending schedule">Outside sending hours · resumes in <Countdown to={queue.scheduleWaitUntil} /></span>;
+}
+
 export function awaitingSchedule(queue: QueueState, campaigns: Campaign[]): boolean {
   if (queue.paused) return false;
   if (queue.pausedForBatchUntil && queue.pausedForBatchUntil > Date.now()) return false;
   if (queue.inFlight) return false;
   if (queue.nextSendAt) return false;
+  // Outside the Sending schedule: waiting on purpose (sendSchedule.ts).
+  if (queue.scheduleWaitUntil) return false;
   // Nothing can send (all paused, or a stage holding for a paused one): idle
   // on purpose, not stalled.
   if (!pickNext(campaigns, queue)) return false;
@@ -1996,6 +2008,8 @@ export function QueuePreview({ campaigns, queue, onOpen }: { campaigns: Campaign
       ? <>→ {inFlight.participantName}</>
       : pausing
         ? <>Resumes in <Countdown to={queue.pausedForBatchUntil} /></>
+        : outsideHours(queue)
+          ? <>Off hours · <Countdown to={queue.scheduleWaitUntil} /></>
         : queue.nextSendAt
           ? <>Next in <Countdown to={queue.nextSendAt} /></>
           : stalled
@@ -2117,6 +2131,8 @@ export function QueueCard({ campaigns, queue, machines, onChanged, onViewHistory
               ? <>Sending now → <strong>{inFlight.participantName}</strong></>
               : pausing
                 ? <>Batch pause · sending resumes in <Countdown to={queue.pausedForBatchUntil} /></>
+                : outsideHours(queue)
+                  ? <OutsideHoursText queue={queue} />
                 : queue.nextSendAt
                   ? <>Next message in <Countdown to={queue.nextSendAt} /></>
                   : stalled
@@ -2180,6 +2196,7 @@ export function ActiveCampaignCard({ campaign, queue, isNext, onChanged, doneAt,
     if (queue.paused) return 'Sending paused';
     if (pausing) return <>Batch pause · resumes in <Countdown to={queue.pausedForBatchUntil} /></>;
     if (queue.inFlight?.campaignId === campaign.id) return 'Sending now…';
+    if (outsideHours(queue)) return <OutsideHoursText queue={queue} />;
     // `isNext` is worked out from campaign data alone (see runnableCampaigns) —
     // it doesn't know whether the queue has actually scheduled a time yet. Without
     // this branch, a queue with no `nextSendAt` rendered "Next send in" followed
