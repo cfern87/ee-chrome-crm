@@ -124,7 +124,12 @@ export type Mutation =
   // manual sends leave it out.
   // `manual`: the user sent it themselves from Messenger (a real key press or
   // click), which fires "message sent" action triggers (background.ts).
-  | { op: 'markContacted'; conversationId: string; message?: string; dryRun?: boolean; manual?: boolean }
+  /**
+   * `at`: when the message actually went out. A send recorded late (the
+   * content script's outbox replaying it after the worker stalled) stamps
+   * that time, and one already at or past it is a no-op, so a replay is safe.
+   */
+  | { op: 'markContacted'; conversationId: string; message?: string; dryRun?: boolean; manual?: boolean; at?: number }
   // A campaign was queued: log each recipient's exact (already rendered)
   // message in their history, before anything is sent.
   | { op: 'logQueued'; entries: Array<{ conversationId: string; message: string }>; dryRun?: boolean; at: number }
@@ -779,23 +784,30 @@ function applyOne(store: Store, m: Mutation, now: number): MutationOutcome {
     case 'markContacted': {
       const conv = store.conversations[m.conversationId];
       if (!conv) return { store, changed: false };
+      // The send's own time when it was given (never in the future).
+      const at = m.at && m.at > 0 && m.at <= now ? m.at : now;
+      // Already recorded at or after this send: another tab replayed it first,
+      // or a later send landed before this one.
+      if (m.at && !m.message && conv.lastContactedAt && conv.lastContactedAt >= at) {
+        return { store, changed: false, conversationId: m.conversationId };
+      }
       // Coalesce a burst of rapid manual sends into one write. A campaign send
       // carries its text and is never coalesced: its log line is the record of
       // what that person was sent.
-      if (!m.message && conv.lastContactedAt && now - conv.lastContactedAt < 1500) {
+      if (!m.message && conv.lastContactedAt && at - conv.lastContactedAt < 1500) {
         return { store, changed: false, conversationId: m.conversationId };
       }
       const next = copy(store);
       // "Last contacted" means a message actually went out. A dry run sent
       // nothing, so it only leaves its history line (marked as a dry run).
       if (!m.dryRun) {
-        next.conversations[m.conversationId] = { ...conv, lastContactedAt: now, updatedAt: now };
+        next.conversations[m.conversationId] = { ...conv, lastContactedAt: at, updatedAt: now };
       }
       // Logged here rather than by saveStore's diff: lastContactedAt also moves
       // on a contact merge or a CSV import, neither of which sent anything.
       next.history = { ...(store.history || {}) };
       next.history[m.conversationId] = appendHistory(next.history[m.conversationId], [
-        { at: now, op: 'm', ...(m.message ? { arg: messageArg(m.message, m.dryRun) } : {}) },
+        { at, op: 'm', ...(m.message ? { arg: messageArg(m.message, m.dryRun) } : {}) },
       ]);
       return { store: next, changed: true, conversationId: m.conversationId };
     }

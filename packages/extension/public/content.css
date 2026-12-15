@@ -313,6 +313,12 @@
   margin: 0 0 10px;
 }
 .fb-crm-meta strong { color: #1c1e21; font-weight: 600; }
+.fb-crm-link-btn {
+  background: none; border: none; padding: 0 0 0 6px; cursor: pointer;
+  color: #1877f2; font: inherit; font-size: 12px; text-decoration: underline;
+}
+.fb-crm-link-btn:hover { color: #0b5fcc; }
+.fb-crm-contact-pending { color: #8a5a00; }
 
 .fb-crm-pick-btn {
   display: block;

@@ -344,7 +344,7 @@ async function mutateStoreIn(ws: string, input: Mutation[], opts: { triggerDepth
     // Steps that act regardless of a change ("Run another action", a manual
     // send) belong to the workspace written, whichever is open.
     fireRunActionSteps(mutations, next, depth, target);
-    fireManualSendTriggers(mutations, target);
+    fireManualSendTriggers(mutations, target, store);
     if (!changed) return { success: true, changed: false, store, conversationId };
     const result = await saveStoreIn(target, next);
     // A refused save changed nothing: say so, and set nothing off (N1).
@@ -602,10 +602,14 @@ const MANUAL_SEND_DEDUPE_MS = 3000;
 const lastManualSendAt = new Map<string, number>();
 
 /** Messages the user typed and sent themselves in Messenger (markContacted with `manual`). */
-function fireManualSendTriggers(mutations: Mutation[], ws?: string): void {
+function fireManualSendTriggers(mutations: Mutation[], ws?: string, before?: Store): void {
   const now = Date.now();
   for (const m of mutations) {
     if (m.op !== 'markContacted' || !m.manual || m.dryRun) continue;
+    // A replayed send that is already on record (another tab got it in first)
+    // has had its triggers fired once already.
+    const had = before?.conversations[m.conversationId]?.lastContactedAt;
+    if (m.at && had && had >= m.at) continue;
     if (now - (lastManualSendAt.get(m.conversationId) ?? 0) < MANUAL_SEND_DEDUPE_MS) continue;
     lastManualSendAt.set(m.conversationId, now);
     void fireMessageSentTriggers(m.conversationId, undefined, true, ws);

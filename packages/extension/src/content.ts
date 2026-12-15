@@ -81,6 +81,7 @@ import {
 } from './team';
 import { isPlaceholderThreadText, profileOwnerIdFromHtml, staysPlaceholder } from './profileOwner';
 import { checkSender, detectSenderIdentity, type SenderIdentity, type SenderRequirement } from './senderIdentity';
+import { OUTBOX_KEY, readOutbox, enqueueContact, settleContact, deferContact, dueContacts, type OutboxStorage } from './contactOutbox';
 
 const THREAD_RE = /\/t\/([^/?#]+)/;
 const COLORS = ['#FF6B6B', '#4ECDC4', '#45B7D1', '#FFA07A', '#98D8C8', '#F7DC6F', '#BB8FCE', '#85C1E2'];
@@ -402,8 +403,15 @@ window.addEventListener('beforeunload', (e) => {
 /** `target`: save a NEW contact into this workspace instead of the open one. */
 interface MutateOpts { here?: boolean; target?: string }
 
+// How the last mutate() went, for callers that must retry a write that didn't
+// land (the last-contacted outbox) instead of treating the returned store as
+// proof: 'skipped' = no confirmed sign-in (a fresh tab whose worker hasn't
+// answered yet reads as signed out), 'failed' = the worker never answered.
+let lastMutateOutcome: 'ok' | 'skipped' | 'failed' | 'refused' = 'ok';
+
 async function mutate(mutations: Mutation[], opts: MutateOpts = {}): Promise<Store> {
   lastSavedTo = null;
+  lastMutateOutcome = 'ok';
   if (!mutations.length) return getStore();
 
   // Locked without an account. The background refuses these writes anyway; this
@@ -417,6 +425,7 @@ async function mutate(mutations: Mutation[], opts: MutateOpts = {}): Promise<Sto
   // the case where they did act and the session died underneath them.
   if (!(await isSignedIn())) {
     console.info('[CRM] Skipped store write — no account signed in.');
+    lastMutateOutcome = 'skipped';
     return getStore();
   }
 
@@ -441,6 +450,8 @@ async function mutate(mutations: Mutation[], opts: MutateOpts = {}): Promise<Sto
 
   if (res?.result?.signedOut) showSignedOutNotice();
   else if (res?.result?.planLimitReached) showPlanLimitNotice();
+  if (res?.result?.signedOut) lastMutateOutcome = 'skipped';
+  else if (res?.result && res.result.ok === false) lastMutateOutcome = 'refused';
 
   invalidateThreadIndex();
   lastSavedTo = res?.savedTo || null;
@@ -467,6 +478,7 @@ async function mutate(mutations: Mutation[], opts: MutateOpts = {}): Promise<Sto
   // Still nothing. Say so rather than letting the panel re-render as if the
   // edit had landed, and drop the cache so the next read re-fetches.
   console.warn('[CRM] store mutation did not reach the background worker', mutations);
+  lastMutateOutcome = 'failed';
   showSaveFailedNotice();
   storeCache = null;
   lastSelfWriteAt = Date.now();
@@ -3293,7 +3305,7 @@ async function renderPanelContent() {
           <button type="button" class="fb-crm-name-suggest-use" id="fb-crm-name-suggest-use">Use it</button>
           <button type="button" class="fb-crm-name-suggest-keep" id="fb-crm-name-suggest-keep" title="Keep the current name">Keep</button>
         </div>` : ''}
-      <div class="fb-crm-meta">📨 Last contacted: <strong>${formatRelative(conv.lastContactedAt)}</strong></div>
+      ${lastContactedHtml(conv, threadId)}
 
       ${presetActionsHtml(presets, store, presetArmed)}
 
@@ -3357,6 +3369,7 @@ async function renderPanelContent() {
       await renderPanel();
     }));
   }
+  wireLastContacted(conv, threadId);
   wirePanelFields(conv.id, conv, panelFields);
   wirePanelTasks(conv);
   if (beta) wirePanelTracker(conv, store);
@@ -4494,24 +4507,143 @@ function resolveSendThreadId(composer: Element): string | null {
 
 // Stamp lastContactedAt — but only for an already-saved contact. A campaign
 // send passes the text it sent, which goes into the contact's history.
-async function markContacted(threadId: string, sent?: { message: string; dryRun: boolean }, manual = false, logTo?: string): Promise<void> {
+type ContactOutcome = 'recorded' | 'not-saved' | 'retry';
+
+async function markContacted(threadId: string, sent?: { message: string; dryRun: boolean }, manual = false, logTo?: string, at?: number): Promise<ContactOutcome> {
   // A campaign send: its history belongs to the CAMPAIGN's workspace, which
   // need not be the one open here. The background files it there.
   if (sent && logTo) {
     await sendBg({ type: 'LOG_CAMPAIGN_SEND', payload: { workspace: logTo, threadId, message: sent.message, dryRun: sent.dryRun } }, BG_TIMEOUT_MS * 2);
     if (panelEl && panelEl.style.display !== 'none') renderPanel();
-    return;
+    return 'recorded';
   }
   const store = await getStore();
   // Saved contacts only — never auto-create one just because a message went
   // out. Resolve through aliases so a profile-added contact still counts.
   const conv = findConversationForThread(store, threadId);
-  if (!conv) return;
+  if (!conv) return 'not-saved';
   // The coalescing window for rapid repeat sends lives in the mutation, so it
   // applies whichever tab the send came from.
-  await mutate([{ op: 'markContacted', conversationId: conv.id, ...(sent ? { message: sent.message, dryRun: sent.dryRun } : {}), ...(manual ? { manual: true } : {}) }]);
+  await mutate([{ op: 'markContacted', conversationId: conv.id, ...(sent ? { message: sent.message, dryRun: sent.dryRun } : {}), ...(manual ? { manual: true } : {}), ...(at ? { at } : {}) }]);
+  if (lastMutateOutcome === 'skipped' || lastMutateOutcome === 'failed') {
+    console.warn('[CRM] lastContacted not recorded yet (' + lastMutateOutcome + ') for', conv.participantName || threadId);
+    return 'retry';
+  }
   console.log('[CRM] Recorded lastContacted for', conv.participantName || threadId);
   if (panelEl && panelEl.style.display !== 'none') renderPanel();
+  return 'recorded';
+}
+
+// ---- Last-contacted outbox ----
+//
+// A manual send is written to the outbox (page localStorage, see
+// contactOutbox.ts) BEFORE we ask the worker to record it, and leaves only once
+// the worker has. With 10–15 Messenger tabs loading at once the worker can stop
+// answering for a minute or more; the send used to be lost then, leaving the
+// contact in "not contacted" searches. Now it is retried with backoff, from this
+// tab or any other tab on the same site (including one loaded after an
+// extension update orphaned this one), until it lands.
+
+function outboxStorage(): OutboxStorage | null {
+  try { return window.localStorage; } catch { return null; }
+}
+
+let outboxDraining: Promise<number> | null = null;
+let outboxTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Sends still waiting to be recorded (all threads, or one). */
+function pendingContactCount(threadId?: string): number {
+  const st = outboxStorage();
+  if (!st) return 0;
+  const list = readOutbox(st);
+  if (!threadId) return list.length;
+  const t = threadId.toLowerCase();
+  return list.filter((e) => e.threadId.toLowerCase() === t).length;
+}
+
+function scheduleOutboxDrain(): void {
+  const st = outboxStorage();
+  if (!st || outboxTimer) return;
+  const list = readOutbox(st);
+  if (!list.length) return;
+  const soonest = Math.min(...list.map((e) => e.nextAt));
+  // A little jitter so a dozen tabs that loaded together don't all retry in
+  // the same instant and stall the worker again.
+  const wait = Math.max(1_000, soonest - Date.now()) + Math.floor(Math.random() * 3_000);
+  outboxTimer = setTimeout(() => { outboxTimer = null; void drainContactOutbox(); }, wait);
+}
+
+/**
+ * Try every due entry once. `force` (the panel's Retry button) ignores the
+ * backoff. Returns how many entries are still waiting afterwards.
+ */
+function drainContactOutbox(force = false): Promise<number> {
+  if (outboxDraining) return outboxDraining;
+  const before = pendingContactCount();
+  outboxDraining = (async () => {
+    const st = outboxStorage();
+    if (!st) return 0;
+    // An orphaned script (extension reloaded) can't reach anything. Leave the
+    // entries for a live tab; this one only keeps catching new sends.
+    if (!isExtensionAlive()) return readOutbox(st).length;
+    for (const entry of dueContacts(st, Date.now(), force)) {
+      let outcome: ContactOutcome;
+      try { outcome = await markContacted(entry.threadId, undefined, entry.manual, undefined, entry.at); }
+      catch { outcome = 'retry'; }
+      if (outcome === 'recorded') settleContact(st, entry);
+      else deferContact(st, entry, Date.now(), outcome === 'not-saved');
+      // The worker is down: the rest would only time out one by one.
+      if (outcome === 'retry' && !force) break;
+    }
+    return readOutbox(st).length;
+  })().finally(() => {
+    outboxDraining = null;
+    scheduleOutboxDrain();
+    // Only when the waiting count moved; a recorded send already repainted.
+    if (pendingContactCount() !== before && panelEl && panelEl.style.display !== 'none') void renderPanel();
+  });
+  return outboxDraining;
+}
+
+/** The panel's "Last contacted" line, with a manual stamp and any sends still waiting. */
+function lastContactedHtml(conv: Conversation, threadId: string): string {
+  const waitingHere = pendingContactCount(threadId);
+  const waitingAll = pendingContactCount();
+  const waiting = waitingAll
+    ? `<div class="fb-crm-meta fb-crm-contact-pending" role="status">⏳ ${waitingHere ? 'Your message to this contact isn\'t' : `${waitingAll} sent message${waitingAll === 1 ? ' isn\'t' : 's aren\'t'}`} recorded yet — the extension was busy. It keeps retrying.
+        <button type="button" class="fb-crm-link-btn" id="fb-crm-contact-retry">Retry now</button></div>`
+    : '';
+  return `<div class="fb-crm-meta">📨 Last contacted: <strong>${formatRelative(conv.lastContactedAt)}</strong>
+      <button type="button" class="fb-crm-link-btn" id="fb-crm-mark-contacted"
+        title="Record that you contacted them just now — for a message the CRM missed">Mark contacted</button></div>${waiting}`;
+}
+
+function wireLastContacted(conv: Conversation, threadId: string): void {
+  panelEl?.querySelector('#fb-crm-mark-contacted')?.addEventListener('click', () => void panelAction(async () => {
+    await mutate([{ op: 'markContacted', conversationId: conv.id }]);
+    if (lastMutateOutcome === 'ok') {
+      // Whatever was waiting for this thread is covered by this stamp.
+      const st = outboxStorage();
+      if (st) for (const e of readOutbox(st)) if (e.threadId.toLowerCase() === threadId.toLowerCase()) settleContact(st, e);
+    }
+    await renderPanel();
+  }));
+  panelEl?.querySelector('#fb-crm-contact-retry')?.addEventListener('click', () => void panelAction(async () => {
+    await drainContactOutbox(true);
+    await renderPanel();
+  }));
+}
+
+function watchContactOutbox(): void {
+  // Entries left by an earlier page (a tab that froze, was closed, or was
+  // orphaned by an extension update). Wait out the load storm first.
+  setTimeout(() => void drainContactOutbox(), 8_000 + Math.floor(Math.random() * 7_000));
+  // Coming back to a tab is a good moment to retry: the burst is usually over.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') void drainContactOutbox();
+  });
+  // Another tab added or settled entries: make sure someone is retrying.
+  window.addEventListener('storage', (e) => { if (e.key === OUTBOX_KEY) scheduleOutboxDrain(); });
 }
 
 // Given a send originating from `composer`, record contact if everything checks
@@ -4528,7 +4660,15 @@ function handleSendFrom(composer: Element | null, trusted = false): void {
   if (text.length === 0) return; // empty composer doesn't send a message
   const threadId = resolveSendThreadId(composer);
   if (!threadId) return;
-  markContacted(threadId, undefined, trusted).catch(() => { /* storage hiccup — ignore */ });
+  // Outbox first (a synchronous local write that needs nothing from the
+  // worker), then try to record it now; a try that doesn't land is retried.
+  const st = outboxStorage();
+  if (st) {
+    enqueueContact(st, threadId, Date.now(), trusted);
+    void drainContactOutbox(true);
+  } else {
+    markContacted(threadId, undefined, trusted).catch(() => { /* storage hiccup — ignore */ });
+  }
   // A conversation-flow message put in this box from the panel is now sent.
   if (trusted) notePendingTrackerSend(threadId);
   // A message we just sent has not been read. Said here rather than left to the
@@ -4853,6 +4993,7 @@ function init() {
   startSidebarObserver();
   watchNavigation();
   watchOutgoingMessages();
+  watchContactOutbox();
 
   // Opportunistically resolve imported contacts' thread ids while the user
   // browses profiles. Self-gates to profile pages and self-throttles, so it's
