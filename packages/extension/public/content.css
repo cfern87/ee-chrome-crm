@@ -319,6 +319,18 @@
 }
 .fb-crm-link-btn:hover { color: #0b5fcc; }
 .fb-crm-contact-pending { color: #8a5a00; }
+.fb-crm-activity-what { color: #65676b; }
+.fb-crm-activity-log {
+  margin: -4px 0 10px; padding: 6px 8px; max-height: 260px; overflow-y: auto;
+  background: #f7f8fa; border: 1px solid #e4e6eb; border-radius: 6px; font-size: 12px;
+}
+.fb-crm-activity-log ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.fb-crm-activity-row { display: flex; gap: 8px; align-items: baseline; color: #1c1e21; }
+.fb-crm-activity-time { flex-shrink: 0; width: 108px; color: #65676b; font-variant-numeric: tabular-nums; }
+.fb-crm-activity-text { min-width: 0; overflow-wrap: anywhere; }
+.fb-crm-activity-child { padding-left: 14px; }
+.fb-crm-activity-child .fb-crm-activity-time { width: 94px; }
+.fb-crm-activity-log .fb-crm-link-btn { padding: 6px 0 0; }
 
 .fb-crm-pick-btn {
   display: block;

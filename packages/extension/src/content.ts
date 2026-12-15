@@ -72,7 +72,8 @@ import {
 import type { ReadState } from './messageStatus';
 import type { ReadStateObservation } from './mutations';
 import { noteState, buildReport, emptyReport, type ScanReport } from './readScan';
-import { readActionButtons, type UnreadScanReport, type UnreadThread } from './automations';
+import { readActionButtons, readActions, type UnreadScanReport, type UnreadThread } from './automations';
+import { lastCrmChange, panelHistoryItems, summarizeEvent, describeHistoryText, byText, formatStamp } from './historyText';
 import type { SendFailureKind } from './campaigns';
 import { actionSource } from './campaignSource';
 import { isE2eeThreadUrl, threadChatUrl } from './threadUrl';
@@ -3250,6 +3251,7 @@ async function renderPanelContent() {
           <button type="button" class="fb-crm-name-suggest-keep" id="fb-crm-name-suggest-keep" title="Keep the current name">Keep</button>
         </div>` : ''}
       ${lastContactedHtml(conv, threadId)}
+      ${activityLogHtml(conv, store)}
 
       ${presetActionsHtml(presets, store, presetArmed)}
 
@@ -3314,6 +3316,7 @@ async function renderPanelContent() {
     }));
   }
   wireLastContacted(conv, threadId);
+  wireActivityLog(conv);
   wirePanelFields(conv.id, conv, panelFields);
   wirePanelTasks(conv);
   if (beta) wirePanelTracker(conv, store);
@@ -4590,6 +4593,63 @@ function lastContactedHtml(conv: Conversation, threadId: string): string {
   return `<div class="fb-crm-meta">📨 Last contacted: <strong>${formatRelative(conv.lastContactedAt)}</strong>
       <button type="button" class="fb-crm-link-btn" id="fb-crm-mark-contacted"
         title="Record that you contacted them just now — for a message the CRM missed">Mark contacted</button></div>${waiting}`;
+}
+
+// ---- Activity log (the contact's history, in the panel) ----
+//
+// "Last contacted" only says when a message went out; it says nothing about
+// when the record itself was last changed. Coming back to a panel left open,
+// that is the question: did I already tag / update this one? So the panel
+// shows the last CRM change with an absolute stamp (a "5m ago" drawn once is
+// wrong an hour later), and an Activity log button that opens the contact's
+// history right here — the same events the dashboard details pane lists.
+
+const ACTIVITY_PREVIEW = 15;
+/** Contact whose log is open (cleared by moving to another contact), and whether it shows everything. */
+let activityLogOpenFor: string | null = null;
+let activityLogShowAll = false;
+
+function activityLogHtml(conv: Conversation, store: Store): string {
+  const encoded = store.history?.[conv.id];
+  const last = lastCrmChange(conv, encoded);
+  const open = activityLogOpenFor === conv.id;
+  const head = `<div class="fb-crm-meta">🕘 Last CRM change: ${last
+    ? `<strong title="${escapeHtml(new Date(last.at).toLocaleString())}">${escapeHtml(formatStamp(last.at))}</strong>
+       <span class="fb-crm-activity-what">— ${escapeHtml(describeHistoryText(last, store) + byText(last, store))}</span>`
+    : '<strong>none recorded</strong>'}
+      <button type="button" class="fb-crm-link-btn" id="fb-crm-activity-toggle" aria-expanded="${open}"
+        title="Everything recorded for this contact: tags, fields, follow-ups, messages, automations">${open ? 'Hide activity log' : 'Activity log'}</button></div>`;
+  if (!open) return head;
+  const items = panelHistoryItems(conv, encoded);
+  if (!items.length) return `${head}<div class="fb-crm-activity-log fb-crm-meta">Nothing recorded yet.</div>`;
+  const names = new Map(readActions(store).map((a) => [a.id, a.name]));
+  const shown = activityLogShowAll ? items : items.slice(0, ACTIVITY_PREVIEW);
+  const row = (at: number, text: string, extra = '') => `<li class="fb-crm-activity-row${extra}">
+      <span class="fb-crm-activity-time" title="${escapeHtml(new Date(at).toLocaleString())}">${escapeHtml(formatStamp(at))}</span>
+      <span class="fb-crm-activity-text">${escapeHtml(text)}</span></li>`;
+  const lis = shown.map((item) => {
+    if (item.kind === 'event') return row(item.event.at, summarizeEvent(item.event, store, names));
+    const children = item.children.map((c) => row(c.at, describeHistoryText(c, store) + byText(c, store), ' fb-crm-activity-child')).join('');
+    return row(item.event.at, summarizeEvent(item.event, store, names, item.run)) + children;
+  }).join('');
+  const more = items.length > ACTIVITY_PREVIEW
+    ? `<button type="button" class="fb-crm-link-btn" id="fb-crm-activity-more">${activityLogShowAll ? 'Show less' : `Show all ${items.length}`}</button>`
+    : '';
+  return `${head}<div class="fb-crm-activity-log"><ol>${lis}</ol>${more}</div>`;
+}
+
+function wireActivityLog(conv: Conversation): void {
+  // A redraw for a different contact closes a log left open on the last one.
+  if (activityLogOpenFor && activityLogOpenFor !== conv.id) { activityLogOpenFor = null; activityLogShowAll = false; }
+  panelEl?.querySelector('#fb-crm-activity-toggle')?.addEventListener('click', () => {
+    activityLogOpenFor = activityLogOpenFor === conv.id ? null : conv.id;
+    activityLogShowAll = false;
+    void renderPanel();
+  });
+  panelEl?.querySelector('#fb-crm-activity-more')?.addEventListener('click', () => {
+    activityLogShowAll = !activityLogShowAll;
+    void renderPanel();
+  });
 }
 
 function wireLastContacted(conv: Conversation, threadId: string): void {
