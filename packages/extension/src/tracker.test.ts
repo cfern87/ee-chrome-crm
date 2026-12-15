@@ -5,8 +5,8 @@ import { describe, it, expect } from 'vitest';
 import {
   normalizeTracker, placeIn, recordSent, recordResponse, moveTo, removeFrom, trackStatus, lastSentHere,
   flowStats, layoutColumns, salesStarter, readTrackers, writeTrackers, describeNewResponse, deleteNode,
-  downstreamMessages, renderForContact, MAX_TRACK_LOG,
-  type Tracker,
+  downstreamMessages, renderForContact, MAX_TRACK_LOG, offersNextMessage,
+  type Tracker, type ContactTrack,
 } from './tracker';
 import {
   createRevision, useVersion, editCurrentVersion, templateVersions, currentVersionId, versionLabel,
@@ -76,6 +76,17 @@ describe('flow model', () => {
   it('lists the messages one answer away, with the answers that lead there', () => {
     const d = downstreamMessages(flow(), 'pitch');
     expect(d.map((x) => [x.node.id, x.via.map((v) => v.id)])).toEqual([['reframe', ['r-price']]]);
+  });
+
+  it('offers no message to send while they are waiting on a last step', () => {
+    const t = flow();
+    const at = (node: string, log: ContactTrack['log']): ContactTrack => ({ node, since: 1, log });
+    // Last step (reframe has no message after it): sent → just ask how they answered.
+    expect(offersNextMessage(t, at('reframe', [{ k: 'tx', n: 'reframe', at: 2 }]))).toBe(false);
+    // Not sent yet → the step's own message is offered.
+    expect(offersNextMessage(t, at('reframe', []))).toBe(true);
+    // Sent, with a message one answer away → that one is offered.
+    expect(offersNextMessage(t, at('pitch', [{ k: 'tx', n: 'pitch', at: 2 }]))).toBe(true);
   });
 
   it('deleting a step drops its responses and unhooks arrows into it', () => {

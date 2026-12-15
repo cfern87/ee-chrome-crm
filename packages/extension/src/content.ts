@@ -36,7 +36,7 @@ import { readableFill, chipOutline, ON_DARK } from './ui/contrast';
 import { escapeHtml, safeColor, cssAttrValue } from './escape';
 import {
   stepVariants, isSplit, chooseVariant, FIRST_VARIANT,
-  readTrackers, nodeById, responsesFrom, downstreamMessages, layoutOrder, stepTemplate, trackStatus, lastSentHere,
+  readTrackers, nodeById, responsesFrom, downstreamMessages, layoutOrder, stepTemplate, trackStatus, lastSentHere, offersNextMessage,
   newResponseId, newNodeId, describeNewResponse, renderForContact, conversionsToConfirm, BETA_PREF,
   OUTCOMES, OUTCOME_LABEL, OUTCOME_SYMBOL, STATUS_LABEL,
   convertedAt,
@@ -1697,7 +1697,7 @@ function trackerSectionHtml(conv: Conversation, store: Store): string {
       ? `<select class="fb-crm-tracker__select fb-crm-tracker__select--variant" data-tracker-variant="${tid}" aria-label="Split test message" title="This step is a split test. Theirs is picked for you; change it only if you need to.">${stepVariants(shown.node).map((v) => `<option value="${escapeHtml(v.id)}"${v.id === shown.variantId ? ' selected' : ''}>${escapeHtml(v.name)}${v.off ? ' (off)' : ''}</option>`).join('')}</select>`
       : '';
     const pending = pendingTrackerSend && pendingTrackerSend.trackerId === tracker.id && pendingTrackerSend.threadId === threadKeyOf(conv);
-    const next = `
+    const next = !offersNextMessage(tracker, track) ? '' : `
       <div class="fb-crm-tracker__next">
         <div class="fb-crm-tracker__row">
           <span class="fb-crm-tracker__label">${status === 'yourTurn' ? 'Send next' : 'Send'}</span>

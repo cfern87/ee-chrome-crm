@@ -7,7 +7,7 @@ import React, { useState } from 'react';
 import type { Store, Conversation } from '../storage';
 import type { Mutation } from '../mutations';
 import {
-  readTrackers, layoutOrder, responsesFrom, downstreamMessages, nodeById, stepTemplate, trackStatus, lastSentHere,
+  readTrackers, layoutOrder, responsesFrom, downstreamMessages, nodeById, stepTemplate, trackStatus, lastSentHere, offersNextMessage,
   newResponseId, newNodeId, describeNewResponse, convertedAt, chooseVariant, stepVariants, isSplit, variantName, renderForContact, FIRST_VARIANT,
   OUTCOMES, OUTCOME_LABEL, OUTCOME_SYMBOL,
   type Tracker, type ContactTrack, type Outcome, type TrackerNode, type TrackerResponse, type TrackEvent,
@@ -106,7 +106,7 @@ function TrackCard({ conv, store, tracker, track, mutate }: {
         </Text>
       </Stack>
 
-      {node?.kind === 'message' && (
+      {node?.kind === 'message' && offersNextMessage(tracker, track) && (
         <NextMessage key={`${track.node}-${track.since}`} conv={conv} store={store} tracker={tracker} track={track} mutate={mutate} onNotice={setNotice} />
       )}
 

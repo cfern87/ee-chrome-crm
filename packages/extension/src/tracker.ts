@@ -815,6 +815,18 @@ export function trackStatus(tracker: Tracker, track: ContactTrack): TrackStatus 
   return lastSentHere(track) ? 'waiting' : 'yourTurn';
 }
 
+/**
+ * Whether a flow card should offer a message to send. Not while they're
+ * waiting on a step with no message one answer away: the only thing left to
+ * offer would be the message they just got, so the card asks only how they
+ * answered (moving them is still in the card's footer).
+ */
+export function offersNextMessage(tracker: Tracker, track: ContactTrack): boolean {
+  const status = trackStatus(tracker, track);
+  if (status === 'waiting') return downstreamMessages(tracker, track.node).length > 0;
+  return true;
+}
+
 export const STATUS_LABEL: Record<TrackStatus, string> = {
   converted: 'Converted',
   lost: 'Closed',
