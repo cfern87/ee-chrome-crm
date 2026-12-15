@@ -426,14 +426,14 @@ async function queueWrite(payload: { mutations: Mutation[]; workspace?: string; 
   if (!isExtensionAlive()) return null;
   const at = Date.now();
   const id = newWriteId(at);
-  const saved = new Promise<boolean>((resolve) => {
-    try { chrome.storage.local.set({ [id]: { id, at, ...payload } }).then(() => resolve(true), () => resolve(false)); }
-    catch { resolve(false); }
+  const saved = new Promise<'saved' | 'refused'>((resolve) => {
+    try { chrome.storage.local.set({ [id]: { id, at, ...payload } }).then(() => resolve('saved'), () => resolve('refused')); }
+    catch { resolve('refused'); }
   });
-  const ok = await Promise.race([saved, new Promise<boolean>((r) => setTimeout(() => r(false), 4_000))]);
-  // A write still in flight may yet land: send the id anyway — the worker
-  // applies each id once, whichever delivery reaches it first.
-  return ok ? id : (await Promise.race([saved, Promise.resolve(false)])) ? id : id;
+  const state = await Promise.race([saved, new Promise<'slow'>((r) => setTimeout(() => r('slow'), 4_000))]);
+  // A write still in flight ('slow') will most likely land: send the id anyway
+  // — the worker applies each id once, whichever delivery reaches it first.
+  return state === 'refused' ? null : id;
 }
 
 async function mutate(mutations: Mutation[], opts: MutateOpts = {}): Promise<Store> {
