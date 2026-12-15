@@ -53,10 +53,11 @@ type StreakFields = Pick<Campaign, 'recipients' | 'failureStreakFrom'>;
 /**
  * Outcomes that say nothing about whether sending works: 'unread' is a skip
  * the user asked for, and 'wrong-sender' already pauses every campaign on its
- * own (and nothing was typed).
+ * own (and nothing was typed). 'held' is contact protection giving up on a
+ * held recipient (contactPolicy.ts) — nothing was ever attempted.
  */
 function counts(r: CampaignRecipient): boolean {
-  return r.errorKind !== 'unread' && r.errorKind !== 'wrong-sender';
+  return r.errorKind !== 'unread' && r.errorKind !== 'wrong-sender' && r.errorKind !== 'held';
 }
 
 /**

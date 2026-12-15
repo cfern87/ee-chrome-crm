@@ -20,6 +20,7 @@
 
 import { contactsInScope } from './archiveScope';
 import type { Store } from './storage';
+import type { ProtectionSummary } from './contactPolicy';
 import type { SettingsBag } from './settingsMerge';
 import type { QueryContext } from './search';
 import { describeQuery, normalizeQuery, sortSavedSearches } from './search';
@@ -224,6 +225,12 @@ export interface ReportMetrics {
   totals: { contacts: number; active: number; archived: number };
   /** The Dashboard's tiles, in the Dashboard's order. */
   tiles: ReportTile[];
+  /**
+   * Contact protection over the last 24 hours (contactPolicy.ts): messages
+   * campaigns held back so they wouldn't talk over a conversation. Added by
+   * the sender, which has the campaigns; absent from a store-only report.
+   */
+  protection?: ProtectionSummary;
 }
 
 /**

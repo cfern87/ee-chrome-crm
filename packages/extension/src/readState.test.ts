@@ -153,6 +153,18 @@ describe('observeReadStates — responded', () => {
     expect(out.store).toBe(s);
   });
 
+  // Contact protection (contactPolicy.ts) times the quiet spell after a reply
+  // from this, so it has to outlive readState moving on.
+  it('stamps lastReplyAt, which survives the conversation moving on', () => {
+    const first = observe(store(conv('t1', { readState: 'unread', readStateAt: 1_000 })), [{ threadId: 't1', state: 'responded', at: 4_000 }]);
+    expect(first.store.conversations.t1.lastReplyAt).toBe(4_000);
+    const later = observe(first.store, [{ threadId: 't1', state: 'unread', at: 9_000 }]);
+    expect(later.store.conversations.t1.readState).toBe('unread');
+    expect(later.store.conversations.t1.lastReplyAt).toBe(4_000);
+    const again = observe(later.store, [{ threadId: 't1', state: 'responded', at: 12_000 }]);
+    expect(again.store.conversations.t1.lastReplyAt).toBe(12_000);
+  });
+
   it('is not created by an unknown, like every other state', () => {
     const s = store(conv('t1', { readState: 'responded', readStateAt: 4_000 }));
     const out = observe(s, [{ threadId: 't1', state: 'unknown', at: 9_000 }]);

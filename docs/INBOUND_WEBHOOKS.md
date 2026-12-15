@@ -120,6 +120,7 @@ one-off messages such as "your order shipped" or a reply your system wrote.
 | `contact` | Required. One contact: `id`, `profileUrl` or `chatUrl`, matched the same way as `automation.run`'s `contacts`. Must already be in the CRM. A `contacts` list is refused; send one request per person. |
 | `message` | Required, up to 5000 characters. `{{firstName}}` and `{{name}}` are filled in, and message variations work the same as in campaigns. |
 | `dryRun` | Optional. `true` types the message but doesn't send it. |
+| `respectContactPolicy` | Optional. `true` lets contact protection hold this message like a campaign's (see [CONTACT_PROTECTION.md](CONTACT_PROTECTION.md)): not while they're waiting on your reply, not mid-conversation, not within the touch window. Off by default, because a webhook message is usually a deliberate, one-to-one message. Either way it counts as a touch, so campaigns respect it. |
 
 Result (when `status` is `done`):
 

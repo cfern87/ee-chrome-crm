@@ -412,6 +412,12 @@ describe('pollInbound', () => {
 // ---------------------------------------------------------------------------
 
 describe('message.send parsing', () => {
+  it('passes respectContactPolicy through only when it is exactly true', () => {
+    const base = { contact: { id: 'c1' }, message: 'Hi' };
+    expect(parseInboundCommand(row('message.send', { ...base, respectContactPolicy: true }))).toMatchObject({ ok: true, respectContactPolicy: true });
+    expect(parseInboundCommand(row('message.send', { ...base, respectContactPolicy: 'yes' }))).not.toHaveProperty('respectContactPolicy');
+    expect(parseInboundCommand(row('message.send', base))).not.toHaveProperty('respectContactPolicy');
+  });
   it('accepts one contact and a message, trimmed', () => {
     expect(parseInboundCommand(row('message.send', { contact: { profileUrl: 'https://www.facebook.com/jane' }, message: '  Hi {{firstName}}  ' })))
       .toEqual({ ok: true, command: 'message.send', contact: { profileUrl: 'https://www.facebook.com/jane' }, message: 'Hi {{firstName}}', dryRun: false });

@@ -6251,6 +6251,12 @@ interface SendOptions {
   // Refuse the send unless the thread's last outgoing message reads as read.
   // See readStateOfLastOutgoing, and Campaign.skipIfUnread for the why.
   skipIfUnread?: boolean;
+  // Contact protection (contactPolicy.ts): refuse, before typing, when their
+  // message is the last one in the thread — they're waiting on a reply, and a
+  // campaign message now would read as ignoring them. Unlike skipIfUnread, a
+  // thread that never shows whose message is last SENDS: this is on for
+  // everyone, and failing closed would turn a slow page into a held contact.
+  holdIfTheirTurn?: boolean;
   // Which contact to file the gate's reading against. The gate reads a thread
   // that a campaign has just navigated to, which is the most authoritative
   // look anything gets — worth keeping rather than throwing away once it has
@@ -6297,6 +6303,25 @@ async function typeSendAndConfirm(
   if (opts.skipIfDelivered && hasDeliveredCopy(scope, target, opts.skipIfDelivered)) {
     stamp(`message already present in this thread (guard=${opts.skipIfDelivered}) — treating as delivered, not re-sending`);
     return { ok: true, deliveryStatus: 'sent', sentAs };
+  }
+
+  // "Not while they're waiting on you." Before the unread gate: a reply makes
+  // the receipt on our own message moot (see threadTurnState).
+  if (opts.holdIfTheirTurn) {
+    const turn = await pollFor(() => {
+      const t = threadTurnState(scope);
+      return t === 'unknown' ? null : t;
+    }, READ_STATE_TIMEOUT_MS, 300);
+    stamp(`holdIfTheirTurn: turn=${turn || 'unknown'}`);
+    if (turn === 'responded') {
+      noteReadState(opts.observeAs, 'responded');
+      return {
+        ok: false,
+        error: 'Held — their message is the last one in the chat (waiting on your reply)',
+        failureKind: 'their-turn',
+        sentAs,
+      };
+    }
   }
 
   // "Only if they've read the last one." Checked BEFORE anything is typed, so a
@@ -6976,6 +7001,7 @@ function handleCrmRequest(request: any): Promise<unknown> | null {
   const guard: DupGuard | undefined =
     payload.skipIfDelivered === 'sent-only' || payload.skipIfDelivered === 'not-failed' ? payload.skipIfDelivered : undefined;
   const skipIfUnread = !!payload.skipIfUnread;
+  const holdIfTheirTurn = !!payload.holdIfTheirTurn;
   const requireSender: SenderRequirement | undefined = typeof payload.requireSender?.requirePage === 'boolean'
     ? {
         requirePage: payload.requireSender.requirePage,
@@ -6985,9 +7011,9 @@ function handleCrmRequest(request: any): Promise<unknown> | null {
   const logTo = typeof payload.logTo === 'string' && payload.logTo ? payload.logTo : undefined;
   switch (request?.type) {
     case 'CRM_SEND_MESSAGE':
-      return performAutomatedSend(String(payload.threadId), String(payload.message), !!payload.dryRun, { skipIfDelivered: guard, skipIfUnread, requireSender, observeAs: String(payload.threadId), logTo });
+      return performAutomatedSend(String(payload.threadId), String(payload.message), !!payload.dryRun, { skipIfDelivered: guard, skipIfUnread, holdIfTheirTurn, requireSender, observeAs: String(payload.threadId), logTo });
     case 'CRM_SEND_VIA_DRAWER':
-      return performDrawerSend(String(payload.threadId), String(payload.message), !!payload.dryRun, { skipIfDelivered: guard, skipIfUnread, requireSender, observeAs: String(payload.threadId), logTo });
+      return performDrawerSend(String(payload.threadId), String(payload.message), !!payload.dryRun, { skipIfDelivered: guard, skipIfUnread, holdIfTheirTurn, requireSender, observeAs: String(payload.threadId), logTo });
     case 'CRM_GET_SENDER_IDENTITY':
       return Promise.resolve(currentSenderIdentity());
     case 'CRM_RESOLVE_PROFILE':

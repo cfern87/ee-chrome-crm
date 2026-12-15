@@ -380,6 +380,11 @@ export interface Conversation {
   // record last change?" — and the dashboard shows it, so a week-old reading
   // can be read as the guess it is.
   readStateAt?: number;
+  // The last time they were seen to have written back ('responded' observed).
+  // Unlike readState this is sticky: answering them replaces readState, but
+  // contact protection (contactPolicy.ts) still needs to know they replied
+  // recently, to let the conversation go quiet before a campaign joins in.
+  lastReplyAt?: number;
   // Follow-up tasks for this contact — see tasks.ts for why they live on the
   // record rather than in a collection of their own. Absent = none. Always
   // edited through the task mutations, which stamp `updatedAt` so the edit

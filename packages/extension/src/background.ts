@@ -103,10 +103,18 @@ import {
   type CampaignConfig,
   type CampaignSourcePart,
   lastHistoryWriteError,
+  cursorAfter,
+  queuePlan,
 } from './campaigns';
 import { readPace, paceToConfig, effectivePace } from './pace';
+import {
+  applyHolds, chatTurnHold, contactFacts, DEFAULT_TOUCH_POLICY, dropHeld, lastAutoSends, nextHoldWake, readTouchPolicy, replyTaskTitle,
+  sendAnyway, wantTurnCheck, protectionSummary, type ApplyResult, type PolicyContext,
+} from './contactPolicy';
+import { newTask, openTasksOf } from './tasks';
+import { readTrackers } from './tracker';
 import { applyAutoPause, clearAutoPause, dueToResume, resumeIsRisky, RESUME_RISK_WARNING, DEFAULT_FAILURE_STREAK_LIMIT, readFailureStreakLimit } from './failureStreak';
-import { sanitizePlan, derivedMode, updateStage, materialize, placeNew, clampShare, type PlacementRequest } from './sendPlan';
+import { sanitizePlan, derivedMode, updateStage, materialize, placeNew, clampShare, slotOf, type PlacementRequest } from './sendPlan';
 import { audiencePart, narrowView, queryLines, readCampaignSource, savedSearchPart } from './campaignSource';
 import { resolveAudience } from './campaignAudience';
 import { resolveMessage } from './templates';
@@ -1237,7 +1245,7 @@ type DupGuard = 'sent-only' | 'not-failed';
 // the only place that can see the conversation and answer them.
 // logTo: the campaign's workspace — the content script hands the "sent" log
 // back to logCampaignSend for it instead of writing into the open workspace.
-interface SendGate { skipIfUnread?: boolean; requireSender?: SenderRequirement; logTo?: string }
+interface SendGate { skipIfUnread?: boolean; holdIfTheirTurn?: boolean; requireSender?: SenderRequirement; logTo?: string }
 
 // The campaign's own "Send as" choice (Campaign.sendAs), as the content
 // script's sender check wants it.
@@ -1264,7 +1272,7 @@ const SEND_PORT_TIMEOUT_MS = 180_000;
 async function attemptSend(tabId: number, r: Campaign['recipients'][number], dryRun: boolean, skipIfDelivered: DupGuard | undefined, log: string[], opts: SendGate = {}, reloaded = false): Promise<Attempt> {
   const res = await sendViaPort<SendResult>(tabId, {
     type: 'CRM_SEND_MESSAGE',
-    payload: { threadId: r.threadId, message: r.renderedMessage, dryRun, skipIfDelivered, skipIfUnread: opts.skipIfUnread, requireSender: opts.requireSender, logTo: opts.logTo },
+    payload: { threadId: r.threadId, message: r.renderedMessage, dryRun, skipIfDelivered, skipIfUnread: opts.skipIfUnread, holdIfTheirTurn: opts.holdIfTheirTurn, requireSender: opts.requireSender, logTo: opts.logTo },
   }, SEND_PORT_TIMEOUT_MS);
   if (!res) {
     log.push('send port closed without a response');
@@ -1395,7 +1403,7 @@ async function recoverViaProfile(r: Campaign['recipients'][number], dryRun: bool
   const drawerTabId = tabId;
   const drawer = await sendViaPort<SendResult>(drawerTabId, {
     type: 'CRM_SEND_VIA_DRAWER',
-    payload: { threadId: r.threadId, message: r.renderedMessage, dryRun, skipIfDelivered: guard, skipIfUnread: opts.skipIfUnread, requireSender: opts.requireSender, logTo: opts.logTo },
+    payload: { threadId: r.threadId, message: r.renderedMessage, dryRun, skipIfDelivered: guard, skipIfUnread: opts.skipIfUnread, holdIfTheirTurn: opts.holdIfTheirTurn, requireSender: opts.requireSender, logTo: opts.logTo },
   }, SEND_PORT_TIMEOUT_MS);
   if (drawer) log.push(...(drawer.log || []));
 
@@ -1434,7 +1442,9 @@ function shouldRecover(a: Attempt): boolean {
   // the profile and send through the drawer, i.e. do the exact thing the option
   // was ticked to prevent.
   // 'wrong-sender' likewise: the profile can't change who you're logged in as.
-  return a.failureKind !== 'no-composer' && a.failureKind !== 'unavailable' && a.failureKind !== 'unread' && a.failureKind !== 'wrong-sender';
+  // 'their-turn' too: the chat was reached, and it said they're waiting on you.
+  return a.failureKind !== 'no-composer' && a.failureKind !== 'unavailable' && a.failureKind !== 'unread'
+    && a.failureKind !== 'wrong-sender' && a.failureKind !== 'their-turn';
 }
 
 async function sendToRecipient(r: Campaign['recipients'][number], dryRun: boolean, gate: SendGate = {}): Promise<SendResult> {
@@ -2482,7 +2492,7 @@ async function runInboundAutomation(overridden: Automation, ids: string[] | unde
  * same person both go out, one after the other. The server's idempotencyKey is
  * what stops a retried request from sending twice.
  */
-async function sendInboundMessage(input: { contactId: string; message: string; dryRun: boolean; source: string; workspace?: string }): Promise<SendMessageQueued> {
+async function sendInboundMessage(input: { contactId: string; message: string; dryRun: boolean; source: string; workspace?: string; respectContactPolicy?: boolean }): Promise<SendMessageQueued> {
   // The workspace the command found the contact in (inbound.ts). Called
   // without one (tests, older callers): the open one, or else the one other
   // workspace that has them — never a guess between several.
@@ -2506,6 +2516,9 @@ async function sendInboundMessage(input: { contactId: string; message: string; d
     name: `${input.source} → ${name}`,
     workspace: ws,
     source: { parts: [{ title: `Incoming webhook “${input.source}”`, criteria: [`Sent to one contact: ${name}`] }] },
+    // One deliberate message, often transactional: contact protection doesn't
+    // hold it unless the caller asks (it still counts toward the touch cap).
+    ...(input.respectContactPolicy ? {} : { bypassContactPolicy: true }),
   });
   if (!res.success || !res.campaignId) throw new Error(res.error || 'Could not queue the message.');
   const camp = await getCampaign(res.campaignId);
@@ -2891,6 +2904,86 @@ async function startDueScheduled(all: Campaign[], now = Date.now()): Promise<boo
   return changed;
 }
 
+// ---- Contact protection (contactPolicy.ts) ----------------------------------
+
+// A webhook's single message: not held, though its sends still count as touches.
+const BYPASS_POLICY: PolicyContext = { policy: { ...DEFAULT_TOUCH_POLICY, enabled: false }, contact: () => undefined };
+
+/**
+ * Each live campaign workspace's policy and contacts, read once per pass. Null
+ * for a workspace that can't be read (a team with no copy on this computer):
+ * its holds are left as they are rather than guessed at.
+ */
+async function loadPolicyContexts(all: Campaign[]): Promise<Map<string, PolicyContext | null>> {
+  const out = new Map<string, PolicyContext | null>();
+  for (const c of all) {
+    if (c.status !== 'running') continue;
+    const ws = campaignWorkspace(c);
+    if (out.has(ws)) continue;
+    try {
+      if (isTeamWorkspace(ws) && !(await readTeamCache(ws))) { out.set(ws, null); continue; }
+      const store = await loadStoreIn(ws);
+      const index = buildThreadIndex(store);
+      const flowNames: Record<string, string> = {};
+      for (const t of readTrackers(store)) flowNames[t.id] = t.name;
+      out.set(ws, {
+        policy: readTouchPolicy(store),
+        contact: (threadId) => store.conversations[threadId] || index.get(threadId.toLowerCase()),
+        flowNames,
+      });
+    } catch (e) {
+      console.warn('[CRM] contact protection: could not read the workspace — holds left as they are', e);
+      out.set(ws, null);
+    }
+  }
+  return out;
+}
+
+function policyFor(c: Campaign, ctxs: Map<string, PolicyContext | null>): PolicyContext | null {
+  if (c.bypassContactPolicy) return BYPASS_POLICY;
+  return ctxs.get(campaignWorkspace(c)) ?? null;
+}
+
+/**
+ * The "reply to them" nudge for a new their-turn hold: an open follow-up task
+ * on the contact, unless one with the same title is already open. Best effort —
+ * the hold itself is what keeps the campaign from talking over them.
+ */
+async function leaveReplyTask(c: Campaign, threadId: string, name: string, ctxs: Map<string, PolicyContext | null>): Promise<void> {
+  const ctx = policyFor(c, ctxs);
+  const conv = ctx?.contact(threadId);
+  if (!conv) return;
+  const title = replyTaskTitle(name || conv.participantName);
+  if (openTasksOf(conv).some((t) => t.title === title)) return;
+  const task = newTask({ title, dueAt: Date.now(), priority: 'high', notes: `Campaign “${c.name}” is holding its message until you've answered.` });
+  if (!task) return;
+  try {
+    await mutateStoreIn(campaignWorkspace(c), [{ op: 'addTask', conversationId: conv.id, task }]);
+  } catch (e) {
+    console.warn('[CRM] could not leave the reply task', e);
+  }
+}
+
+/** What a hold pass leads to beyond the campaigns themselves: nudges and webhooks. */
+async function afterHoldPass(all: Campaign[], pass: ApplyResult, ctxs: Map<string, PolicyContext | null>): Promise<void> {
+  for (const h of pass.newTheirTurn) {
+    const c = all.find((x) => x.id === h.campaignId);
+    if (c) await leaveReplyTask(c, h.threadId, h.name, ctxs);
+  }
+  for (const g of pass.gaveUp) {
+    const c = all.find((x) => x.id === g.campaignId);
+    const r = c?.recipients.find((x) => x.threadId === g.threadId);
+    if (!c || !r) continue;
+    void dispatchWebhook('message.failed', {
+      campaign: { id: c.id, name: c.name, dryRun: c.dryRun },
+      contact: { id: r.threadId, name: r.participantName, chatUrl: r.chatUrl },
+      error: r.error || '',
+      reason: 'held',
+      skipped: true,
+    }, undefined, undefined, campaignWorkspace(c));
+  }
+}
+
 async function processTick(): Promise<void> {
   if (processing) return;
   // A read-state scan is scrolling the sender window right now. Navigating it
@@ -2940,18 +3033,31 @@ async function processTick(): Promise<void> {
     await startDueScheduled(all);
     resumeDue(all);
     sweepExpired(all);
+
+    // Contact protection: who has to wait, before anyone is picked. A give-up
+    // here can finish a campaign, so it runs before the finished sweep.
+    const policyCtxs = await loadPolicyContexts(all);
+    const plan = queuePlan(q);
+    const holdPass = applyHolds(all, (c) => policyFor(c, policyCtxs), (id) => slotOf(plan, id).stageIndex, now);
+    await afterHoldPass(all, holdPass, policyCtxs);
+
     sweepFinished(all);
 
     const pick = pickNext(all, q);
     if (!pick) {
-      // Queue drained. Leave `lastCampaignId` alone so a campaign added later
-      // doesn't jump the round-robin ahead of one that was already waiting.
+      // Queue drained — or everyone left is held. Leave `lastCampaignId` alone
+      // so a campaign added later doesn't jump the round-robin ahead of one
+      // that was already waiting.
       q.nextSendAt = undefined;
       q.inFlight = undefined;
       mirrorQueueClock(all, q);
       await saveCampaigns(all);
       await saveQueue(q);
-      clearTick();
+      // Held people: look again when the first timed hold lifts, or soon
+      // enough to notice a reply that lifts an open-ended one.
+      const wake = nextHoldWake(all, Date.now());
+      if (wake !== undefined) scheduleTick(Math.max(1_000, wake - Date.now()));
+      else clearTick();
       return;
     }
 
@@ -3091,7 +3197,11 @@ async function processTick(): Promise<void> {
 
     // Perform the actual send (navigates a tab, types, validates). Minutes can
     // pass in here, so everything below re-reads from storage.
-    const result = await sendToRecipient(r, camp.dryRun, { skipIfUnread: !!camp.skipIfUnread, requireSender: senderRequirementFor(camp), logTo: campaignWorkspace(camp) });
+    // Contact protection's look at the open thread — only when the store says
+    // the conversation has been live lately (see wantTurnCheck).
+    const pctx = policyFor(camp, policyCtxs);
+    const holdIfTheirTurn = !!pctx && wantTurnCheck(pctx.policy, contactFacts(pctx.contact(r.threadId)), lastAutoSends(all).get(r.threadId), now, !!r.policyOverride);
+    const result = await sendToRecipient(r, camp.dryRun, { skipIfUnread: !!camp.skipIfUnread, holdIfTheirTurn, requireSender: senderRequirementFor(camp), logTo: campaignWorkspace(camp) });
 
     q = await loadQueue();
     q.inFlight = undefined;
@@ -3107,6 +3217,7 @@ async function processTick(): Promise<void> {
       ? after.recipients.find((x) => x.threadId === r.threadId)
       : undefined;
 
+    let heldNow = false;
     if (after && rr) {
       const b = after.batches[after.batches.length - 1] || batch;
       if (result.sentAs) rr.sentAs = result.sentAs;
@@ -3137,7 +3248,21 @@ async function processTick(): Promise<void> {
         clearTick();
         return;
       }
-      if (result.ok) {
+      if (!result.ok && result.failureKind === 'their-turn') {
+        // Seen in the chat: they're waiting on a reply. Nothing was typed, so
+        // the attempt doesn't count and it isn't a failure — they stay pending,
+        // held, until you've answered them (or choose Send anyway / Drop).
+        rr.status = 'pending';
+        rr.attempts = Math.max(0, rr.attempts - 1);
+        rr.error = undefined;
+        rr.errorKind = undefined;
+        rr.failedAt = undefined;
+        rr.hold = chatTurnHold(Date.now());
+        rr.log = result.log;
+        heldNow = true;
+        await leaveReplyTask(after, rr.threadId, rr.participantName, policyCtxs);
+        console.log(`[CRM] ${rr.participantName} is waiting on your reply — "${after.name}" holds its message`);
+      } else if (result.ok) {
         rr.status = 'sent';
         rr.sentAt = Date.now();
         rr.batchIndex = b.index;
@@ -3179,8 +3304,9 @@ async function processTick(): Promise<void> {
         await autoPauseIfFailing(after);
       }
       // The cursor tracks position, and the recipient list can have shifted
-      // under us, so re-derive it from where this recipient actually sits now.
-      after.cursor = after.recipients.indexOf(rr) + 1;
+      // under us, so re-derive it from where this recipient actually sits now
+      // — never past someone still held earlier in the list.
+      after.cursor = cursorAfter(after, after.recipients.indexOf(rr));
     } else {
       console.log(`[CRM] send finished for a campaign/recipient that is no longer queued — result discarded`);
     }
@@ -3193,7 +3319,11 @@ async function processTick(): Promise<void> {
     // sent had its pace overridden in the composer (effectivePace).
     const cfg = effectivePace(after || camp, await settingsPaceFor(after || camp));
     let delay: number;
-    if (q.sentSinceBatchPause >= q.currentBatchTarget) {
+    if (heldNow) {
+      // Nothing was sent: a short, human-ish gap before the next person rather
+      // than the full pace, and no step toward the batch pause.
+      delay = randMs(20_000, 40_000);
+    } else if (q.sentSinceBatchPause >= q.currentBatchTarget) {
       delay = randMs(cfg.pauseMinMs, cfg.pauseMaxMs);
       q.sentSinceBatchPause = 0;
       q.currentBatchTarget = nextBatchTarget(cfg);
@@ -3669,6 +3799,19 @@ async function removeCampaignRecipient(id: string, threadId: string): Promise<{ 
   return { success: true };
 }
 
+// Contact protection's two answers to a held recipient (Waiting on you).
+// "Send anyway" skips the policy for that one send; "Drop" leaves them out of
+// this campaign as a deliberate skip.
+async function resolveHeldRecipient(id: string, threadId: string, action: 'send' | 'drop'): Promise<{ success: boolean; error?: string }> {
+  const c = await getCampaign(id);
+  if (!c) return { success: false, error: 'Campaign not found.' };
+  const ok = action === 'send' ? sendAnyway(c, threadId) : dropHeld(c, threadId, Date.now());
+  if (!ok) return { success: false, error: 'They are no longer waiting in this campaign.' };
+  await upsertCampaign(c);
+  if (c.status === 'running') await kickQueue();
+  return { success: true };
+}
+
 // Put a failed recipient back in the queue for another attempt. The cursor
 // only ever moves forward, so it must be rewound to (or before) this
 // recipient's index or processTick would just skip past it again. A campaign
@@ -3801,6 +3944,13 @@ async function sendDailyReport(trigger: 'scheduled' | 'test', cfg: DailyReportCo
   // delivered — otherwise the log lands elsewhere and it sends again (N5).
   const ws = wsIn || await getActiveWorkspaceId();
   const metrics = computeReportMetrics((await freshStoreIn(ws)) || await loadStoreIn(ws), now);
+  // What contact protection held back today, from this workspace's campaigns.
+  try {
+    const mine = (await loadCampaigns()).filter((c) => campaignWorkspace(c) === ws);
+    metrics.protection = protectionSummary(mine, now - 24 * 60 * 60 * 1000, now);
+  } catch (e) {
+    console.warn('[CRM] daily report: could not count contact protection holds', e);
+  }
   const test = trigger === 'test';
   const out: ReportDelivery[] = [];
   const channels = reportChannels(cfg);
@@ -4321,6 +4471,11 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         }
         case 'REMOVE_CAMPAIGN_RECIPIENT': {
           sendResponse(await removeCampaignRecipient(request.payload.campaignId, request.payload.threadId));
+          break;
+        }
+        case 'SEND_HELD_ANYWAY':
+        case 'DROP_HELD_RECIPIENT': {
+          sendResponse(await resolveHeldRecipient(request.payload.campaignId, request.payload.threadId, request.type === 'SEND_HELD_ANYWAY' ? 'send' : 'drop'));
           break;
         }
         case 'REQUEUE_CAMPAIGN_RECIPIENT': {

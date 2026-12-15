@@ -47,6 +47,7 @@ import { WebhookSettings } from './WebhookSettings';
 import { InboundWebhookSettings } from './InboundWebhookSettings';
 import { DailyReportSettings } from './DailyReportSettings';
 import { LauncherSettings } from './LauncherSettings';
+import { ContactProtectionSettings } from './ContactProtection';
 import { TeamPanel, TeamSyncNotice, useTeamWorkspaceActive } from './TeamSettings';
 import { foldWorkspaceInto } from '../workspaceTransfer';
 import { normalizeStoreShape } from '../drive';
@@ -267,6 +268,7 @@ export function SettingsPanel({ store, updateStore, conversations, tags, syncUsa
       </Card>
 
       <SendingPaceSettings store={store} updateStore={updateStore} />
+      <ContactProtectionSettings store={store} updateStore={updateStore} />
       <FailureStreakSettings store={store} updateStore={updateStore} />
       <BetaFeaturesSettings />
       </>

@@ -121,6 +121,8 @@ export type ParsedCommand =
       /** As received; {{firstName}}/{{name}} and {a|b} are filled when it's queued. */
       message: string;
       dryRun: boolean;
+      /** Opt in to contact protection (contactPolicy.ts). Absent/false: sent even mid-conversation. */
+      respectContactPolicy?: boolean;
     }
   | { ok: false; error: string };
 
@@ -151,7 +153,10 @@ function parseMessageSend(p: unknown): ParsedCommand {
   if (message.length > MAX_INBOUND_MESSAGE) {
     return { ok: false, error: `payload.message is ${message.length} characters; the most is ${MAX_INBOUND_MESSAGE}.` };
   }
-  return { ok: true, command: 'message.send', contact, message, dryRun: o.dryRun === true };
+  return {
+    ok: true, command: 'message.send', contact, message, dryRun: o.dryRun === true,
+    ...(o.respectContactPolicy === true ? { respectContactPolicy: true } : {}),
+  };
 }
 
 export function parseInboundCommand(row: InboundCommandRow): ParsedCommand {
@@ -341,7 +346,7 @@ export interface InboundDeps {
    * send queue. Resolves once it is QUEUED, not sent. May throw. `workspace`:
    * the workspace the contact was found in, which the message belongs to.
    */
-  sendMessage(input: { contactId: string; message: string; dryRun: boolean; source: string; workspace?: string }): Promise<SendMessageQueued>;
+  sendMessage(input: { contactId: string; message: string; dryRun: boolean; source: string; workspace?: string; respectContactPolicy?: boolean }): Promise<SendMessageQueued>;
   /**
    * The other workspaces this computer can write to, for a `message.send`
    * whose contact isn't in the open one. Optional (older wiring: open only).
@@ -395,7 +400,10 @@ export async function executeInboundCommand(row: InboundCommandRow, deps: Inboun
       if (!readInboundSettings(home.store).allowMessages) {
         return { status: 'failed', error: 'Sending messages from webhooks is off. Turn it on in Settings → Incoming webhooks.' };
       }
-      const queued = await deps.sendMessage({ contactId: r.ids[0], message: parsed.message, dryRun: parsed.dryRun, source: await tokenSource(), workspace: home.workspace });
+      const queued = await deps.sendMessage({
+        contactId: r.ids[0], message: parsed.message, dryRun: parsed.dryRun, source: await tokenSource(), workspace: home.workspace,
+        ...(parsed.respectContactPolicy ? { respectContactPolicy: true } : {}),
+      });
       return { status: 'done', result: { queued: true, ...queued, dryRun: parsed.dryRun } };
     }
 

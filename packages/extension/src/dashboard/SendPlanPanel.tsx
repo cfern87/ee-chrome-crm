@@ -353,6 +353,11 @@ export function SendPlanPanel({ campaigns, queue, estimate, onChanged }: {
               </>}
         </div>
       )}
+      {multi && (
+        <div data-testid="plan-priority-note" style={{ marginTop: 6, fontSize: fontSize.small, color: color.text.muted }}>
+          Someone in campaigns at two stages is messaged by the earlier stage first; the later one waits (Settings → Contact protection).
+        </div>
+      )}
       {error && <div role="alert" style={{ marginTop: 6, fontSize: fontSize.small, color: color.danger.base }}>{error}</div>}
     </div>
   );

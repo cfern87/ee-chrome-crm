@@ -490,6 +490,24 @@ function applyOne(store: Store, m: Mutation, now: number): MutationOutcome {
         const ownerId = ownerIdFor(next || store, ob.threadId);
         if (!ownerId) continue;
         const conv = (next || store).conversations[ownerId];
+        if (ob.state === 'responded') {
+          // Already 'responded': the same reply seen again, so leave the record
+          // (and the sync) alone. Contact protection reads readStateAt as the
+          // reply time for those (contactPolicy.ts).
+          if (conv.readState === 'responded') continue;
+          next = next || copy(store);
+          // lastReplyAt is sticky: answering them replaces readState, but
+          // contact protection still times the quiet spell from the reply.
+          next.conversations[ownerId] = {
+            ...conv,
+            readState: 'responded',
+            readStateAt: ob.at,
+            lastReplyAt: Math.max(conv.lastReplyAt || 0, ob.at),
+            updatedAt: now,
+          };
+          writes++;
+          continue;
+        }
         if (conv.readState === ob.state) continue;
         next = next || copy(store);
         next.conversations[ownerId] = {

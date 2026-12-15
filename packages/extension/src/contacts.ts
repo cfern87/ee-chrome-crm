@@ -185,6 +185,7 @@ export function mergeConversations(store: Store, ids: string[], primaryId?: stri
   if (!Number.isFinite(merged.createdAt)) merged.createdAt = primary.createdAt || Date.now();
   merged.lastContactedAt = maxOf((c) => c.lastContactedAt);
   merged.lastOpenedAt = maxOf((c) => c.lastOpenedAt);
+  merged.lastReplyAt = maxOf((c) => c.lastReplyAt);
   // Keep the most recent last message.
   const latest = present.slice().sort((a, b) => (b.lastMessageTime || 0) - (a.lastMessageTime || 0))[0];
   merged.lastMessage = latest.lastMessage;

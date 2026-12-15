@@ -57,6 +57,8 @@ import { isQueryEmpty, type QueryGroup } from '../search';
 import { repeatTooOften } from '../actionMessages';
 import { defaultRepeat, repeatAction, customAsSearch, type RepeatDraft } from '../composeRepeat';
 import { RepeatControls } from './RepeatControls';
+import { WaitingOnYouPanel, HoldNote } from './ContactProtection';
+import { composerOverlap, heldCount, readTouchPolicy } from '../contactPolicy';
 import { isTeamWorkspace } from '../team';
 import type { WorkspacesView } from '../teamService';
 
@@ -505,6 +507,20 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
     ? selectedWithUrl.map((c) => ({ threadId: c.id, participantName: c.participantName }))
     : isNow ? audiencePreview?.recipients ?? [] : []
   ).filter((r) => alreadyQueued.has(r.threadId));
+  // The same people, against contact protection: messaged too recently, or
+  // waiting on your reply — this campaign would hold them (contactPolicy.ts).
+  const touchPolicy = readTouchPolicy(store);
+  const overlap = composerOverlap(
+    audienceKind === 'contacts'
+      ? selectedWithUrl.map((c) => ({ threadId: c.id, participantName: c.participantName }))
+      : isNow ? audiencePreview?.recipients ?? [] : [],
+    alreadyQueued, campaigns, (id) => store.conversations[id], touchPolicy, Date.now(),
+  );
+  const leaveOut = (ids: string[]) => {
+    const next = new Set(selected);
+    ids.forEach((id) => next.delete(id));
+    setSelected(next);
+  };
 
   const filterTagName = filterTag ? store.tags[filterTag]?.name || '(deleted tag)' : null;
 
@@ -897,7 +913,31 @@ export function MessagingPanel({ conversations, tags, store, campaigns, queue, m
               waiting on a message from another campaign
               {' '}({queuedAlready.slice(0, 3).map((c) => c.participantName).join(', ')}
               {queuedAlready.length > 3 ? `, +${queuedAlready.length - 3} more` : ''}).
-              They'll receive both.
+              {touchPolicy.enabled
+                ? ' Contact protection spaces the two messages out, and an earlier send-plan stage goes first.'
+                : " They'll receive both."}
+            </div>
+          )}
+          {(overlap.theirTurn.length > 0 || overlap.recent.length > 0) && (
+            <div data-testid="composer-protection" style={{ background: color.warning.subtle, color: color.warning.base, borderRadius: 6, padding: '8px 12px', fontSize: 12, marginBottom: 10, lineHeight: 1.5 }}>
+              {overlap.theirTurn.length > 0 && (
+                <div>
+                  <strong>{overlap.theirTurn.length}</strong> waiting on your reply ({overlap.theirTurn.slice(0, 3).map((c) => c.participantName).join(', ')}
+                  {overlap.theirTurn.length > 3 ? `, +${overlap.theirTurn.length - 3} more` : ''}) — held until you've answered.
+                </div>
+              )}
+              {overlap.recent.length > 0 && (
+                <div>
+                  <strong>{overlap.recent.length}</strong> messaged in the last {touchPolicy.capHours} h ({overlap.recent.slice(0, 3).map((c) => c.participantName).join(', ')}
+                  {overlap.recent.length > 3 ? `, +${overlap.recent.length - 3} more` : ''}) — they'll wait until that's passed.
+                </div>
+              )}
+              {audienceKind === 'contacts' && (
+                <button type="button" onClick={() => leaveOut([...overlap.theirTurn, ...overlap.recent].map((c) => c.threadId))}
+                  style={{ marginTop: 6, background: 'none', border: `1px solid ${color.warning.base}`, color: color.warning.base, borderRadius: 6, padding: '3px 10px', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>
+                  Leave them out
+                </button>
+              )}
             </div>
           )}
           {!isLater && !isRepeat && active.length > 0 && (
@@ -1625,6 +1665,7 @@ export function ActiveCampaignsView({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: space.md, maxWidth: 720 }}>
+      <WaitingOnYouPanel campaigns={campaigns} onChanged={onChanged} />
       <QueueCard campaigns={campaigns} queue={queue} machines={machines} onChanged={onChanged} onViewHistory={onViewHistory} pace={pace} />
       {active.map((c) => (
         <ActiveCampaignCard key={c.id} campaign={c} queue={queue} isNext={nextUp?.id === c.id} onChanged={onChanged} doneAt={estimate.byCampaign[c.id]} assumesResume={estimate.assumesResume} cut={estimate.cutOff[c.id]} openWorkspace={store ? store.workspace || 'personal' : undefined} onOpenFailure={onOpenFailure} onShowSent={onShowSent} accent={accentOf.get(c.id)} />
@@ -2112,6 +2153,7 @@ export function QueueCard({ campaigns, queue, machines, onChanged, onViewHistory
 
 export function ActiveCampaignCard({ campaign, queue, isNext, onChanged, doneAt, assumesResume = false, cut = 0, openWorkspace, onOpenFailure, onShowSent, accent }: { campaign: Campaign; queue: QueueState; isNext: boolean; onChanged: () => void; doneAt?: number; assumesResume?: boolean; cut?: number; openWorkspace?: string; onOpenFailure?: (f: { campaignId: string; threadId: string }) => void; onShowSent?: ShowSent; /** The campaign's colour in the send plan above, so the two read as one. */ accent?: string }) {
   const sum = summarize(campaign);
+  const held = heldCount(campaign, Date.now());
   // The send log lives on each recipient line in Past sends. Landing on the
   // first failure opens the campaign's card there with every failed line (and
   // "Copy errors + logs") in reach; without this the only way was to switch
@@ -2189,6 +2231,7 @@ export function ActiveCampaignCard({ campaign, queue, isNext, onChanged, doneAt,
           <span>❌ {sum.errors} errors</span>
         )}
         <span>⏳ {sum.pending} pending</span>
+        {held > 0 && <span data-testid="held-count" title="Held by contact protection: waiting on your reply, mid-conversation, or messaged too recently. See Waiting on you.">✋ {held} held</span>}
         <span style={{ marginLeft: 'auto' }}>{timing()}</span>
       </div>
       {sum.pending > 0 && (
@@ -2975,6 +3018,7 @@ export function RecipientRow({ r, conv, onViewProfile, onEditProfileUrl, onRemov
         <span style={{ width: 8, height: 8, borderRadius: '50%', background: statusColor(r.status), flexShrink: 0 }} />
         <span style={{ flex: 1, fontSize: 13, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.participantName || r.threadId}</span>
         <span style={{ fontSize: 11, color: statusColor(r.status), fontWeight: 600 }}>{statusLabel(r.status)}</span>
+        <HoldNote recipient={r} />
         {r.sentAt && <span style={{ fontSize: 11, color: color.text.muted }}>{new Date(r.sentAt).toLocaleTimeString()}</span>}
         {hasLog && <span style={{ fontSize: 11, color: color.accent.base }}>{open ? 'hide log' : 'log'}</span>}
 

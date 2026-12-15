@@ -28,6 +28,7 @@ import { getDeviceId } from './devices';
 import { pickVariation } from './variations';
 import { choosePlan, effectivePlan, slotOf, sanitizePlan, type PlanEntry, type SendPlan, type PlacementRequest } from './sendPlan';
 import type { Store } from './storage';
+import { activeHold, type RecipientHold } from './contactPolicy';
 import type { ArchiveScope, QueryGroup } from './search';
 // Value import into settingsMerge.ts, which imports CLEARED_FAILURES_COLLECTION
 // back out of here. Safe for the same reason presets.ts gives: nothing crosses
@@ -98,7 +99,12 @@ export type CampaignStatus = 'scheduled' | 'running' | 'paused' | 'completed' | 
 // acting as that Page. Nothing was typed. Never recovered (the profile page
 // can't change who you are), and the queue pauses, since every later send
 // would hit the same wall until the user switches profile.
-export type SendFailureKind = 'unavailable' | 'no-composer' | 'not-delivered' | 'unconfirmed' | 'unread' | 'wrong-sender';
+// 'their-turn': contact protection (contactPolicy.ts) found their message last
+// in the open thread, so nothing was typed. Never stored as an outcome — the
+// background turns it into a hold on a still-pending recipient.
+// 'held': a their-turn hold that never lifted, given up on so the campaign can
+// finish. A deliberate skip like 'unread', never a failure of sending.
+export type SendFailureKind = 'unavailable' | 'no-composer' | 'not-delivered' | 'unconfirmed' | 'unread' | 'wrong-sender' | 'their-turn' | 'held';
 
 // Which Facebook profile a send went out as (or was refused as). See
 // senderIdentity.ts.
@@ -118,6 +124,12 @@ export interface CampaignRecipient {
   failedAt?: number;            // when it was marked failed (drives the dashboard notice)
   log?: string[];               // detailed diagnostics (esp. for failures)
   sentAs?: SentAs;              // the profile the last attempt ran as
+  // Contact protection (contactPolicy.ts): why this still-pending recipient is
+  // waiting. Status stays 'pending' so older builds and every count read it as
+  // "not sent yet". Placed and cleared by the background before each pick.
+  hold?: RecipientHold;
+  // "Send anyway": skip contact protection for this one recipient.
+  policyOverride?: boolean;
   // Last change to THIS recipient, for cross-machine merge. Stamped by
   // saveCampaigns, never by hand.
   updatedAt?: number;
@@ -279,6 +291,10 @@ export interface Campaign {
   // contact a run has been resent to can't be resent again from that run (see
   // resendableFailures). Set at creation and never changed.
   resendOf?: string;
+  // Contact protection doesn't hold this campaign's recipients (a webhook's
+  // single deliberate message). Its sends still count as touches for the cap.
+  // Set at creation and never changed.
+  bypassContactPolicy?: boolean;
 }
 
 /** One route recipients were chosen by. */
@@ -513,6 +529,8 @@ export interface NewCampaignInput {
   source?: CampaignSource;
   /** The original campaign this resends failures of (Campaign.resendOf). */
   resendOf?: string;
+  /** Campaign.bypassContactPolicy. */
+  bypassContactPolicy?: boolean;
   // Drop anyone already waiting in a live campaign with this SAME template.
   // Not stored on the campaign — it only shapes who is in it. Quick actions set
   // it, so pressing "Add to campaign" twice doesn't message someone twice.
@@ -554,6 +572,7 @@ export function createCampaign(input: NewCampaignInput): Campaign {
     ...(scheduled && input.templateId ? { templateId: input.templateId } : {}),
     ...(input.source?.parts?.length ? { source: input.source } : {}),
     ...(typeof input.resendOf === 'string' && input.resendOf ? { resendOf: input.resendOf } : {}),
+    ...(input.bypassContactPolicy ? { bypassContactPolicy: true } : {}),
     createdAt: now,
     status: scheduled ? 'scheduled' : 'running',
     // Scheduled: nobody yet — the audience is resolved at the start time.
@@ -1371,6 +1390,40 @@ export function runnableCampaigns(all: Campaign[], now = Date.now()): Campaign[]
     .sort((a, b) => (a.startedAt || a.createdAt) - (b.startedAt || b.createdAt));
 }
 
+// Index of the next recipient that may be messaged NOW: an interrupted
+// 'sending' one first (it must be resolved before anything else), else the
+// first pending one not held by contact protection (contactPolicy.ts). -1 when
+// everyone left is held — the campaign still has work (nextRecipientIndex), it
+// just can't do any of it yet.
+export function nextSendableIndex(c: Campaign, now = Date.now()): number {
+  const from = Math.max(0, c.cursor);
+  for (let i = from; i < c.recipients.length; i++) {
+    if (c.recipients[i].status === 'sending') return i;
+  }
+  for (let i = from; i < c.recipients.length; i++) {
+    const r = c.recipients[i];
+    if (r.status === 'pending' && !activeHold(r, now)) return i;
+  }
+  return -1;
+}
+
+// Where the cursor goes after recipient `idx` is dealt with. It means
+// "everything before here is finished", so it can't move past someone still
+// waiting — a held recipient earlier in the list would otherwise never be
+// reached again. With nobody held this is idx + 1, as it always was.
+export function cursorAfter(c: Campaign, idx: number): number {
+  for (let i = 0; i <= idx && i < c.recipients.length; i++) {
+    const st = c.recipients[i].status;
+    if (i !== idx && (st === 'pending' || st === 'sending')) return i;
+  }
+  return idx + 1;
+}
+
+// Running campaigns with someone they could message right now.
+export function sendableCampaigns(all: Campaign[], now = Date.now()): Campaign[] {
+  return runnableCampaigns(all, now).filter((c) => nextSendableIndex(c, now) !== -1);
+}
+
 export interface QueuePick {
   campaign: Campaign;
   index: number;
@@ -1378,8 +1431,10 @@ export interface QueuePick {
   credits: Record<string, number>;
 }
 
-function pendingCount(c: Campaign): number {
-  return c.recipients.slice(Math.max(0, c.cursor)).filter((r) => r.status === 'pending' || r.status === 'sending').length;
+// Held recipients (contact protection) are left out: they aren't going out in
+// this run of the queue, and counting them would make every estimate late.
+function pendingCount(c: Campaign, now = Date.now()): number {
+  return c.recipients.slice(Math.max(0, c.cursor)).filter((r) => r.status === 'sending' || (r.status === 'pending' && !activeHold(r, now))).length;
 }
 
 /**
@@ -1393,7 +1448,11 @@ export function planEntries(all: Campaign[], plan: SendPlan, at: number, left?: 
   for (const c of all) {
     if (c.status !== 'running' && c.status !== 'paused') continue;
     if (pastStopAt(c, at)) continue;
-    const n = left ? (left.get(c.id) || 0) : (nextRecipientIndex(c) === -1 ? 0 : 1);
+    // A running campaign whose only people left are held (contact protection)
+    // has nothing to send now, and mustn't hold later stages while it waits.
+    const n = left ? (left.get(c.id) || 0)
+      : c.status === 'running' ? (nextSendableIndex(c, at) === -1 ? 0 : 1)
+      : (nextRecipientIndex(c) === -1 ? 0 : 1);
     if (n <= 0) continue;
     const slot = slotOf(plan, c.id);
     out.push({
@@ -1419,7 +1478,7 @@ export function pickNext(all: Campaign[], q: QueueState, now = Date.now()): Queu
   const choice = choosePlan(plan.stages, planEntries(all, plan, now), q.credits || {}, q.lastCampaignId);
   if (!choice || choice.kind !== 'send') return null;
   const campaign = all.find((c) => c.id === choice.id)!;
-  return { campaign, index: nextRecipientIndex(campaign), credits: choice.credits };
+  return { campaign, index: nextSendableIndex(campaign, now), credits: choice.credits };
 }
 
 /**
@@ -1515,7 +1574,7 @@ export function estimateCompletion(all: Campaign[], q: QueueState, now = Date.no
   const { extra, paceFor = (c: Campaign) => c.config } = opts;
   const list = extra ? [...all, extra] : all;
   const out: CompletionEstimate = { byCampaign: {}, assumesResume: q.paused, cutOff: {}, firstAt: {}, upcoming: [] };
-  const pendingIn = pendingCount;
+  const pendingIn = (c: Campaign) => pendingCount(c, now);
   const plan = queuePlan(q);
   // Already past its stop time (the sweep just hasn't ended it yet): nothing
   // more of it goes out.
@@ -2033,6 +2092,9 @@ export function collectUnseenFailures(campaigns: Campaign[], ackAt: number, clea
     if (c.archived) continue;
     for (const r of c.recipients) {
       if (r.status !== 'error' || !r.failedAt || r.failedAt <= ackAt) continue;
+      // Contact protection held them back on purpose (contactPolicy.ts): the
+      // Waiting on you list is where those are seen, not the failure alert.
+      if (r.errorKind === 'held') continue;
       // The same message got through on a later run (a resend, or the
       // action's next run), so this failure no longer needs anybody.
       if ((recovered.get(recoveryKey(c, r.threadId)) ?? 0) > r.failedAt) continue;
