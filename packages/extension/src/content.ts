@@ -83,6 +83,7 @@ import {
 } from './team';
 import { isPlaceholderThreadText, profileOwnerIdFromHtml, staysPlaceholder } from './profileOwner';
 import { checkSender, detectSenderIdentity, type SenderIdentity, type SenderRequirement } from './senderIdentity';
+import { parseBirthdayPayload, parseBirthdayText, type BirthdayEntry, type BirthdayScanReport } from './birthdays';
 import { OUTBOX_KEY, readOutbox, enqueueContact, settleContact, deferContact, dueContacts, type OutboxStorage } from './contactOutbox';
 
 const THREAD_RE = /\/t\/([^/?#]+)/;
@@ -7027,6 +7028,57 @@ async function resolveProfileThreadFor(requestedThreadId: string): Promise<Profi
   };
 }
 
+// ---- Birthdays (BETA): read facebook.com/events/birthdays ----
+//
+// The page's inline JSON holds ~3 months; the rest arrives in Facebook's own
+// GraphQL responses as the page scrolls, which public/birthdayHook.js (page
+// world) forwards here. Scroll until all twelve month cards are on the page
+// and nothing new has come in for a few rounds. See birthdays.ts.
+
+const MONTH_HEADING_RE = /^(January|February|March|April|May|June|July|August|September|October|November|December)$/;
+
+async function scanBirthdaysPage(budgetMs: number): Promise<BirthdayScanReport> {
+  const log: string[] = [];
+  if (!/^\/events\/birthdays/i.test(window.location.pathname)) {
+    return { ok: false, error: 'Not on the Facebook Birthdays page', entries: [], monthsSeen: 0, log };
+  }
+  const found = new Map<string, BirthdayEntry>();
+  const onMessage = (ev: MessageEvent) => {
+    if (ev.source !== window || !ev.data || ev.data.source !== 'crm-birthdays' || typeof ev.data.text !== 'string') return;
+    parseBirthdayPayload(ev.data.text, found);
+  };
+  window.addEventListener('message', onMessage);
+  try {
+    window.postMessage({ source: 'crm-birthdays-replay' }, window.location.origin);
+    await pollFor(() => document.querySelector('[role="main"]'), 15_000, 500);
+    document.querySelectorAll('script[type="application/json"]').forEach((el) => {
+      const t = el.textContent || '';
+      if (t.indexOf('"birthdate"') < 0) return;
+      const before = found.size;
+      parseBirthdayPayload(t.replace(/\n/g, ' '), found);
+      if (found.size === before) parseBirthdayText(t, found);
+    });
+    log.push(`inline: ${found.size}`);
+    const deadline = Date.now() + Math.max(20_000, budgetMs || 0);
+    let still = 0;
+    let last = -1;
+    while (Date.now() < deadline) {
+      window.scrollTo(0, document.body.scrollHeight);
+      await sleep(1500);
+      const months = new Set([...document.querySelectorAll('h2,h3,[role="heading"]')]
+        .map((h) => (h.textContent || '').trim()).filter((t) => MONTH_HEADING_RE.test(t)));
+      still = found.size === last ? still + 1 : 0;
+      last = found.size;
+      if (months.size >= 12 && still >= 3) break;
+    }
+    const monthsSeen = new Set([...found.values()].map((e) => e.month)).size;
+    log.push(`total: ${found.size}, months with data: ${monthsSeen}`);
+    return { ok: found.size > 0, ...(found.size ? {} : { error: 'No birthdays found on the page' }), entries: [...found.values()], monthsSeen, log };
+  } finally {
+    window.removeEventListener('message', onMessage);
+  }
+}
+
 // The long-running requests the background worker can make of this page.
 // Returns a promise for anything it handles, or null when the request isn't
 // ours — so both transports below (one-shot message and Port) can share it.
@@ -7062,6 +7114,8 @@ function handleCrmRequest(request: any): Promise<unknown> | null {
           ? payload.aliasGroups.filter(Array.isArray).map((g: unknown[]) => g.map(String))
           : [],
       );
+    case 'CRM_SCAN_BIRTHDAYS':
+      return scanBirthdaysPage(Number(payload.budgetMs) || 0);
     case 'CRM_SCAN_UNREAD_THREADS':
       return scanUnreadThreads(Number(payload.depth) || 0, Number(payload.budgetMs) || 0);
     default:

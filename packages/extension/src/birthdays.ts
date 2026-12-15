@@ -184,3 +184,169 @@ export function birthdaysOn(store: Pick<Store, 'conversations'>, date: Date): st
   }
   return out;
 }
+
+/**
+ * Fallback for page source that isn't clean JSON: each "birthdate" object with
+ * the nearest "id" before it (within one User node — measured: 965 of 965
+ * found on 2026-12-15) and the "url" between them.
+ */
+export function parseBirthdayText(text: string, out: Map<string, BirthdayEntry> = new Map()): Map<string, BirthdayEntry> {
+  const re = /"birthdate":\{"day":(\d+),"month":(\d+)(?:,"text":"[^"]*")?,"year":(null|\d+)\}/g;
+  for (const m of text.matchAll(re)) {
+    const before = text.slice(Math.max(0, (m.index ?? 0) - 1500), m.index);
+    const ids = [...before.matchAll(/"id":"(\d+)"/g)];
+    const last = ids[ids.length - 1];
+    if (!last) continue;
+    const month = Number(m[2]);
+    const day = Number(m[1]);
+    if (!validDate(month, day) || out.has(last[1])) continue;
+    const tail = before.slice((last.index ?? 0));
+    const url = /"url":"([^"]+)"/.exec(tail)?.[1]?.replace(/\\\//g, '/');
+    const name = /"name":"([^"]+)"/.exec(tail)?.[1];
+    const year = m[3] === 'null' ? null : Number(m[3]);
+    out.set(last[1], { id: last[1], month, day, year: year && year > 1900 ? year : null, ...(url ? { url } : {}), ...(name ? { name } : {}) });
+  }
+  return out;
+}
+
+/** What one scan of the Birthdays page returns to the background. */
+export interface BirthdayScanReport {
+  ok: boolean;
+  error?: string;
+  entries: BirthdayEntry[];
+  /** How many calendar months had at least one birthday (12 = the whole year). */
+  monthsSeen: number;
+  log: string[];
+}
+
+// ---------------------------------------------------------------------------
+// The directory: everyone the last scan found, kept on the scanning machine
+// (chrome.storage.local), so a contact added later gets their birthday at once.
+// ---------------------------------------------------------------------------
+
+export const BIRTHDAY_DIRECTORY_KEY = 'crm_birthday_directory';
+export const BIRTHDAY_SCAN_KEY = 'crm_birthday_scan';
+/** Synced UI pref: the Birthdays beta feature is on. */
+export const BIRTHDAYS_PREF = 'betaBirthdays';
+/** A fresh scan this often, for new friends. */
+export const BIRTHDAY_RESCAN_MS = 7 * 24 * 60 * 60 * 1000;
+/** After a failed scan, wait this long before the next try. */
+export const BIRTHDAY_RETRY_MS = 6 * 60 * 60 * 1000;
+
+/** Compact row: [fbid, profile url or '', month, day, year or 0]. */
+export type DirectoryRow = [string, string, number, number, number];
+
+export interface BirthdayDirectory {
+  scannedAt: number;
+  rows: DirectoryRow[];
+}
+
+export function toDirectory(entries: BirthdayEntry[], at: number): BirthdayDirectory {
+  return { scannedAt: at, rows: entries.map((e) => [e.id, e.url || '', e.month, e.day, e.year ?? 0]) };
+}
+
+export function directoryEntries(dir: BirthdayDirectory | null | undefined): BirthdayEntry[] {
+  if (!dir || !Array.isArray(dir.rows)) return [];
+  const out: BirthdayEntry[] = [];
+  for (const r of dir.rows) {
+    if (!Array.isArray(r) || typeof r[0] !== 'string' || !validDate(r[2], r[3])) continue;
+    out.push({ id: r[0], ...(r[1] ? { url: r[1] } : {}), month: r[2], day: r[3], year: r[4] ? r[4] : null });
+  }
+  return out;
+}
+
+/** Status of the last scan on this machine, for the Birthdays page. */
+export interface BirthdayScanState {
+  running: boolean;
+  startedAt?: number;
+  finishedAt?: number;
+  /** Friends with a birthday on the page. */
+  found?: number;
+  monthsSeen?: number;
+  /** Contacts given a birthday by this scan. */
+  filled?: number;
+  error?: string;
+}
+
+/** Is a system scan due? Never while one runs; weekly after success, sooner after a failure. */
+export function birthdayScanDue(state: BirthdayScanState | null | undefined, dir: BirthdayDirectory | null | undefined, now: number): boolean {
+  if (state?.running && state.startedAt && now - state.startedAt < 30 * 60 * 1000) return false;
+  if (state?.error && state.finishedAt && now - state.finishedAt < BIRTHDAY_RETRY_MS) return false;
+  if (!dir?.scannedAt) return true;
+  return now - dir.scannedAt >= BIRTHDAY_RESCAN_MS;
+}
+
+// ---------------------------------------------------------------------------
+// The "On their birthday" trigger
+// ---------------------------------------------------------------------------
+
+/** Default hour (local) the birthday trigger fires at. */
+export const DEFAULT_BIRTHDAY_HOUR = 9;
+export const BIRTHDAY_FIRED_KEY = 'crm_birthday_fired';
+
+/** `${automationId}|${conversationId}` → the year it last fired. */
+export type BirthdayFired = Record<string, number>;
+
+/**
+ * For each enabled "On their birthday" action whose hour has come today: the
+ * contacts with a birthday today it hasn't run on this year.
+ */
+export function birthdayTriggerHits(
+  store: Pick<Store, 'conversations'>,
+  automations: Array<{ id: string; enabled: boolean; onBirthday?: boolean; birthdayHour?: number }>,
+  fired: BirthdayFired,
+  now: Date,
+): Array<{ automationId: string; ids: string[] }> {
+  const targets = automations.filter((a) => a.enabled && a.onBirthday && now.getHours() >= (a.birthdayHour ?? DEFAULT_BIRTHDAY_HOUR));
+  if (!targets.length) return [];
+  const today = birthdaysOn(store, now);
+  if (!today.length) return [];
+  const year = now.getFullYear();
+  const out: Array<{ automationId: string; ids: string[] }> = [];
+  for (const a of targets) {
+    const ids = today.filter((id) => fired[`${a.id}|${id}`] !== year);
+    if (ids.length) out.push({ automationId: a.id, ids });
+  }
+  return out;
+}
+
+/** Record the fires, and drop entries older than last year so the record stays small. */
+export function markBirthdayFired(fired: BirthdayFired, automationId: string, ids: string[], year: number): BirthdayFired {
+  const next: BirthdayFired = {};
+  for (const [k, y] of Object.entries(fired)) if (y >= year - 1) next[k] = y;
+  for (const id of ids) next[`${automationId}|${id}`] = year;
+  return next;
+}
+
+/** Contacts with a birthday in the next `days` days (today first), for the Birthdays page. */
+export function upcomingBirthdays(store: Pick<Store, 'conversations'>, now: Date, days: number): Array<{ id: string; inDays: number; birthdate: Birthdate }> {
+  const out: Array<{ id: string; inDays: number; birthdate: Birthdate }> = [];
+  for (const [id, conv] of Object.entries(store.conversations)) {
+    if (conv.archived) continue;
+    const b = parseBirthday(conv.customFields?.[BIRTHDAY_FIELD_ID]);
+    if (!b) continue;
+    for (let i = 0; i < days; i++) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i);
+      if (isBirthdayOn(b, d)) { out.push({ id, inDays: i, birthdate: b }); break; }
+    }
+  }
+  return out.sort((a, b) => a.inDays - b.inDays);
+}
+
+/** Greeted within this long counts as "already greeted this year". */
+export const BIRTHDAY_ONCE_WINDOW_MS = 300 * 24 * 60 * 60 * 1000;
+
+/**
+ * "Once per contact" for a birthday action: only contacts it messaged in the
+ * last ~300 days count as already messaged, so next year's greeting still goes.
+ */
+export function onceThisYear(before: Set<string>, lastMessaged: Map<string, number>, now = Date.now()): Set<string> {
+  const out = new Set<string>();
+  for (const id of before) {
+    const at = lastMessaged.get(id);
+    if (at !== undefined && now - at < BIRTHDAY_ONCE_WINDOW_MS) out.add(id);
+  }
+  return out;
+}
+
+export const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

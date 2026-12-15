@@ -112,7 +112,13 @@ import {
   sendAnyway, wantTurnCheck, protectionSummary, type ApplyResult, type PolicyContext,
 } from './contactPolicy';
 import { newTask, openTasksOf } from './tasks';
-import { readTrackers } from './tracker';
+import { readTrackers, BETA_PREF } from './tracker';
+import { readUiPref } from './uiPrefs';
+import {
+  BIRTHDAY_FIELD_ID, BIRTHDAYS_PREF, BIRTHDAY_DIRECTORY_KEY, BIRTHDAY_SCAN_KEY, BIRTHDAY_FIRED_KEY,
+  birthdayWrites, indexDirectory, directoryEntries, toDirectory, birthdayScanDue, birthdayTriggerHits, markBirthdayFired, onceThisYear,
+  type BirthdayDirectory, type BirthdayScanState, type BirthdayScanReport, type BirthdayFired,
+} from './birthdays';
 import { applyAutoPause, clearAutoPause, dueToResume, resumeIsRisky, RESUME_RISK_WARNING, DEFAULT_FAILURE_STREAK_LIMIT, readFailureStreakLimit } from './failureStreak';
 import { sanitizePlan, derivedMode, updateStage, materialize, placeNew, clampShare, slotOf, type PlacementRequest } from './sendPlan';
 import { audiencePart, narrowView, queryLines, readCampaignSource, savedSearchPart } from './campaignSource';
@@ -366,6 +372,7 @@ async function mutateStoreIn(ws: string, input: Mutation[], opts: { triggerDepth
     void fireContactWebhooks(store, next, target);
     fireTagTriggers(store, next, depth, target);
     fireMessageReadTriggers(store, next, target);
+    void fillNewContactBirthdays(store, next, target);
     return { success: true, changed: true, store: next, conversationId, result };
   });
   // The open team pushes itself (onStoreChanged); any other is pushed now.
@@ -523,7 +530,7 @@ async function contactElsewhere(threadId: string): Promise<SavedTo[]> {
 // `runAction` step, fireRunActionSteps). Queued per action AND trigger, so a
 // run's history says what actually started it.
 const MAX_TAG_TRIGGER_DEPTH = 3;
-type QueuedTrigger = 'tag' | 'message' | 'action' | 'read' | 'replied';
+type QueuedTrigger = 'tag' | 'message' | 'action' | 'read' | 'replied' | 'birthday';
 const tagTriggerQueue = new Map<string, { id: string; trigger: QueuedTrigger; ids: Set<string>; depth: number; source: string; ws?: string }>();
 const tagTriggerDraining = new Set<string>();
 
@@ -1909,6 +1916,7 @@ const ACTION_TARGETS: Record<AutomationRun['trigger'], string> = {
   action: 'Contacts passed on by another action',
   read: 'Contacts who had just read your message',
   replied: 'Contacts who had just replied',
+  birthday: 'Contacts whose birthday is today',
 };
 
 async function startAutomation(id: string, trigger: AutomationRun['trigger'], runOpts: AutomationRunOptions = {}): Promise<{ success: boolean; error?: string }> {
@@ -2167,7 +2175,10 @@ async function applyAutomationActionsInner(
   if (message && message.template.trim()) {
     const after = await loadStoreIn(ws);
     const campaigns = await loadCampaigns();
-    const { before, lastMessaged } = messageHistory(automation.id, campaigns, (await getAutomationMessaged())[automation.id], ws);
+    const history = messageHistory(automation.id, campaigns, (await getAutomationMessaged())[automation.id], ws);
+    const { lastMessaged } = history;
+    // A birthday greeting is once a YEAR, not once ever (birthdays.ts).
+    const before = automation.onBirthday ? onceThisYear(history.before, lastMessaged) : history.before;
     const queued = new Set(pendingRecipientIndex(campaigns).keys());
     const mp = planMessage(message, fairOrder(message, ids, lastMessaged), after, before, queued);
     out.messaged = 0;
@@ -2403,6 +2414,7 @@ async function runDueAutomations(): Promise<void> {
   try {
     if (!(await isSignedIn())) return;
     if (!(await canSendFromThisMachine())) return;
+    await runBirthdayTick();
     const runs = await getAutomationRuns();
     // A run on another computer counts: it queued a campaign that synced here.
     const campaigns = await loadCampaigns();
@@ -2430,6 +2442,161 @@ async function runDueAutomations(): Promise<void> {
     if (!res.success) console.info('[CRM] scheduled automation deferred:', res.error);
   } catch (e) {
     console.warn('[CRM] automation schedule check failed', e);
+  }
+}
+
+// ---- Birthdays (BETA) ----
+//
+// See birthdays.ts. The machine that sends scans facebook.com/events/birthdays
+// in the sender window — weekly, and on "Scan now" — and keeps everyone it
+// found as a local directory. From that directory the Birthday field is filled
+// for every contact that matches, including contacts added later (on the
+// write that adds them, and on each automation check for ones synced in from
+// another computer). The same check fires "On their birthday" actions.
+
+const BIRTHDAY_SCAN_BUDGET_MS = 120_000;
+const BIRTHDAY_SCAN_PORT_MS = 180_000;
+const BIRTHDAY_URL = 'https://www.facebook.com/events/birthdays';
+
+function readLocal<T>(key: string): Promise<T | null> {
+  return new Promise((resolve) => {
+    try {
+      chrome.storage.local.get(key, (res) => { void chrome.runtime.lastError; resolve((res?.[key] as T) ?? null); });
+    } catch { resolve(null); }
+  });
+}
+
+function writeLocal(key: string, value: unknown): Promise<void> {
+  return new Promise((resolve) => {
+    try { chrome.storage.local.set({ [key]: value }, () => { void chrome.runtime.lastError; resolve(); }); } catch { resolve(); }
+  });
+}
+
+/** Beta switch AND the Birthdays switch, both synced prefs in Personal settings. */
+async function birthdaysEnabled(): Promise<boolean> {
+  const settings = (await loadStoreIn(PERSONAL_WORKSPACE)).settings;
+  return readUiPref(settings, BETA_PREF)?.value === true && readUiPref(settings, BIRTHDAYS_PREF)?.value === true;
+}
+
+let birthdayIndexCache: { scannedAt: number; index: ReturnType<typeof indexDirectory> } | null = null;
+async function birthdayIndex(): Promise<ReturnType<typeof indexDirectory> | null> {
+  const dir = await readLocal<BirthdayDirectory>(BIRTHDAY_DIRECTORY_KEY);
+  if (!dir?.scannedAt) return null;
+  if (birthdayIndexCache?.scannedAt !== dir.scannedAt) {
+    birthdayIndexCache = { scannedAt: dir.scannedAt, index: indexDirectory(directoryEntries(dir)) };
+  }
+  return birthdayIndexCache.index;
+}
+
+async function writeBirthdays(ws: string, writes: Array<{ conversationId: string; value: string }>): Promise<number> {
+  for (let i = 0; i < writes.length; i += MAX_READ_STATE_WRITES) {
+    await mutateStoreIn(ws, writes.slice(i, i + MAX_READ_STATE_WRITES).map((w) => ({ op: 'setCustomField' as const, conversationId: w.conversationId, fieldId: BIRTHDAY_FIELD_ID, value: w.value })));
+  }
+  return writes.length;
+}
+
+/** Fill the Birthday field from the directory for every matching contact in `ws`. */
+async function fillBirthdaysFromDirectory(ws: string): Promise<number> {
+  const index = await birthdayIndex();
+  if (!index) return 0;
+  const store = await loadStoreIn(ws);
+  return writeBirthdays(ws, birthdayWrites(store, index));
+}
+
+/** A write that added contacts: give them their birthday straight away, when it's known. */
+async function fillNewContactBirthdays(prev: Store, next: Store, ws: string): Promise<void> {
+  try {
+    if (!next.fieldDefs[BIRTHDAY_FIELD_ID]) return;
+    const added = Object.keys(next.conversations).filter((id) => !prev.conversations[id]);
+    if (!added.length) return;
+    const index = await birthdayIndex();
+    if (!index) return;
+    const writes = birthdayWrites(next, index, added);
+    if (writes.length) await writeBirthdays(ws, writes);
+  } catch (e) {
+    console.warn('[CRM] birthday fill for new contacts failed', e);
+  }
+}
+
+async function patchBirthdayScan(patch: Partial<BirthdayScanState>): Promise<void> {
+  const cur = (await readLocal<BirthdayScanState>(BIRTHDAY_SCAN_KEY)) || { running: false };
+  await writeLocal(BIRTHDAY_SCAN_KEY, { ...cur, ...patch });
+}
+
+/** Start a scan of the Birthdays page in the sender window. Shares the read scan's claim on that window. */
+async function startBirthdayScan(): Promise<{ success: boolean; error?: string }> {
+  if (scanning) return { success: false, error: 'The Facebook window is busy with another scan. Try again when it finishes.' };
+  scanning = true;
+  let handedOff = false;
+  try {
+    if (!(await isSignedIn())) return { success: false, error: 'Sign in to scan birthdays.' };
+    const busy = await scanWindowBusy();
+    if (busy) return { success: false, error: busy };
+    await writeLocal(BIRTHDAY_SCAN_KEY, { running: true, startedAt: Date.now() } satisfies BirthdayScanState);
+    handedOff = true;
+    void runBirthdayScan().finally(() => { scanning = false; });
+    return { success: true };
+  } catch (e) {
+    return { success: false, error: String((e as Error)?.message || e) };
+  } finally {
+    if (!handedOff) scanning = false;
+  }
+}
+
+async function runBirthdayScan(): Promise<void> {
+  const log: string[] = [];
+  try {
+    const tabId = await ensureSenderTab(BIRTHDAY_URL, log);
+    if (tabId == null) throw new Error('Could not open a Facebook window.');
+    if (!(await waitForContentReady(tabId, log, 'list'))) throw new Error('Facebook did not finish loading.');
+    const report = await sendViaPort<BirthdayScanReport>(tabId, { type: 'CRM_SCAN_BIRTHDAYS', payload: { budgetMs: BIRTHDAY_SCAN_BUDGET_MS } }, BIRTHDAY_SCAN_PORT_MS);
+    if (!report) throw new Error('The Facebook window stopped responding.');
+    if (!report.ok || !report.entries.length) throw new Error(report.error || 'No birthdays found on the page.');
+    // A partial page (fewer months than before) is kept added to what was known, not in place of it.
+    const old = directoryEntries(await readLocal<BirthdayDirectory>(BIRTHDAY_DIRECTORY_KEY));
+    const merged = new Map(old.map((e) => [e.id, e]));
+    for (const e of report.entries) merged.set(e.id, e);
+    await writeLocal(BIRTHDAY_DIRECTORY_KEY, toDirectory([...merged.values()], Date.now()));
+    let filled = 0;
+    for (const ws of await scheduledWorkspaces()) filled += await fillBirthdaysFromDirectory(ws);
+    await writeLocal(BIRTHDAY_SCAN_KEY, {
+      running: false, finishedAt: Date.now(), found: report.entries.length, monthsSeen: report.monthsSeen, filled,
+    } satisfies BirthdayScanState);
+  } catch (e) {
+    console.warn('[CRM] birthday scan failed', e, log);
+    await patchBirthdayScan({ running: false, finishedAt: Date.now(), error: String((e as Error)?.message || e) });
+  }
+}
+
+/** On every automation check, on the sending machine: fill, fire, and scan when due. */
+async function runBirthdayTick(): Promise<void> {
+  try {
+    if (!(await birthdaysEnabled())) return;
+    const now = new Date();
+    let fired = (await readLocal<BirthdayFired>(BIRTHDAY_FIRED_KEY)) || {};
+    let firedChanged = false;
+    for (const ws of await scheduledWorkspaces()) {
+      let store = await loadStoreIn(ws);
+      if (!store.fieldDefs[BIRTHDAY_FIELD_ID]) continue;
+      if (await fillBirthdaysFromDirectory(ws)) store = await loadStoreIn(ws);
+      const actions = readActions(store);
+      for (const hit of birthdayTriggerHits(store, actions, fired, now)) {
+        const a = actions.find((x) => x.id === hit.automationId);
+        if (!a || whyNotRunnable(a, store) || !(await teamService.mayRunScheduledAutomations(a, ws))) continue;
+        queueTriggeredRun(hit.automationId, 'birthday', hit.ids, 1, 'birthday', ws);
+        fired = markBirthdayFired(fired, hit.automationId, hit.ids, now.getFullYear());
+        firedChanged = true;
+      }
+    }
+    if (firedChanged) await writeLocal(BIRTHDAY_FIRED_KEY, fired);
+    const state = await readLocal<BirthdayScanState>(BIRTHDAY_SCAN_KEY);
+    const dir = await readLocal<BirthdayDirectory>(BIRTHDAY_DIRECTORY_KEY);
+    if (!scanning && birthdayScanDue(state, dir, Date.now())) {
+      const res = await startBirthdayScan();
+      if (!res.success) console.info('[CRM] birthday scan deferred:', res.error);
+    }
+  } catch (e) {
+    console.warn('[CRM] birthday check failed', e);
   }
 }
 
@@ -4516,6 +4683,19 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         // contact writes it produces sync the ordinary way.
         case 'START_READ_SCAN': {
           sendResponse(await startReadScan((request.payload?.conversationIds || []) as string[], await requestWorkspace(request)));
+          break;
+        }
+        // ---- birthdays (beta) ----
+        case 'START_BIRTHDAY_SCAN': {
+          sendResponse(await startBirthdayScan());
+          break;
+        }
+        case 'GET_BIRTHDAY_SCAN': {
+          sendResponse({ state: await readLocal<BirthdayScanState>(BIRTHDAY_SCAN_KEY), directory: { scannedAt: (await readLocal<BirthdayDirectory>(BIRTHDAY_DIRECTORY_KEY))?.scannedAt ?? null } });
+          break;
+        }
+        case 'FILL_BIRTHDAYS': {
+          sendResponse({ success: true, filled: await fillBirthdaysFromDirectory(await requestWorkspace(request)) });
           break;
         }
         case 'GET_READ_SCAN': {

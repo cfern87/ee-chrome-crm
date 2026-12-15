@@ -1858,7 +1858,9 @@ function BetaFeaturesSettings() {
       <Text as="p" size="micro" tone="muted" leading="relaxed" style={{ margin: `${space.md}px 0 0` }}>
         Features still being tested, listed under <strong>Beta</strong> in the left menu. Now:{' '}
         <strong>Conversation flows</strong> — map how a sales conversation should go, log each person’s positive,
-        negative or exception responses (in Messenger, under the funnels), and see which messages convert.
+        negative or exception responses (in Messenger, under the funnels), and see which messages convert.{' '}
+        <strong>Birthdays</strong> — fill a Birthday field from Facebook’s Birthdays page and run an action on
+        each contact’s birthday.
         Turning this off hides them; nothing you set up is deleted.
       </Text>
     </Card>

@@ -54,6 +54,12 @@ export const ICON_TAGS =
   '<path d="M2 7.3V2.6c0-.4.3-.7.7-.7h4.7c.2 0 .4.1.5.2l6 6c.3.3.3.8 0 1.1l-4.7 4.7c-.3.3-.8.3-1.1 0l-6-6a.7.7 0 0 1-.2-.5Z" stroke-linejoin="round" />' +
   '<circle cx="5.2" cy="5.2" r="1.1" />';
 
+/** Birthdays (beta) — a cake. */
+export const ICON_BIRTHDAYS =
+  '<rect x="2" y="8" width="12" height="6" rx="1" />' +
+  '<path d="M2 11c2 1 4-1 6 0s4 1 6 0M8 8V5" stroke-linecap="round" />' +
+  '<path d="M8 2.2c.6.7.6 1.4 0 1.8-.6-.4-.6-1.1 0-1.8z" />';
+
 /** Conversation flows (beta) — three connected steps. */
 export const ICON_FLOWS =
   '<rect x="1.5" y="2" width="5" height="4" rx="1" />' +

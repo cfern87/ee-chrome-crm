@@ -10,11 +10,11 @@
 // what a person would copy, and it's re-read against whatever the store holds
 // when the page comes back (a deleted search or contact is simply dropped).
 
-export type Route = 'dashboard' | 'contacts' | 'tasks' | 'campaigns' | 'automations' | 'tags' | 'settings' | 'tracker';
+export type Route = 'dashboard' | 'contacts' | 'tasks' | 'campaigns' | 'automations' | 'tags' | 'settings' | 'tracker' | 'birthdays';
 export type CampaignView = 'compose' | 'upcoming' | 'active' | 'past' | 'templates';
 export type SchemaView = 'tags' | 'fields';
 
-export const ROUTES: readonly Route[] = ['dashboard', 'contacts', 'tasks', 'campaigns', 'automations', 'tags', 'settings', 'tracker'];
+export const ROUTES: readonly Route[] = ['dashboard', 'contacts', 'tasks', 'campaigns', 'automations', 'tags', 'settings', 'tracker', 'birthdays'];
 const CAMPAIGN_VIEWS: readonly CampaignView[] = ['compose', 'upcoming', 'active', 'past', 'templates'];
 const SCHEMA_VIEWS: readonly SchemaView[] = ['tags', 'fields'];
 

@@ -44,6 +44,9 @@ import { TagPicker } from './TagPicker';
 import { LinkedTemplateSelect } from './MessageTemplates';
 import { useWorkspaces } from './TeamSettings';
 import { isTeamWorkspace } from '../team';
+import { useSyncedPref } from '../ui/prefs';
+import { BETA_PREF } from '../tracker';
+import { BIRTHDAYS_PREF, BIRTHDAY_FIELD_ID, DEFAULT_BIRTHDAY_HOUR } from '../birthdays';
 
 /** The open team workspace, for "which computer runs this". Null in Personal. */
 interface TeamRunCtx { ownerEmail: string; myEmail: string }
@@ -360,7 +363,7 @@ function ActionCard({
   const blocked = whyNotRunnable(a, store);
   const interrupted = !!run?.running && !isRunning;
   const scheduled = a.everyMinutes > 0;
-  const automatic = scheduled || a.tagTriggers.length > 0 || !!a.onMessageSent || !!a.onMessageRead || !!a.onReplied;
+  const automatic = scheduled || a.tagTriggers.length > 0 || !!a.onMessageSent || !!a.onMessageRead || !!a.onReplied || !!a.onBirthday;
   const search = scheduled && a.kind === 'search' && a.savedSearchId ? store.savedSearches[a.savedSearchId] : undefined;
   // Not put into words while part of it can't be applied: the words would leave that part out.
   const filterWords = a.when && filterIsComplete(a.when, store) ? describeQuery(a.when, { ...store, now: Date.now() }) : '';
@@ -375,7 +378,7 @@ function ActionCard({
   const lastRun = !isRunning && run
     ? interrupted
       ? `Last run ${formatRelativeTime(run.startedAt)} was interrupted before it finished.`
-      : `Last run ${formatRelativeTime(run.finishedAt || run.startedAt)}${run.trigger === 'schedule' ? ' (scheduled)' : run.trigger === 'webhook' ? ' (webhook)' : run.trigger === 'tag' ? ' (tag change)' : run.trigger === 'message' ? ' (message sent)' : run.trigger === 'read' ? ' (message read)' : run.trigger === 'replied' ? ' (they replied)' : run.trigger === 'action' ? ' (run by another action)' : ''}: ${describeRun(run)}`
+      : `Last run ${formatRelativeTime(run.finishedAt || run.startedAt)}${run.trigger === 'schedule' ? ' (scheduled)' : run.trigger === 'webhook' ? ' (webhook)' : run.trigger === 'tag' ? ' (tag change)' : run.trigger === 'message' ? ' (message sent)' : run.trigger === 'read' ? ' (message read)' : run.trigger === 'replied' ? ' (they replied)' : run.trigger === 'birthday' ? ' (birthday)' : run.trigger === 'action' ? ' (run by another action)' : ''}: ${describeRun(run)}`
     : null;
   const lastRunBad = !!run && (!!run.error || interrupted);
   const does = describeActions(a, store);
@@ -719,6 +722,10 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
   onOpenSearch: (search: SavedSearch) => void;
 }) {
   const [draft, setDraft] = useState<Automation>(initial);
+  const [betaOn] = useSyncedPref<boolean>(BETA_PREF, false);
+  const [birthdaysOn] = useSyncedPref<boolean>(BIRTHDAYS_PREF, false);
+  // Shown while the beta is on, and always on an action that already uses it.
+  const showBirthday = (betaOn && birthdaysOn) || !!draft.onBirthday;
   const set = (patch: Partial<Automation>) => setDraft((d) => ({ ...d, ...patch }));
   const setMessage = (patch: Partial<AutomationMessage>) =>
     setDraft((d) => ({ ...d, message: { ...(d.message || blankMessage()), ...patch } }));
@@ -742,7 +749,7 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
     const { when: _w, ...rest } = d;
     return when ? { ...rest, when } : rest;
   });
-  const alsoStartedOtherWays = !!draft.button || draft.tagTriggers.length > 0 || !!draft.onMessageSent || !!draft.onMessageRead || !!draft.onReplied;
+  const alsoStartedOtherWays = !!draft.button || draft.tagTriggers.length > 0 || !!draft.onMessageSent || !!draft.onMessageRead || !!draft.onReplied || !!draft.onBirthday;
   // Once a month / year: which day. Narrowed once here so the controls below can use it.
   const cal = draft.calendar;
   const calWeek = cal && cal.every === 'week' ? cal : null;
@@ -1305,6 +1312,37 @@ function ActionEditor({ initial, store, team, isNew, onSave, onCancel, onOpenTag
                 opened. Uses the same reply detection as “Check for replies”. A conversation first seen with a reply
                 already in it doesn’t count.
               </Text>
+            )}
+
+            {/* Birthday (beta) */}
+            {showBirthday && (
+              <Toggle
+                labelFirst={false}
+                label="On a contact’s birthday (beta)"
+                checked={!!draft.onBirthday}
+                onChange={(e) => {
+                  const { onBirthday: _b, birthdayHour: _bh, ...rest } = draft;
+                  setDraft(e.target.checked ? { ...rest, onBirthday: true, enabled: true } : rest);
+                }}
+              />
+            )}
+            {draft.onBirthday && (
+              <Stack gap="xs" style={{ paddingLeft: space.md, borderLeft: `2px solid ${color.border.subtle}` }}>
+                <Select
+                  aria-label="Birthday trigger time"
+                  value={String(draft.birthdayHour ?? DEFAULT_BIRTHDAY_HOUR)}
+                  onChange={(e) => set({ birthdayHour: Number(e.target.value) })}
+                  style={{ width: 160 }}
+                >
+                  {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{formatHour(h)}</option>)}
+                </Select>
+                <Text size="small" tone="muted">
+                  Runs once a year on each contact whose Birthday field is today, at the first check after this time,
+                  on the computer that sends. Birthdays come from the Birthdays scan (Beta → Birthdays) or are typed in.
+                  “Once per contact” on the message means once a year here. Feb 29 birthdays run on Feb 28 in other years.
+                  {!store.fieldDefs[BIRTHDAY_FIELD_ID] && ' This workspace has no Birthday field yet — turn Birthdays on under Beta → Birthdays.'}
+                </Text>
+              </Stack>
             )}
 
             <Text size="small" tone="muted">

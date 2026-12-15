@@ -50,7 +50,8 @@ import {
   color, fontSize, fontWeight, radius, space,
 } from '../ui/primitives';
 import { elevation, layer } from '../ui/tokens';
-import { ICON_DASHBOARD, ICON_CONTACTS, ICON_TASKS, ICON_CAMPAIGNS, ICON_AUTOMATIONS, ICON_TAGS, ICON_SETTINGS, ICON_FLOWS } from '../ui/icons';
+import { ICON_DASHBOARD, ICON_CONTACTS, ICON_TASKS, ICON_CAMPAIGNS, ICON_AUTOMATIONS, ICON_TAGS, ICON_SETTINGS, ICON_FLOWS, ICON_BIRTHDAYS } from '../ui/icons';
+import { BirthdaysPanel } from './BirthdaysPanel';
 import { AutomationsPanel } from './AutomationsPanel';
 import { MessageTemplatesPanel } from './MessageTemplates';
 import { readActions, readActionButtons, readAutomations } from '../automations';
@@ -340,7 +341,7 @@ export default function DashboardApp() {
   // Beta features (Settings → Behavior), synced across the user's computers.
   const [betaOn] = useSyncedPref<boolean>(BETA_PREF, false);
   // Beta switched off (here or on another computer) while on a beta page.
-  useEffect(() => { if (!betaOn && route === 'tracker') setRoute('contacts'); }, [betaOn, route]);
+  useEffect(() => { if (!betaOn && (route === 'tracker' || route === 'birthdays')) setRoute('contacts'); }, [betaOn, route]);
   const [campaignView, setCampaignView] = useState<CampaignView>(campaignViewOf(initialUrl) ?? 'compose');
   const [schemaView, setSchemaView] = useState<SchemaView>(schemaViewOf(initialUrl) ?? 'tags');
   const [railCollapsed, setRailCollapsed] = useSyncedPref<boolean>('railCollapsed', false);
@@ -2487,7 +2488,10 @@ export default function DashboardApp() {
   // only while beta features are switched on (Settings → Behavior).
   const BETA_NAV: NavGroup<Route>[] = betaOn ? [{
     label: 'Beta',
-    items: [{ id: 'tracker', label: 'Conversation flows', icon: ICON_FLOWS, count: readTrackers(store).length || undefined }],
+    items: [
+      { id: 'tracker', label: 'Conversation flows', icon: ICON_FLOWS, count: readTrackers(store).length || undefined },
+      { id: 'birthdays', label: 'Birthdays', icon: ICON_BIRTHDAYS },
+    ],
   }] : [];
 
   const FOOTER_NAV: NavItem<Route>[] = [
@@ -2503,6 +2507,7 @@ export default function DashboardApp() {
     tags: 'Tags & fields',
     settings: 'Settings',
     tracker: 'Conversation flows',
+    birthdays: 'Birthdays',
   };
 
   // The counts that used to occupy four stat tiles above the workspace. They
@@ -3120,6 +3125,8 @@ export default function DashboardApp() {
             </div>
           )}
         </div>
+      ) : route === 'birthdays' && betaOn ? (
+        <BirthdaysPanel store={store} updateStore={updateStore} onOpenContact={openContactById} />
       ) : route === 'tracker' && betaOn ? (
         // Conversation flows — full width and height, like Contacts: the canvas
         // scrolls inside itself. In the centred 1100px column it left an empty

@@ -45,6 +45,7 @@ import type { Store, Conversation } from './storage';
 import type { Mutation } from './mutations';
 import type { AutomationChange, AutomationTrigger } from './history';
 import { buildThreadIndex } from './contacts';
+import { DEFAULT_BIRTHDAY_HOUR } from './birthdays';
 import {
   normalizeSteps, stepsFor, describePreset, readPresetActions, writePresetActions,
   type PresetStep, type PresetAction,
@@ -166,6 +167,15 @@ export interface Automation {
    * onMessageRead — a thread first seen with a reply in it doesn't fire.
    */
   onReplied?: boolean;
+  /**
+   * BETA (Birthdays): run on each contact on their birthday — the Birthday
+   * field's month and day — once a year, at `birthdayHour` (local) or later
+   * that day. Fired by the machine that sends (birthdays.ts). For these
+   * actions the message's "once per contact" means once a year.
+   */
+  onBirthday?: boolean;
+  /** With onBirthday: the hour (0–23) it fires at. Absent = DEFAULT_BIRTHDAY_HOUR. */
+  birthdayHour?: number;
   /**
    * Only run on contacts matching this advanced-search query, whatever started
    * it — button, schedule, tag, message, webhook, another action, "Run now".
@@ -360,6 +370,9 @@ export function normalizeAutomation(raw: unknown): Automation | null {
     ...(o.onMessageSent === true && o.onMessageSentManualOnly === true ? { onMessageSentManualOnly: true } : {}),
     ...(o.onMessageRead === true ? { onMessageRead: true } : {}),
     ...(o.onReplied === true ? { onReplied: true } : {}),
+    ...(o.onBirthday === true ? { onBirthday: true } : {}),
+    ...(o.onBirthday === true && typeof o.birthdayHour === 'number' && Number.isInteger(o.birthdayHour) && o.birthdayHour >= 0 && o.birthdayHour <= 23
+      ? { birthdayHour: o.birthdayHour } : {}),
     ...(when ? { when } : {}),
     steps,
     ...(message ? { message } : {}),
@@ -867,6 +880,7 @@ export function describeTriggers(a: Automation, store: Pick<Store, 'tags' | 'sav
   if (a.onMessageSent) out.push(`${a.onMessageSentManualOnly ? 'Manual message sent' : 'Message sent'}${a.enabled ? '' : ' (paused)'}`);
   if (a.onMessageRead) out.push(`Message read${a.enabled ? '' : ' (paused)'}`);
   if (a.onReplied) out.push(`They replied${a.enabled ? '' : ' (paused)'}`);
+  if (a.onBirthday) out.push(`Their birthday, from ${formatHour(a.birthdayHour ?? 9)}${a.enabled ? '' : ' (paused)'}`);
   return out;
 }
 
@@ -1222,7 +1236,7 @@ export function describeRun(run: AutomationRun): string {
       : `Looking through conversations — ${run.rowsSeen} checked`;
   }
   if (run.error) return `Stopped: ${run.error}`;
-  const parts = run.trigger === 'tag' || run.trigger === 'message' || run.trigger === 'action' || run.trigger === 'read' || run.trigger === 'replied'
+  const parts = run.trigger === 'tag' || run.trigger === 'message' || run.trigger === 'action' || run.trigger === 'read' || run.trigger === 'replied' || run.trigger === 'birthday'
     ? [`ran on ${run.matched ?? 0} contact${run.matched === 1 ? '' : 's'}`]
     : run.matched !== undefined
       ? [`${run.matched} matched the search`]
