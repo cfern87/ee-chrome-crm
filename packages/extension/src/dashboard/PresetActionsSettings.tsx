@@ -15,7 +15,7 @@ import type { Store, SaveResult, Tag, TagGroup } from '../storage';
 import {
   PresetAction, PresetStep, PresetStepKind,
   readPresetActions, newPresetAction, describePreset, isDestructive, sendsMessages,
-  writePresetActions, MAX_PRESET_ACTIONS,
+  writePresetActions, MAX_PRESET_ACTIONS, MAX_PANEL_OPENS,
 } from '../presets';
 import {
   Banner, Button, Card, ColorInput, Input, Select, Stack, Text, Textarea, Toggle,
@@ -55,6 +55,7 @@ const STEP_LABELS: Record<PresetStepKind, string> = {
   archive: 'Archive contact',
   unarchive: 'Unarchive contact',
   runAction: 'Run another action',
+  openPanel: 'Open the CRM panel',
   deleteContact: 'Delete contact',
   trackerEnroll: 'Enroll in conversation flow (sends first message)',
   trackerPlace: 'Place in conversation flow (no message)',
@@ -68,7 +69,7 @@ const TRACKER_KINDS: PresetStepKind[] = ['trackerEnroll', 'trackerPlace', 'track
 
 const STEP_ORDER: PresetStepKind[] = [
   'addTag', 'removeTag', 'setFunnelStage', 'advanceFunnel', 'removeFromFunnel', 'appendName', 'prependName', 'setField', 'addTask', 'completeTasks',
-  'addToCampaign', 'sendWebhook', 'runAction', 'archive', 'unarchive', 'deleteContact',
+  'addToCampaign', 'sendWebhook', 'runAction', 'openPanel', 'archive', 'unarchive', 'deleteContact',
   ...TRACKER_KINDS,
 ];
 
@@ -642,6 +643,13 @@ function StepRow({ step, store, kinds, tags, fields, onChange, onRemove, onMove,
       )}
 
       {step.kind === 'sendWebhook' && <WebhookStepFields step={step} onChange={onChange} />}
+
+      {step.kind === 'openPanel' && (
+        <Text size="small" tone="muted">
+          Pressed on the dashboard, opens the contact’s chat with the CRM panel open (up to {MAX_PANEL_OPENS} at a time).
+          Automations skip it.
+        </Text>
+      )}
 
       {step.kind === 'runAction' && (() => {
         const others = readActions(store).filter((a) => a.id !== selfId);

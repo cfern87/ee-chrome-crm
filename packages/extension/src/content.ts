@@ -84,6 +84,7 @@ import {
 import { isPlaceholderThreadText, profileOwnerIdFromHtml, staysPlaceholder } from './profileOwner';
 import { checkSender, detectSenderIdentity, type SenderIdentity, type SenderRequirement } from './senderIdentity';
 import { parseBirthdayPayload, parseBirthdayText, type BirthdayEntry, type BirthdayScanReport } from './birthdays';
+import { newWriteId } from './writeOutbox';
 import { OUTBOX_KEY, readOutbox, enqueueContact, settleContact, deferContact, dueContacts, type OutboxStorage } from './contactOutbox';
 
 const THREAD_RE = /\/t\/([^/?#]+)/;
@@ -410,7 +411,30 @@ interface MutateOpts { here?: boolean; target?: string }
 // land (the last-contacted outbox) instead of treating the returned store as
 // proof: 'skipped' = no confirmed sign-in (a fresh tab whose worker hasn't
 // answered yet reads as signed out), 'failed' = the worker never answered.
-let lastMutateOutcome: 'ok' | 'skipped' | 'failed' | 'refused' = 'ok';
+// 'queued' = the worker didn't answer, but the edit is in the durable outbox
+// and the worker will apply it on its own (even after this tab closes).
+let lastMutateOutcome: 'ok' | 'skipped' | 'failed' | 'refused' | 'queued' = 'ok';
+
+/**
+ * Put an edit in the durable outbox (writeOutbox.ts) before sending it.
+ * chrome.storage is served by the browser rather than the worker, so this
+ * works while the worker is stuck; it's capped at a few seconds anyway so a
+ * slammed browser can't hold the edit up. Null = not queued (an orphaned
+ * script after an extension update, or storage refused it).
+ */
+async function queueWrite(payload: { mutations: Mutation[]; workspace?: string; here?: boolean; target?: string }): Promise<string | null> {
+  if (!isExtensionAlive()) return null;
+  const at = Date.now();
+  const id = newWriteId(at);
+  const saved = new Promise<boolean>((resolve) => {
+    try { chrome.storage.local.set({ [id]: { id, at, ...payload } }).then(() => resolve(true), () => resolve(false)); }
+    catch { resolve(false); }
+  });
+  const ok = await Promise.race([saved, new Promise<boolean>((r) => setTimeout(() => r(false), 4_000))]);
+  // A write still in flight may yet land: send the id anyway — the worker
+  // applies each id once, whichever delivery reaches it first.
+  return ok ? id : (await Promise.race([saved, Promise.resolve(false)])) ? id : id;
+}
 
 async function mutate(mutations: Mutation[], opts: MutateOpts = {}): Promise<Store> {
   lastSavedTo = null;
@@ -426,7 +450,11 @@ async function mutate(mutations: Mutation[], opts: MutateOpts = {}): Promise<Sto
   // prompt, so there is nothing for the user to have just clicked. The notice
   // still fires below if a write is refused *after* passing this check, which is
   // the case where they did act and the session died underneath them.
-  if (!(await isSignedIn())) {
+  // Only a KNOWN signed-out state stops the write here. A fresh tab whose
+  // worker hasn't answered yet (10–15 tabs loading at once) reads as "not
+  // signed in" without knowing; its edit goes to the outbox and the worker,
+  // which enforces sign-in itself, decides.
+  if (!(await isSignedIn()) && signedInCache === false) {
     console.info('[CRM] Skipped store write — no account signed in.');
     lastMutateOutcome = 'skipped';
     return getStore();
@@ -435,13 +463,12 @@ async function mutate(mutations: Mutation[], opts: MutateOpts = {}): Promise<Sto
   lastSelfWriteAt = Date.now();
   invalidateThreadIndex();
 
+  // The workspace this panel is showing, so a switch made elsewhere while
+  // the edit is in flight can't land it in the other one (N10).
+  const payload = { mutations, ...(storeCache?.workspace ? { workspace: storeCache.workspace } : {}), ...(opts.here ? { here: true } : {}), ...(opts.target ? { target: opts.target } : {}) };
+  const outboxId = await queueWrite(payload);
   const send = (timeoutMs: number) =>
-    sendBg<MutateResponse>({
-      type: 'MUTATE_STORE',
-      // The workspace this panel is showing, so a switch made elsewhere while
-      // the edit is in flight can't land it in the other one (N10).
-      payload: { mutations, ...(storeCache?.workspace ? { workspace: storeCache.workspace } : {}), ...(opts.here ? { here: true } : {}), ...(opts.target ? { target: opts.target } : {}) },
-    }, timeoutMs);
+    sendBg<MutateResponse>({ type: 'MUTATE_STORE', payload: { ...payload, ...(outboxId ? { outboxId } : {}) } }, timeoutMs);
 
   // A null response means the worker didn't answer in time — it was asleep, or
   // busy with a campaign send. Give it one more, longer go before giving up:
@@ -480,9 +507,9 @@ async function mutate(mutations: Mutation[], opts: MutateOpts = {}): Promise<Sto
 
   // Still nothing. Say so rather than letting the panel re-render as if the
   // edit had landed, and drop the cache so the next read re-fetches.
-  console.warn('[CRM] store mutation did not reach the background worker', mutations);
-  lastMutateOutcome = 'failed';
-  showSaveFailedNotice();
+  console.warn('[CRM] store mutation did not reach the background worker', mutations, outboxId ? '(queued: ' + outboxId + ')' : '');
+  lastMutateOutcome = outboxId ? 'queued' : 'failed';
+  showSaveFailedNotice(!!outboxId);
   storeCache = null;
   lastSelfWriteAt = Date.now();
   return getStore();
@@ -543,7 +570,7 @@ function removeInjectedSidebarUi(): void {
 // worse than an unwelcome toast — the person needs to know their edit didn't
 // take so they can redo it.
 let saveFailedNoticeShownAt = 0;
-function showSaveFailedNotice(): void {
+function showSaveFailedNotice(queued = false): void {
   if (Date.now() - saveFailedNoticeShownAt < 20_000) return;
   saveFailedNoticeShownAt = Date.now();
   const el = document.createElement('div');
@@ -552,9 +579,13 @@ function showSaveFailedNotice(): void {
     'position:fixed;bottom:20px;right:20px;z-index:2147483647;max-width:320px;background:#5c1c1c;' +
     'color:#fff;font:13px/1.45 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;padding:14px 16px;' +
     'border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.28);';
-  el.innerHTML =
-    '<strong style="display:block;margin-bottom:4px;">That change wasn\'t saved</strong>' +
-    `${WORKER_NOT_LOADED} Reload this tab and try again.`;
+  el.innerHTML = queued
+    ? '<strong style="display:block;margin-bottom:4px;">Saving that change is delayed</strong>' +
+      'The extension is busy and didn\'t answer. Your change is kept and will be saved automatically within ' +
+      'a minute or two of it recovering — you can close this tab. It may not show here until then.'
+    : '<strong style="display:block;margin-bottom:4px;">That change wasn\'t saved</strong>' +
+      `${WORKER_NOT_LOADED} Reload this tab and try again.`;
+  if (queued) el.style.background = '#5c4a1c';
   document.body.appendChild(el);
   setTimeout(() => el.remove(), 12_000);
 }
@@ -4503,6 +4534,7 @@ async function markContacted(threadId: string, sent?: { message: string; dryRun:
   // The coalescing window for rapid repeat sends lives in the mutation, so it
   // applies whichever tab the send came from.
   await mutate([{ op: 'markContacted', conversationId: conv.id, ...(sent ? { message: sent.message, dryRun: sent.dryRun } : {}), ...(manual ? { manual: true } : {}), ...(at ? { at } : {}) }]);
+  // 'queued' is handed off: the worker applies it from the durable outbox.
   if (lastMutateOutcome === 'skipped' || lastMutateOutcome === 'failed') {
     console.warn('[CRM] lastContacted not recorded yet (' + lastMutateOutcome + ') for', conv.participantName || threadId);
     return 'retry';
@@ -5017,6 +5049,32 @@ async function repairProfileNameOnThisPage(): Promise<void> {
   }
 }
 
+// ---- "Open the CRM panel" action step ----
+//
+// A dashboard press of an action with that step opens the contact's chat in a
+// new tab (background OPEN_CRM_PANEL). This tab asks once, as it starts,
+// whether it is one of those, and opens the panel if so (panelOpen.ts). It asks
+// a second time a little later in case it started before the background had
+// recorded the tab. The thread is read once Messenger has routed to it, as the
+// launcher does, so the panel shows the contact the chat link led to.
+async function claimPanelOpen(): Promise<void> {
+  for (const delay of [0, 3000]) {
+    if (delay) await new Promise((r) => setTimeout(r, delay));
+    const res = await sendBg<{ open?: boolean }>({ type: 'CLAIM_PANEL_OPEN' });
+    if (!res?.open) continue;
+    const deadline = Date.now() + 10_000;
+    let threadId = getActiveThreadId();
+    while (!threadId && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 300));
+      threadId = getActiveThreadId();
+    }
+    if (panelEl && panelEl.style.display !== 'none') return; // already open
+    if (threadId) await openPanelForThread(threadId);
+    else await togglePanel(); // a profile page: the launcher's own open
+    return;
+  }
+}
+
 // ---- Init ----
 
 function init() {
@@ -5057,6 +5115,7 @@ function init() {
     console.log('[CRM] On Messenger/profile page, building launcher...');
     buildLauncher();
     console.log('[CRM] Launcher button element:', document.getElementById('fb-crm-launcher'));
+    void claimPanelOpen();
     // First injection once the sidebar has had a moment to render (Messenger only).
     if (isMessagesPage()) {
       setTimeout(injectSidebarTags, 1500);

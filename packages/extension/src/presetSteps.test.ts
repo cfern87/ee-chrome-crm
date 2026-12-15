@@ -2,7 +2,7 @@
 // "set funnel step" action. The merge side of presets is in presets.test.ts.
 
 import { describe, it, expect } from 'vitest';
-import { stepsFor, readPresetActions, campaignSendsFor, webhookSendsFor, needsConfirm, normalizeSteps, PRESET_ACTIONS_KEY, type PresetAction, type PresetStep } from './presets';
+import { stepsFor, readPresetActions, campaignSendsFor, webhookSendsFor, panelOpensFor, describePreset, needsConfirm, normalizeSteps, PRESET_ACTIONS_KEY, type PresetAction, type PresetStep } from './presets';
 import { applyMutations } from './mutations';
 import { isFunnelHiddenFor } from './funnel';
 import { parseHistory, webhookFailureArg, messageFromArg } from './history';
@@ -311,5 +311,37 @@ describe('message text in contact history', () => {
     expect(out.store.conversations.a.lastContactedAt).toBe(5);
     expect(out.store.conversations.a.updatedAt).toBe(5);
     expect(parseHistory(out.store.history?.a)).toEqual([expect.objectContaining({ op: 'm' })]);
+  });
+});
+
+describe('"Open the CRM panel" step', () => {
+  const contact = (id: string, tags: string[], chatUrl?: string): Conversation =>
+    ({ ...conv(tags), id, participantName: `P ${id}`, ...(chatUrl ? { chatUrl } : {}) });
+
+  it('is not a store edit, needs no confirmation, and survives a save', () => {
+    const a = contact('a', [], 'https://www.messenger.com/t/1');
+    const store = storeWith(a);
+    const p = preset([{ kind: 'openPanel' }]);
+    expect(stepsFor(p, a, store)).toEqual([]);
+    expect(needsConfirm(p)).toBe(false);
+    expect(normalizeSteps([{ kind: 'openPanel', extra: 1 }])).toEqual([{ kind: 'openPanel' }]);
+    expect(describePreset(p, store)).toBe('open the CRM panel');
+  });
+
+  it('opens matching contacts that have a chat, once each', () => {
+    const a = contact('a', ['lead'], 'https://www.messenger.com/t/1');
+    const b = contact('b', ['vip'], 'https://www.messenger.com/t/2');
+    const c = contact('c', ['lead']); // no chat link
+    const store = { ...storeWith(a), conversations: { a, b, c } };
+    const p = preset([{ kind: 'openPanel', when: hasTag('lead') }, { kind: 'openPanel' }]);
+    expect(panelOpensFor(p, [a, b, c], store).map((x) => x.id)).toEqual(['a', 'b']);
+    expect(panelOpensFor(preset([{ kind: 'openPanel', when: hasTag('lead') }]), [a, b, c], store).map((x) => x.id)).toEqual(['a']);
+  });
+
+  it('opens nothing for a preset without the step, or a blocked one', () => {
+    const a = contact('a', [], 'https://www.messenger.com/t/1');
+    const store = storeWith(a);
+    expect(panelOpensFor(preset([{ kind: 'archive' }]), [a], store)).toEqual([]);
+    expect(panelOpensFor({ ...preset([{ kind: 'openPanel' }]), blocked: 'held' }, [a], store)).toEqual([]);
   });
 });

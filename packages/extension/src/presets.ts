@@ -113,6 +113,13 @@ type PresetStepBody =
   // tag triggers. That action's own "only run if" condition still applies.
   | { kind: 'runAction'; actionId: string }
   | { kind: 'deleteContact' }
+  // Open the contact's CRM panel in Messenger. Not a store edit and it sends
+  // no data anywhere. Pressed on the dashboard, it opens the contact's chat in
+  // a new tab with the panel already open (panelOpensFor, background
+  // OPEN_CRM_PANEL). Pressed in the Messenger panel, the panel is already
+  // open, so it does nothing. Automation runs skip it: nobody pressed
+  // anything, so no tab is opened.
+  | { kind: 'openPanel' }
   // Conversation tracker (beta, tracker.ts).
   //   trackerEnroll  — put the contact at the start of a flow AND send them its
   //                    first message, as a campaign, recorded as sent. All or
@@ -316,6 +323,7 @@ function normalizeStepBody(raw: unknown): PresetStepBody | null {
     case 'archive':
     case 'unarchive':
     case 'deleteContact':
+    case 'openPanel':
       return { kind: o.kind };
     case 'runAction':
       return typeof o.actionId === 'string' && o.actionId ? { kind: 'runAction', actionId: o.actionId } : null;
@@ -616,6 +624,10 @@ export function stepsFor(preset: PresetAction, conv: Conversation, store: Store,
         // Not a store edit — see webhookSendsFor.
         break;
 
+      case 'openPanel':
+        // Not a store edit — see panelOpensFor.
+        break;
+
       case 'trackerPlace':
         flushTags();
         out.push({ op: 'trackerPlace', conversationId: id, trackerId: step.trackerId, ...(step.nodeId ? { nodeId: step.nodeId } : {}) });
@@ -869,6 +881,35 @@ export function webhookSendsFor(
   return out;
 }
 
+/** Most Messenger tabs one dashboard press may open for "Open the CRM panel". */
+export const MAX_PANEL_OPENS = 8;
+
+/**
+ * The contacts whose CRM panel one press of `preset` should open: those an
+ * "Open the CRM panel" step's condition matches (read from the same pre-press
+ * snapshot as stepsFor) and that have a chat to open. Each contact appears
+ * once, however many such steps the preset has.
+ */
+export function panelOpensFor(
+  preset: PresetAction,
+  convs: Conversation[],
+  store: Store,
+  now = Date.now(),
+): Conversation[] {
+  if (preset.blocked) return [];
+  const ctx: QueryContext = { now, tags: store.tags, tagGroups: store.tagGroups, fieldDefs: store.fieldDefs, history: store.history, savedSearches: store.savedSearches };
+  const out = new Map<string, Conversation>();
+  for (const step of preset.steps) {
+    if (step.kind !== 'openPanel') continue;
+    for (const conv of convs) {
+      if (!conv.chatUrl || out.has(conv.id)) continue;
+      if (step.when && !matchesQuery(conv, step.when, ctx)) continue;
+      out.set(conv.id, conv);
+    }
+  }
+  return [...out.values()];
+}
+
 /** One-line plain-English rendering of a preset, for the settings list and the button tooltip. */
 export function describePreset(preset: PresetAction, store: Store): string {
   if (preset.steps.length === 0) return 'Does nothing yet — add some actions.';
@@ -897,6 +938,7 @@ export function describePreset(preset: PresetAction, store: Store): string {
       case 'archive': return 'archive';
       case 'unarchive': return 'unarchive';
       case 'deleteContact': return 'DELETE contact';
+      case 'openPanel': return 'open the CRM panel';
       case 'runAction': return `run “${actionName(store, s.actionId)}”`;
       case 'addToCampaign': {
         const linked = templateName(store, s.templateId);

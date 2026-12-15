@@ -30,6 +30,7 @@ import { isSafeId, safeColor } from './escape';
 import { readTrustState, writeTrustState, applyPull, isHeld, trustedWebhooks, heldIn, approve, approveAll, HELD_MESSAGE } from './teamTrust';
 import { EMPTY_STORE, loadStore, saveStore, flushDriveIfDirty, syncDriveNow, isDriveEnabled, DRIVE_SYNC_ALARM, DRIVE_SYNC_PERIOD_MINUTES, removeTagsFrom, isStoreChangeKey, loadStoreIn, saveStoreIn, readPersonalCache, readTeamCache, myActorKey } from './storage';
 import type { Store, SaveResult, Conversation } from './storage';
+import { APPLIED_KEY, WRITE_TTL_MS, WRITE_MAX_ATTEMPTS, isWriteKey, writeIdAt, sortWriteIds, validWriteEntry, pruneApplied, dropSupersededTagOps, type WriteEntry } from './writeOutbox';
 import { applyMutations } from './mutations';
 import type { Mutation } from './mutations';
 import {
@@ -169,7 +170,8 @@ import {
   type WebhookEvent, type PendingEvent, type WebhookConfig, type WebhookDelivery,
 } from './webhooks';
 import { webhookFailureArg, type AutomationChange } from './history';
-import { webhookSendsFor, isDestructive, campaignSendsFor, isFlowSend } from './presets';
+import { webhookSendsFor, isDestructive, campaignSendsFor, isFlowSend, MAX_PANEL_OPENS } from './presets';
+import { isOpenableChatUrl, addPendingOpens, claimPendingOpen, PANEL_PENDING_KEY, type PendingPanelOpens } from './panelOpen';
 
 const TICK_ALARM = 'crm-campaign-tick';
 const WATCHDOG_ALARM = 'crm-campaign-watchdog';
@@ -288,6 +290,106 @@ async function mutateStore(input: Mutation[], opts: { triggerDepth?: number } = 
   return mutateStoreIn(await getActiveWorkspaceId(), input, opts);
 }
 
+// ---- the page-write outbox (see writeOutbox.ts) ----
+
+/** Apply one page edit as the MUTATE_STORE handler always has. */
+function runPageWrite(e: WriteEntry): Promise<MutateResponse & { savedTo?: SavedTo }> {
+  const madeAt = isWriteKey(e.id) ? e.at : undefined;
+  return (async () => e.here
+    ? mutateStoreIn(e.workspace || await getActiveWorkspaceId(), e.mutations, madeAt ? { madeAt } : {})
+    : mutateFromPage(e.mutations, e.target, e.workspace, madeAt))();
+}
+
+// Every outbox edit goes through this one chain, so an edit is never applied
+// twice by two deliveries racing, and older ones go first.
+let outboxChain: Promise<unknown> = Promise.resolve();
+function onOutboxChain<T>(fn: () => Promise<T>): Promise<T> {
+  const run = outboxChain.then(fn, fn);
+  outboxChain = run.catch(() => undefined);
+  return run;
+}
+
+async function pendingWriteIds(): Promise<string[]> {
+  const area = chrome.storage.local as chrome.storage.LocalStorageArea & { getKeys?: () => Promise<string[]> };
+  const keys = area.getKeys ? await area.getKeys() : Object.keys(await area.get(null));
+  return sortWriteIds(keys);
+}
+
+/**
+ * Apply `entry` unless it already was, then forget it. A result that can
+ * never succeed (a read-only workspace, the plan limit) is forgotten too; a
+ * signed-out worker or a throw keeps it for the next replay.
+ */
+async function applyOne(entry: WriteEntry, applied: Record<string, number>): Promise<MutateResponse & { savedTo?: SavedTo; alreadyApplied?: boolean }> {
+  if (applied[entry.id]) {
+    await chrome.storage.local.remove(entry.id);
+    return { success: true, changed: false, store: await loadStore(), alreadyApplied: true };
+  }
+  if (Date.now() - entry.at > WRITE_TTL_MS || (entry.attempts || 0) >= WRITE_MAX_ATTEMPTS) {
+    console.warn('[CRM] dropping a page edit that never landed', entry);
+    await chrome.storage.local.remove(entry.id);
+    return { success: false, changed: false, store: await loadStore(), error: 'Too old to apply' };
+  }
+  let res: MutateResponse & { savedTo?: SavedTo };
+  try {
+    res = await runPageWrite(entry);
+  } catch (e) {
+    await chrome.storage.local.set({ [entry.id]: { ...entry, attempts: (entry.attempts || 0) + 1 } });
+    throw e;
+  }
+  if (res.result?.signedOut) return res;
+  applied[entry.id] = Date.now();
+  await chrome.storage.local.set({ [APPLIED_KEY]: applied });
+  await chrome.storage.local.remove(entry.id);
+  return res;
+}
+
+async function loadApplied(): Promise<Record<string, number>> {
+  const got = await chrome.storage.local.get(APPLIED_KEY);
+  return pruneApplied(got[APPLIED_KEY] as Record<string, number> | undefined);
+}
+
+/** Apply every pending edit made before `before` (all of them without it), oldest first. */
+async function drainOlderWrites(applied: Record<string, number>, before = Infinity): Promise<number> {
+  const ids = (await pendingWriteIds()).filter((id) => writeIdAt(id) < before);
+  if (!ids.length) return 0;
+  const got = await chrome.storage.local.get(ids);
+  let done = 0;
+  for (const id of ids) {
+    const e = got[id];
+    if (!validWriteEntry(e)) { await chrome.storage.local.remove(id); continue; }
+    try {
+      const res = await applyOne(e, applied);
+      if (res.result?.signedOut) break; // nothing will land until sign-in
+      done++;
+    } catch (err) {
+      console.warn('[CRM] replaying a page edit failed; will retry', id, err);
+      break; // keep the order: don't jump ahead of an edit that didn't land
+    }
+  }
+  return done;
+}
+
+/** A live page edit that is in the outbox: older pending edits first, then this one, once. */
+function applyPageWrite(entry: WriteEntry): Promise<MutateResponse & { savedTo?: SavedTo }> {
+  return onOutboxChain(async () => {
+    if (!(await isSignedIn())) return runPageWrite(entry); // answers "signed out"; the entry waits
+    const applied = await loadApplied();
+    await drainOlderWrites(applied, entry.at);
+    return applyOne(entry, applied);
+  });
+}
+
+/** The minute replay: edits whose tab gave up, or was closed, before the worker answered. */
+function replayPendingWrites(): Promise<number> {
+  return onOutboxChain(async () => {
+    if (!(await isSignedIn())) return 0;
+    const n = await drainOlderWrites(await loadApplied());
+    if (n) console.log('[CRM] applied', n, 'page edit(s) from the outbox');
+    return n;
+  }).catch((e) => { console.warn('[CRM] outbox replay failed', e); return 0; });
+}
+
 // ---- edits from Messenger / profile pages: saving a new contact elsewhere ----
 //
 // The panel's new-contact screens offer "Save to [workspace]" (the open one by
@@ -307,23 +409,24 @@ async function writableTarget(id: string | undefined, active: string): Promise<S
   return { workspaceId: id, name: info.name };
 }
 
-async function mutateFromPage(mutations: Mutation[], targetId?: string, pageWs?: string): Promise<MutateResponse & { savedTo?: SavedTo }> {
+async function mutateFromPage(mutations: Mutation[], targetId?: string, pageWs?: string, madeAt?: number): Promise<MutateResponse & { savedTo?: SavedTo }> {
+  const o = madeAt ? { madeAt } : {};
   // `pageWs`: the workspace the page was showing when the user acted. Older
   // pages don't say; then it's whatever is open as the message arrives.
   const here = pageWs || await getActiveWorkspaceId();
   const creates = mutations.length === 1 && (
     (mutations[0].op === 'upsertContact' && mutations[0].allowCreate) || mutations[0].op === 'addProfileContact');
-  if (!creates) return mutateStoreIn(here, mutations);
+  if (!creates) return mutateStoreIn(here, mutations, o);
   const target = await writableTarget(targetId, here);
-  if (!target) return mutateStoreIn(here, mutations);
+  if (!target) return mutateStoreIn(here, mutations, o);
   // Would this create someone in the page's workspace? If not it's an update
   // to a contact that already lives there, and stays there.
   const current = await loadStoreIn(here);
   const trial = applyMutations(current, mutations);
-  if (!Object.keys(trial.store.conversations).some((id) => !current.conversations[id])) return mutateStoreIn(here, mutations);
+  if (!Object.keys(trial.store.conversations).some((id) => !current.conversations[id])) return mutateStoreIn(here, mutations, o);
 
   // Into the chosen workspace, with ITS triggers and webhooks (F12).
-  const res = await mutateStoreIn(target.workspaceId, mutations);
+  const res = await mutateStoreIn(target.workspaceId, mutations, o);
   const saved = wrote(res);
   return { success: saved, changed: false, store: current, result: res.result, ...(saved ? { savedTo: target } : { error: res.result?.reason || res.error }) };
 }
@@ -343,9 +446,9 @@ async function mutateFromPage(mutations: Mutation[], targetId?: string, pageWs?:
  * its triggers and webhooks as mutateStore does; otherwise it is pushed (team)
  * and fires nothing (F12). A team we can no longer write to is skipped.
  */
-async function mutateStoreIn(ws: string, input: Mutation[], opts: { triggerDepth?: number } = {}): Promise<MutateResponse & { skipped?: boolean }> {
+async function mutateStoreIn(ws: string, input: Mutation[], opts: { triggerDepth?: number; madeAt?: number } = {}): Promise<MutateResponse & { skipped?: boolean }> {
   const target = ws || PERSONAL_WORKSPACE;
-  const mutations = await withMember(input);
+  const stamped = await withMember(input);
   const depth = opts.triggerDepth ?? 0;
   let open = false;
   const res = await withStoreLock(async (): Promise<MutateResponse & { skipped?: boolean }> => {
@@ -355,6 +458,9 @@ async function mutateStoreIn(ws: string, input: Mutation[], opts: { triggerDepth
       return { success: false, changed: false, store: { ...EMPTY_STORE }, skipped: true, error: 'That workspace is read-only, or you are no longer in it.' };
     }
     const store = await loadStoreIn(target);
+    // A page edit replayed from the outbox: tag edits a newer change has
+    // overtaken while it waited are left out (see writeOutbox.ts).
+    const mutations = opts.madeAt ? dropSupersededTagOps(store, stamped, opts.madeAt) : stamped;
     const { store: next, changed, conversationId } = applyMutations(store, mutations);
     // Steps that act regardless of a change ("Run another action", a manual
     // send) belong to the workspace written, whichever is open.
@@ -947,6 +1053,25 @@ function getTab(tabId: number): Promise<chrome.tabs.Tab | null> {
       });
     } catch { resolve(null); }
   });
+}
+
+// Tabs opened by an "Open the CRM panel" step, waiting for their content
+// script to claim the panel (panelOpen.ts). Session storage: it outlives a
+// sleeping worker but not the browser, which is all a two-minute window needs.
+// Updates are chained so two presses close together can't drop each other's tabs.
+let panelPendingChain: Promise<void> = Promise.resolve();
+function updatePanelPending(fn: (cur: PendingPanelOpens | undefined) => PendingPanelOpens): Promise<void> {
+  const area = chrome.storage.session ?? chrome.storage.local;
+  panelPendingChain = panelPendingChain.then(() => new Promise<void>((resolve) => {
+    try {
+      area.get(PANEL_PENDING_KEY, (got) => {
+        void chrome.runtime.lastError;
+        const next = fn(got?.[PANEL_PENDING_KEY] as PendingPanelOpens | undefined);
+        area.set({ [PANEL_PENDING_KEY]: next }, () => { void chrome.runtime.lastError; resolve(); });
+      });
+    } catch { resolve(); }
+  }));
+  return panelPendingChain;
 }
 
 function createTab(url: string): Promise<chrome.tabs.Tab | null> {
@@ -4245,7 +4370,7 @@ try {
   chrome.alarms?.onAlarm.addListener((alarm) => {
     if (alarm.name === TICK_ALARM) processTick();
     else if (alarm.name === DAILY_REPORT_ALARM) void runDailyReportIfDue();
-    else if (alarm.name === WATCHDOG_ALARM) watchdog();
+    else if (alarm.name === WATCHDOG_ALARM) { watchdog(); void replayPendingWrites(); }
     else if (alarm.name === DRIVE_SYNC_ALARM) void syncDriveNow();
     else if (alarm.name === ENTITLEMENT_ALARM) void refreshEntitlement().catch(() => { /* offline — cache stands */ });
     else if (alarm.name === AUTOMATION_ALARM) void runDueAutomations();
@@ -4262,6 +4387,9 @@ try {
 // empty queue that looks overdue.
 void seedQueueFromLegacyCampaign();
 ensureWatchdog();
+// Edits left in the outbox when the worker last stopped (or that tabs queued
+// while it was stuck). A short wait so startup's own reads go first.
+setTimeout(() => void replayPendingWrites(), 5_000);
 ensureDriveSync();
 ensureEntitlementCheck();
 ensureAutomationAlarm();
@@ -4422,9 +4550,17 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
           const pageMutations = (request.payload?.mutations || []) as Mutation[];
           // `workspace`: what the page was showing (N10); absent from older pages.
           const pageWs = typeof request.payload?.workspace === 'string' && request.payload.workspace ? request.payload.workspace : undefined;
-          sendResponse(request.payload?.here
-            ? await mutateStoreIn(pageWs || await getActiveWorkspaceId(), pageMutations)
-            : await mutateFromPage(pageMutations, typeof request.payload?.target === 'string' ? request.payload.target : undefined, pageWs));
+          const entry: WriteEntry = {
+            id: typeof request.payload?.outboxId === 'string' ? request.payload.outboxId : '',
+            at: writeIdAt(String(request.payload?.outboxId || '')) || Date.now(),
+            mutations: pageMutations,
+            ...(pageWs ? { workspace: pageWs } : {}),
+            ...(request.payload?.here ? { here: true } : {}),
+            ...(typeof request.payload?.target === 'string' ? { target: request.payload.target } : {}),
+          };
+          // Queued in the outbox by the page: applied once and in order, even
+          // when the page's retry and the minute replay both deliver it.
+          sendResponse(isWriteKey(entry.id) ? await applyPageWrite(entry) : await runPageWrite(entry));
           break;
         }
         case 'LOG_CAMPAIGN_SEND': {
@@ -4957,6 +5093,36 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
           }
           const deliveries = await sendDailyReport('test', cfg);
           sendResponse({ ok: deliveries.every((d) => d.ok), deliveries });
+          break;
+        }
+
+        // "Open the CRM panel" action step, pressed on the dashboard (panelOpen.ts).
+        case 'OPEN_CRM_PANEL': {
+          const raw: unknown[] = Array.isArray(request.payload?.chatUrls) ? request.payload.chatUrls : [];
+          const urls = [...new Set(raw.filter(isOpenableChatUrl))].slice(0, MAX_PANEL_OPENS);
+          if (!urls.length) { sendResponse({ success: false, opened: 0, error: 'No Messenger chat to open.' }); break; }
+          const tabIds: number[] = [];
+          for (const url of urls) {
+            const tab = await createTab(url);
+            if (tab?.id !== undefined) tabIds.push(tab.id);
+          }
+          await updatePanelPending((cur) => addPendingOpens(cur, tabIds, Date.now()));
+          sendResponse(tabIds.length
+            ? { success: true, opened: tabIds.length }
+            : { success: false, opened: 0, error: 'Chrome did not open the tab.' });
+          break;
+        }
+
+        // The content script in a tab OPEN_CRM_PANEL opened, asking whether to open its panel.
+        case 'CLAIM_PANEL_OPEN': {
+          const tabId = typeof sender.tab?.id === 'number' ? sender.tab.id : undefined;
+          let open = false;
+          await updatePanelPending((cur) => {
+            const r = claimPendingOpen(cur, tabId, Date.now());
+            open = r.open;
+            return r.pending;
+          });
+          sendResponse({ success: true, open });
           break;
         }
 

@@ -65,6 +65,7 @@ import { useSyncedPref } from '../ui/prefs';
 import { tint, onColor } from '../ui/contrast';
 import {
   stepsFor, describePreset, isDestructive, needsConfirm, campaignSendsFor, webhookSendsFor,
+  panelOpensFor, MAX_PANEL_OPENS,
   type PresetAction, type PresetWebhookSend,
 } from '../presets';
 import { ensureHostPermission } from './WebhookSettings';
@@ -1334,18 +1335,43 @@ export default function DashboardApp() {
     // every POST — except when the preset deletes, where the contacts have to
     // still exist to be sent and to have the outcome logged on them.
     const hooks = webhookSendsFor(preset, convs, current, now);
+    // "Open the CRM panel": worked out from the same snapshot, before a
+    // delete in this preset can take the contacts away.
+    const panelOpens = panelOpensFor(preset, convs, current, now);
     const deletes = isDestructive(preset);
     if (hooks.length) onSendingWebhook();
     let webhookNotes: string[] = [];
     if (deletes) webhookNotes = await sendPresetWebhooks(preset, hooks, onWarn);
     if (mutations.length) await mutateStore(mutations);
     if (!deletes) webhookNotes = await sendPresetWebhooks(preset, hooks, onWarn);
+    const panelNotes = deletes ? [] : await openPresetPanels(panelOpens, onWarn);
     console.info(`[CRM] Applied preset "${preset.label}" to ${changed} contacts (${skipped} unchanged)`);
-    return { changed, skipped, notes: [...campaignNotes, ...webhookNotes] };
+    return { changed, skipped, notes: [...campaignNotes, ...webhookNotes, ...panelNotes] };
+  };
+
+  // "Open the CRM panel" steps: each contact's chat in a new tab, with the
+  // panel opened there by the content script (background OPEN_CRM_PANEL).
+  // Capped, since a bulk press on a big selection must not open hundreds of tabs.
+  const openPresetPanels = async (convs: Conversation[], onWarn: () => void): Promise<string[]> => {
+    if (!convs.length) return [];
+    const toOpen = convs.slice(0, MAX_PANEL_OPENS);
+    const res = await sendBg<{ success: boolean; opened?: number; error?: string }>({
+      type: 'OPEN_CRM_PANEL',
+      payload: { chatUrls: toOpen.map((c) => c.chatUrl) },
+    });
+    if (!res?.success) {
+      onWarn();
+      return [`CRM panel not opened: ${res?.error || 'the background is not responding'}`];
+    }
+    void markOpened(toOpen.map((c) => c.id));
+    const n = res.opened ?? toOpen.length;
+    const rest = convs.length - toOpen.length;
+    if (rest > 0) onWarn();
+    return [`CRM panel opened for ${n} contact${n === 1 ? '' : 's'}${rest > 0 ? ` · ${rest} more not opened (at most ${MAX_PANEL_OPENS} at a time)` : ''}`];
   };
 
   const hasEditSteps = (preset: PresetAction) =>
-    preset.steps.some((s) => s.kind !== 'addToCampaign' && s.kind !== 'sendWebhook');
+    preset.steps.some((s) => s.kind !== 'addToCampaign' && s.kind !== 'sendWebhook' && s.kind !== 'openPanel');
 
   const handleBulkPreset = async (presetId: string) => {
     const preset = readActionButtons(storeRef.current).find((p) => p.id === presetId);

@@ -22,6 +22,9 @@ export const CONTENT_ALLOWED: ReadonlySet<string> = new Set([
   'LOG_CAMPAIGN_SEND',
   'START_CAMPAIGN',
   'SEND_PRESET_WEBHOOK',
+  // Asks whether this tab was opened by an "Open the CRM panel" step. Only
+  // ever reveals that about the sender's own tab (panelOpen.ts).
+  'CLAIM_PANEL_OPEN',
   'TEAM_SWITCH',
   'AUTOMATION_PROGRESS',
   'READ_SCAN_PROGRESS',

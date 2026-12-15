@@ -32,7 +32,7 @@ describe('security: refuseMessage', () => {
     for (const t of CONTENT_ALLOWED) expect(refuseMessage('content', t)).toBeNull();
     for (const t of ['SET_STORE', 'ADD_CONVERSATION', 'TEAM_DELETE', 'TEAM_TRANSFER_OWNERSHIP', 'TEAM_INVITE',
       'ACCOUNT_SIGN_OUT', 'ACCOUNT_SIGN_IN', 'INBOUND_TOKEN_CREATE', 'INBOUND_TOKEN_REVOKE', 'SET_SENDING_DEVICE',
-      'TEST_WEBHOOK', 'TEST_PRESET_WEBHOOK', 'RUN_AUTOMATION', 'FORGET_DEVICE', undefined, 42]) {
+      'TEST_WEBHOOK', 'TEST_PRESET_WEBHOOK', 'RUN_AUTOMATION', 'FORGET_DEVICE', 'OPEN_CRM_PANEL', undefined, 42]) {
       expect(refuseMessage('content', t)).toMatch(/Not allowed/);
     }
   });
@@ -67,6 +67,14 @@ describe('security: message table stays in step with the code', () => {
     const body = bg.slice(at, bg.indexOf('case ', at + 10));
     expect(body.indexOf('presetWebhookUrlAllowed(')).toBeGreaterThan(-1);
     expect(body.indexOf('presetWebhookUrlAllowed(')).toBeLessThan(body.indexOf('sendPresetWebhook('));
+  });
+
+  it('OPEN_CRM_PANEL opens only checked chat URLs, capped', () => {
+    const at = bg.indexOf("case 'OPEN_CRM_PANEL'");
+    const body = bg.slice(at, bg.indexOf('case ', at + 10));
+    expect(body.indexOf('isOpenableChatUrl')).toBeGreaterThan(-1);
+    expect(body.indexOf('MAX_PANEL_OPENS')).toBeGreaterThan(-1);
+    expect(body.indexOf('isOpenableChatUrl')).toBeLessThan(body.indexOf('createTab('));
   });
 });
 
