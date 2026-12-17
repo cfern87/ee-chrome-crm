@@ -15,6 +15,10 @@ const { bumpAllowed, nextVersion, releaseBlockers } = policy as {
   releaseBlockers: (root: string, version: string, o?: { paths?: string[] }) => string[];
 };
 
+// These tests start a dozen real git processes; on Windows under the full
+// suite that alone can pass vitest's 5s default (deploy of 2026-12-17).
+const GIT_TIMEOUT = 30_000;
+
 function git(cwd: string, ...args: string[]) {
   execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd, stdio: 'ignore' });
 }
@@ -51,7 +55,7 @@ test('version policy: a build bumps only on main', () => {
     git(root, 'switch', '--detach');
     assert.match(bumpAllowed(root, {}).why, /detached HEAD/);
   });
-});
+}, GIT_TIMEOUT);
 
 test('version policy: a release needs main, committed files, and a version not released elsewhere', () => {
   withRepo((root) => {
@@ -71,4 +75,4 @@ test('version policy: a release needs main, committed files, and a version not r
     git(root, 'switch', '-c', 'feature');
     assert.match(releaseBlockers(root, '1.0.1').join('\n'), /branch feature, not main/);
   });
-});
+}, GIT_TIMEOUT);

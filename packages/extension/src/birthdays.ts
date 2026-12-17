@@ -18,6 +18,7 @@
 
 import { profileKey } from './csv';
 import type { Store, Conversation } from './storage';
+import { isInScope } from './archiveScope';
 
 /** Fixed id, so two machines turning the feature on create the same field. */
 export const BIRTHDAY_FIELD_ID = 'birthday';
@@ -178,7 +179,7 @@ export function isBirthdayOn(b: Birthdate, date: Date): boolean {
 export function birthdaysOn(store: Pick<Store, 'conversations'>, date: Date): string[] {
   const out: string[] = [];
   for (const [id, conv] of Object.entries(store.conversations)) {
-    if (conv.archived) continue;
+    if (!isInScope(conv)) continue;
     const b = parseBirthday(conv.customFields?.[BIRTHDAY_FIELD_ID]);
     if (b && isBirthdayOn(b, date)) out.push(id);
   }
@@ -322,7 +323,7 @@ export function markBirthdayFired(fired: BirthdayFired, automationId: string, id
 export function upcomingBirthdays(store: Pick<Store, 'conversations'>, now: Date, days: number): Array<{ id: string; inDays: number; birthdate: Birthdate }> {
   const out: Array<{ id: string; inDays: number; birthdate: Birthdate }> = [];
   for (const [id, conv] of Object.entries(store.conversations)) {
-    if (conv.archived) continue;
+    if (!isInScope(conv)) continue;
     const b = parseBirthday(conv.customFields?.[BIRTHDAY_FIELD_ID]);
     if (!b) continue;
     for (let i = 0; i < days; i++) {

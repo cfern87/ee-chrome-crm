@@ -320,7 +320,7 @@ async function applyPageWrite(entry: WriteEntry): Promise<MutateResponse & { sav
   if (!(await isSignedIn())) return runPageWrite(entry); // answers "signed out"; the entry waits
   const res = await pageOutbox.applyLive(entry);
   // Already applied by an earlier delivery: answer with the store as it is.
-  return res ?? { success: true, changed: false, store: await loadStore() };
+  return res ?? { success: true, changed: false, store: await loadStoreIn(entry.workspace || await getActiveWorkspaceId()) };
 }
 
 /** The minute replay: edits whose tab gave up, or was closed, before the worker answered. */
